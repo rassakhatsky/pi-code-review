@@ -1,6 +1,6 @@
 # pi-code-review
 
-A Pi package that brings structured, multi-agent code review to your local git workflow.
+A Pi package that brings structured, multi-agent code review to your local Git workflow.
 
 Inspired by the excellent [Claude Code](https://claude.ai/code) `code-review` plugin — a huge fan of that workflow and wanted it in Pi.
 
@@ -8,8 +8,8 @@ Inspired by the excellent [Claude Code](https://claude.ai/code) `code-review` pl
 
 ### Extension commands
 
-- `/code-review` — run the full review workflow (all 6 agents in parallel) against the committed branch diff relative to the local primary branch
-- `/code-review-one <agent>` — run a single named review agent against the same baseline
+- `/code-review` — run the full review workflow (all 6 agents in parallel) against the current branch relative to local `main`
+- `/code-review-one <agent>` — run a single named review agent against the same local baseline
 
 
 ## Why this split exists
@@ -32,27 +32,24 @@ At runtime, the extension bootstraps real project-scoped subagents under `.pi/ag
 
 ## Behavior
 
-The port preserves the original plugin's main review flow, but uses a local git baseline:
+The review is intentionally local and compares the current branch with local `main`:
 
-- compare the committed branch diff against the local primary branch
-- use `merge-base(primary-branch, HEAD)..HEAD` as the review scope
+- use `main...HEAD` as the committed review scope
+- require a local `main` branch
 - do not include staged, unstaged, or untracked working-tree changes
-- gather relevant `CLAUDE.md` files
+- gather relevant `AGENTS.md` files
 - summarize the local diff
-- run specialized review passes aligned with Claude's `pr-review-toolkit` (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`)
+- run one file per specialized review agent, aligned with Claude's `pr-review-toolkit` (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`)
 - validate findings and keep only high-confidence issues
 - report a code overview, pass-by-pass checks performed, and findings summary in chat
-- optionally post review comments back to GitHub with `--comment` when the branch has an associated PR
+- do not use GitHub, `gh`, web requests, PR metadata, or external services
 
 ## Tooling notes
 
-- Uses `git` for local branch and committed diff inspection.
-- Uses `gh` CLI only for optional GitHub metadata and PR comments.
-- Does not use PR base metadata as the review baseline.
+- Uses local `git` for branch and committed diff inspection.
+- Requires the checked-out repository to have a local `main` branch.
 - If Pi has the `subagent` tool available, the specialized review fanout can run in parallel using the bootstrapped named agents.
-- The extension bootstraps project-scoped review agents under `.pi/agents/pi-code-review/` and tries to add that path to `.git/info/exclude` so generated agent files do not dirty the repository.
-- If Pi has a GitHub inline-comment MCP tool available, `--comment` can post inline findings.
-- If inline-comment tooling is unavailable, the workflow falls back to a summary PR comment.
+- The extension bootstraps one project-scoped Markdown file per review agent under `.pi/agents/pi-code-review/` and tries to add that path to `.git/info/exclude` so generated agent files do not dirty the repository.
 
 ## Install
 
@@ -74,7 +71,6 @@ Then use the command directly in Pi:
 
 ```text
 /code-review
-/code-review --comment
 ```
 
 ### Git
@@ -107,19 +103,10 @@ pi install npm:pi-code-review
 
 Available agents: `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`
 
-### Post comments back to the PR
-
-```text
-/code-review --comment
-```
-
 ## Requirements
 
 - `git` available in the repo
-- review scope is the committed branch diff relative to the local primary branch
-- optional: `gh` installed and authenticated for GitHub links and PR comments
-- optional: current branch associated with a GitHub pull request when using `--comment`
-- optional: a GitHub inline-comment MCP tool for inline PR comments
+- review scope is the committed current-branch diff relative to local `main`
 - optional: `pi-subagents` for parallel reviewer fanout
 
 ## Exposed commands

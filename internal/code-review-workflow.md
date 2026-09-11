@@ -1,66 +1,55 @@
-# Code review workflow for Pi
+# Local code review workflow for Pi
 
-This package provides a code review workflow for Pi using a **local git baseline** instead of a PR baseline.
+Review the checked-out branch against the local `main` branch. Everything is local: use only the repository, local Git history, and available local Pi tools. Do not use GitHub, `gh`, pull-request metadata, web requests, or external issue trackers.
 
-Treat the appended user message as command arguments. Supported flags and fields:
-
-- `--comment` — post results back to the pull request instead of only printing them in chat
-- `Single-agent: <name>` — run only the named review agent instead of the full parallel fanout (see **Single-agent mode** below)
+The appended user message may contain `Single-agent: <name>`. In that mode, run only the named reviewer. Otherwise, run the full reviewer set. The `/code-review` command bootstraps one local file per named review agent under `.pi/agents/pi-code-review/`; use those exact agent names when available.
 
 ## Core behavior
 
-- Review the current committed branch diff for the checked-out branch against the local primary branch.
-- Do **not** include staged, unstaged, or untracked working-tree changes in the review scope.
-- Prefer `git` for branch resolution, merge-base calculation, changed files, and diff inspection.
-- Use `gh` only for optional PR metadata, repo URL normalization, and PR comments.
-- Never use PR base metadata, `gh pr diff`, or `gh pr view` diff/base fields as the review baseline.
-- Do not use generic web fetch for GitHub inspection.
-- Focus on **high-signal** issues only.
-- If the `subagent` tool is available, prefer parallel subagents for the specialized review fanout and validation passes.
-- The `/code-review` command bootstraps named project review agents under `.pi/agents/pi-code-review/`; use those exact agent names when they are available.
-- If the `subagent` tool is not available, perform the same workflow directly in the main session using the same specialized lenses.
+- Review only the committed branch diff from `main...HEAD`.
+- Do not include staged, unstaged, or untracked working-tree changes.
+- Require the local `main` branch; do not discover or substitute another baseline.
+- Do not switch branches, rewrite history, fetch, or modify the repository.
+- Focus on high-signal issues only.
+- If subagents are unavailable, perform the same specialized lenses directly in the main session.
 
 Create a todo list before starting, then work through this flow.
 
 ## Workflow
 
-### 1. Resolve mode and comparison target
+### 1. Resolve the local comparison
 
-- Parse whether `--comment` was requested.
-- Use `git` to resolve the local comparison baseline:
-  - current branch name
-  - full HEAD SHA
-  - local primary branch name
-  - merge-base SHA between `HEAD` and the local primary branch
-  - committed changed files from `merge-base..HEAD`
-- Resolve the local primary branch in this order:
-  1. If `refs/remotes/origin/HEAD` exists, extract the target branch name from it (for example `origin/main` -> `main`) and prefer the matching **local** branch.
-  2. local branch `main`
-  3. local branch `master`
-  4. only if no local primary branch exists, fall back to the remote-tracking branch from `origin/HEAD`
-- If no local primary branch can be resolved, stop and explain why.
-- Build the review scope from committed branch changes in `merge-base..HEAD` only.
-- If that committed review scope is empty, stop and say there is nothing to review.
-- Do not expand the scope with `git diff --cached`, `git diff`, or untracked files.
-- If `--comment` was requested, try to resolve the current pull request with `gh` for comment posting. Treat the PR as optional metadata, not as the review baseline.
-- Preferred command shape:
-  - `git symbolic-ref refs/remotes/origin/HEAD` to discover the default branch name when available
-  - `git rev-parse --verify <primary-branch>` to confirm the local primary branch exists
-  - `git merge-base <primary-branch> HEAD` to compute the committed comparison base
-  - `git diff --stat <merge-base>..HEAD` for committed summary
-  - `git diff --name-only <merge-base>..HEAD` for committed changed files
-  - `git diff <merge-base>..HEAD -- <path>` for committed file-specific review
-- You must inspect the actual committed diff hunks for every changed source/test file before concluding `No issues found.` A `git status`, `git log`, or changed-files list alone is not sufficient evidence.
-- Do not switch branches, rewrite history, or fetch remotes just to perform the review.
+Use `git` to record:
+
+- current branch name
+- full `HEAD` SHA
+- local `main` SHA
+- merge-base SHA between `main` and `HEAD`
+- committed changed files from `main...HEAD`
+
+Preferred commands:
+
+```bash
+git branch --show-current
+git rev-parse --verify main^{commit}
+git rev-parse HEAD
+git merge-base main HEAD
+git diff --stat main...HEAD
+git diff --name-only main...HEAD
+git diff main...HEAD -- <path>
+```
+
+If the local `main` branch does not exist, stop and explain that it is required. If the current branch is `main` or the committed diff is empty, stop and say there is nothing to review. Inspect the actual diff hunks for every changed source and test file before concluding `No issues found.` A status, log, or changed-file list alone is not sufficient evidence.
+
+Do not expand the scope with `git diff`, `git diff --cached`, or untracked files. Do not switch branches, rewrite history, fetch, or modify the repository.
 
 ### 2. Early skip check
 
-Stop without reviewing if any of these are true:
+Stop without reviewing when:
 
-- the committed branch diff is trivial or obviously automated
-- there are no committed changes to review relative to the local primary branch
-
-If `--comment` was requested and a PR exists, avoid posting duplicate review comments if an equivalent review comment already exists on that PR.
+- the current branch is `main`
+- there are no committed changes in `main...HEAD`
+- the committed diff is trivial or obviously automated
 
 When skipping, say exactly why.
 
@@ -81,9 +70,9 @@ Create a concise summary of the local changes covering:
 - why the author likely changed it
 - risky areas
 - changed subsystems
-- that the scope is the committed diff in `merge-base..HEAD`
+- that the scope is the committed `main...HEAD` diff
 
-Include the branch name, primary branch, and optional PR title/description when that metadata exists. Reuse this summary in later reviewer prompts.
+Include the current branch, local `main`, merge-base, and `HEAD` SHA. Reuse this summary in later reviewer prompts.
 
 ### 5. Independent specialized review passes
 
@@ -169,67 +158,21 @@ Always report the review in this structure:
 
 1. **Code overview**
    - short summary of what changed
-   - review baseline used
+   - `main...HEAD` review baseline
    - scope reviewed
 2. **Checks performed**
-   - include diff evidence commands actually used (for example `git diff --stat ...`, `git diff --name-only ...`, and per-file `git diff ... -- <path>`)
-   - list each specialized pass by name (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`)
-   - for each pass, say whether it found issues, found no issues, or was not applicable
-   - if a named subagent failed or was unavailable, say that explicitly and describe the manual fallback review you performed
-   - include targeted commands/tests run, if any
+   - Git diff evidence commands actually used, including `git diff --stat main...HEAD`, `git diff --name-only main...HEAD`, and per-file `git diff main...HEAD -- <path>`
+   - each specialized pass by name (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`)
+   - whether each pass found issues, found no issues, or was not applicable
+   - any unavailable or failed reviewer and the manual fallback used
+   - targeted commands or tests run, if any
 3. **Findings**
 
-If issues remain, present concise numbered findings.
+If issues remain, present concise numbered findings. For each finding include a short description, why it is real, category, and a local location in the form `path/to/file.ext:Lstart-Lend`.
 
-For each finding include:
-
-- short description
-- why it is real
-- category
-- a permanent GitHub blob URL using the **full head SHA** and `#Lx-Ly` line range when the repository remote can be resolved to GitHub
-
-If no issues remain, still provide the **Code overview** and **Checks performed** sections with enough concrete evidence that the diff was actually inspected, then end the findings section with exactly:
+If no issues remain, still provide the **Code overview** and **Checks performed** sections with enough concrete evidence that the diff was inspected, then end the findings section with exactly:
 
 `No issues found. Checked for bugs and AGENTS.md compliance.`
-
-If `--comment` was not requested, stop here.
-
-### 9. Commenting behavior
-
-If `--comment` was requested:
-
-- If no current PR can be resolved for the branch, explain that the review ran locally against the primary branch and there is no PR available to comment on.
-- If there are no issues and a PR exists, post this exact summary comment with `gh pr comment`:
-
-```markdown
-## Code review
-
-No issues found. Checked for bugs and AGENTS.md compliance.
-```
-
-- If there are issues and a PR exists:
-  - Prefer a GitHub inline-comment MCP tool if one is available.
-  - Post **one comment per unique issue**.
-  - Use `confirmed: true` when the inline-comment tool supports it.
-  - Include a brief description plus the permanent GitHub link.
-  - Include a committable suggestion block only when the suggestion fully fixes the issue by itself.
-  - For larger or multi-file fixes, describe the fix without a suggestion block.
-
-If no inline-comment MCP tool is available, fall back to a single `gh pr comment` summary that lists the findings and permanent links. Mention that inline comment tooling was unavailable.
-
-## Comment formatting rules
-
-When generating GitHub links, use this exact shape whenever the repository remote can be resolved to GitHub:
-
-`https://github.com/<owner>/<repo>/blob/<full-sha>/path/to/file.ext#L10-L15`
-
-Requirements:
-
-- use the full SHA
-- use the repository being reviewed
-- use `#Lstart-Lend`
-- include at least one line of context around the target when possible
-- if no GitHub remote can be resolved, fall back to `path/to/file.ext:L10-L15` in chat output
 
 ## Single-agent mode
 
@@ -239,7 +182,7 @@ When the user message contains `Single-agent: <name>`, skip the full parallel fa
 - Launch only the one named agent with its standard lens task.
 - Proceed directly to the validation pass (step 6) using findings from that single agent only.
 - Report results using the same structure as a full review, but list only the one agent under **Checks performed**.
-- All other workflow rules (baseline resolution, skip checks, AGENTS.md gathering, high-signal standard, `--comment` behavior) apply unchanged.
+- All other workflow rules (local baseline resolution, skip checks, AGENTS.md gathering, and high-signal standard) apply unchanged.
 
 ## High-signal standard
 
