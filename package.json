@@ -1,10 +1,10 @@
 {
   "name": "pi-code-review",
   "version": "0.1.0",
-  "description": "Pi package that reviews local changes against the local primary branch via a Pi command.",
+  "description": "Pi package that reviews the current branch against local main via a Pi command.",
   "license": "MIT",
   "type": "module",
-  "keywords": ["pi-package", "code-review", "git", "local-diff", "github"],
+  "keywords": ["pi-package", "code-review", "git", "local-diff"],
   "files": [
     "extensions",
     "internal",
@@ -16,7 +16,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "pack-check": "bun pack --dry-run"
+    "pack-check": "bun pm pack --dry-run"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

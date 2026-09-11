@@ -12,7 +12,7 @@ const WORKFLOW_PROMPT = readFileSync(new URL("../../internal/code-review-workflo
 const REVIEW_AGENT_SPECS = [
   {
     name: "code-reviewer",
-    description: "Specialized reviewer for CLAUDE.md adherence, correctness, regressions, and security issues in changed code.",
+    description: "Specialized reviewer for AGENTS.md adherence, correctness, regressions, and security issues in changed code.",
     sourcePath: "../../internal/review-agents/code-reviewer.md",
   },
   {
@@ -98,26 +98,28 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("code-review", {
-    description: "Review committed branch diff vs the local primary branch",
+    description: "Review the current branch against local main",
     handler: async (args, ctx) => {
+      if (args.trim()) {
+        ctx.ui.notify("/code-review does not accept arguments; it reviews the current branch against local main.", "warning");
+        return;
+      }
+
       if (!ctx.isIdle()) {
         ctx.ui.notify("Agent is busy. Wait until it is idle before starting /code-review.", "warning");
         return;
       }
 
       const { agentDir } = ensureProjectReviewAgents(ctx.cwd);
-      const trimmed = args.trim();
       const availableAgents = REVIEW_AGENT_SPECS.map(({ name }) => name).join(", ");
-      const message = trimmed
-        ? `${COMMAND_MARKER}\nVersion: ${REVIEW_WORKFLOW_VERSION}\nArguments: ${trimmed}\nNamed review agents are bootstrapped in ${agentDir}. Use these exact subagent names when available: ${availableAgents}. Run the code review workflow for the current repository.`
-        : `${COMMAND_MARKER}\nVersion: ${REVIEW_WORKFLOW_VERSION}\nNamed review agents are bootstrapped in ${agentDir}. Use these exact subagent names when available: ${availableAgents}. Run the code review workflow for the current repository.`;
+      const message = `${COMMAND_MARKER}\nVersion: ${REVIEW_WORKFLOW_VERSION}\nNamed review agents are bootstrapped one file per agent in ${agentDir}. Use these exact subagent names when available: ${availableAgents}. Review the current branch against local main.`;
       pi.sendUserMessage(message);
       await ctx.waitForIdle();
     },
   });
 
   pi.registerCommand("code-review-one", {
-    description: "Run a single named review agent against the committed branch diff",
+    description: "Run one named review agent against the current branch and local main",
     handler: async (args, ctx) => {
       if (!ctx.isIdle()) {
         ctx.ui.notify("Agent is busy. Wait until it is idle before starting /code-review-one.", "warning");
