@@ -41,6 +41,8 @@ The review is intentionally local and compares the current branch with local `ma
 - summarize the local diff
 - run one file per specialized review agent, aligned with Claude's `pr-review-toolkit` (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`)
 - validate findings and keep only high-confidence issues
+- format review feedback using [Conventional Comments](https://conventionalcomments.org/), for example `issue (blocking): ...` or `nitpick (non-blocking): ...`
+- separate blocking findings from optional non-blocking feedback so review intent is immediately clear
 - report a code overview, pass-by-pass checks performed, and findings summary in chat
 - do not use GitHub, `gh`, web requests, PR metadata, or external services
 
