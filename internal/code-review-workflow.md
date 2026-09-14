@@ -10,7 +10,8 @@ The appended user message may contain `Single-agent: <name>`. In that mode, run 
 - Do not include staged, unstaged, or untracked working-tree changes.
 - Require the local `main` branch; do not discover or substitute another baseline.
 - Do not switch branches, rewrite history, fetch, or modify the repository.
-- Focus on high-signal issues only.
+- Focus on high-signal issues. Include non-blocking feedback only when it is concrete, local, and useful enough to justify the author's attention.
+- Format all end-user feedback using [Conventional Comments](https://conventionalcomments.org/): `<label> (decoration): <subject>`, followed by the location and a short discussion.
 - If subagents are unavailable, perform the same specialized lenses directly in the main session.
 
 Create a todo list before starting, then work through this flow.
@@ -109,6 +110,8 @@ $SUMMARY
 
 Review the committed diff with: git diff $MERGE_BASE..$HEAD
 Report ALL findings with confidence ≥ 80. Do not collapse multiple issues into one.
+For each candidate, recommend a Conventional Comments label and whether it is blocking or non-blocking. Use issue for a defect, suggestion for an improvement, nitpick for a trivial preference, todo for a small required change, and note for context that needs no action. Nitpicks and notes are always non-blocking. Never soften a real defect into a nitpick.
+You may also return at most one unusually useful, concrete non-blocking suggestion or nitpick about changed code; omit routine style preferences.
 `.trim();
 
 subagent({
@@ -138,16 +141,28 @@ Validation rules:
 - For code issues, confirm the failure mode with direct evidence from the code or diff.
 - Raise or lower confidence based on evidence.
 - Reject anything that depends on speculation.
+- Confirm or correct the proposed Conventional Comments label and decoration based on impact, not tone.
 
-### 7. Filter to high-signal findings
+### 7. Filter and classify feedback
 
-Keep only validated issues with confidence **80 or higher**.
+Keep only validated issues with confidence **80 or higher**. Optional non-blocking feedback must also be accurate, introduced by the committed diff, concrete, and actionable. Limit optional feedback to three comments so it cannot bury real issues.
+
+Use this focused Conventional Comments vocabulary:
+
+- `issue (blocking)`: a validated correctness, security, regression, or applicable-rule problem that should be resolved before acceptance.
+- `issue (non-blocking)`: a validated problem that is safe to defer. State why deferral is safe.
+- `suggestion (non-blocking)`: a concrete improvement with a clear benefit, but no current defect.
+- `nitpick (non-blocking)`: a trivial preference-based request. Never use `blocking` with `nitpick`.
+- `todo (blocking)`: a small, necessary change required before acceptance.
+- `note (non-blocking)`: useful context that requires no action.
+
+Use one label and one decoration per comment. Do not use a softer label to make a blocking issue sound friendlier. The subject should state the actionable point, while the discussion explains evidence, impact, and next steps.
 
 Explicitly filter out these false positives:
 
 - pre-existing issues not introduced by the committed diff
 - things that look suspicious but are actually correct
-- pedantic nitpicks
+- routine or low-value style nitpicks
 - issues a linter would catch
 - generic quality concerns unless explicitly required by AGENTS.md
 - issues explicitly silenced in code comments or config
@@ -167,12 +182,27 @@ Always report the review in this structure:
    - any unavailable or failed reviewer and the manual fallback used
    - targeted commands or tests run, if any
 3. **Findings**
+4. **Optional feedback** — include only when validated non-blocking comments remain
 
-If issues remain, present concise numbered findings. For each finding include a short description, why it is real, category, and a local location in the form `path/to/file.ext:Lstart-Lend`.
+Put blocking comments before non-blocking comments. Present each comment in this shape:
 
-If no issues remain, still provide the **Code overview** and **Checks performed** sections with enough concrete evidence that the diff was inspected, then end the findings section with exactly:
+```text
+1. issue (blocking): Rejecting an empty value breaks valid configuration
+   `path/to/file.ext:Lstart-Lend` · bug · confidence 96
+
+   The changed branch treats an empty-but-valid value as missing, so ...
+   Suggested fix: ...
+```
+
+The first line must be exactly `<label> (<blocking|non-blocking>): <subject>`. Keep the subject concise and actionable. Put the local location, category, and confidence on the next line. Use the discussion for the concrete evidence, impact or reproduction, and fix direction. Do not repeat the label in the discussion.
+
+Place all `issue` and `todo` comments under **Findings**, with blocking comments first. Place `suggestion (non-blocking)`, `nitpick (non-blocking)`, and `note (non-blocking)` comments under **Optional feedback**. If there are no optional comments, omit that section.
+
+If no `issue` or `todo` comments remain, still provide the **Code overview** and **Checks performed** sections with enough concrete evidence that the diff was inspected, then put exactly this sentence in **Findings**:
 
 `No issues found. Checked for bugs and AGENTS.md compliance.`
+
+Suggestions, nitpicks, or notes may follow in **Optional feedback**; they do not invalidate the no-issues result.
 
 ## Single-agent mode
 
@@ -193,9 +223,11 @@ Flag findings only when one of these is true:
 - there is a clear, scoped, unambiguous AGENTS.md violation you can quote
 - there is a concrete introduced security, silent-failure, test-coverage, comment-accuracy, or type-design issue that is visible in changed code and materially increases the risk of breakage
 
-Do **not** flag:
+Do **not** flag as issues:
 
 - style concerns
 - speculative edge cases
 - vague maintainability suggestions
 - “possible” issues without proof
+
+A style preference may appear only as `nitpick (non-blocking)` when it is unusually useful, precise, local to changed code, and not something automated tooling already enforces. Never manufacture a nitpick to fill the optional section.
