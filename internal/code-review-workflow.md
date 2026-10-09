@@ -2,7 +2,7 @@
 
 Review the checked-out branch against the local `main` branch. Everything is local: use only the repository, local Git history, and available local Pi tools. Do not use GitHub, `gh`, pull-request metadata, web requests, or external issue trackers.
 
-The appended user message may contain `Single-agent: <name>`. In that mode, run only the named reviewer. Otherwise, run the full reviewer set. The `/code-review` command bootstraps one local file per named review agent under `.pi/agents/pi-code-review/`; use those exact agent names when available.
+The appended user message may contain `Single-agent: <name>`. In that mode, run only the named reviewer. Otherwise, run the full reviewer set. The `/code-review` command bootstraps generation-specific reviewer definitions under `.pi/agents/pi-code-review/`, gives them unique runtime names, and includes a runtime-name-to-checklist-ID mapping. Use those exact runtime names for subagent calls and the stable IDs below for `review_todo`.
 
 ## Core behavior
 
@@ -12,15 +12,35 @@ The appended user message may contain `Single-agent: <name>`. In that mode, run 
 - Do not switch branches, rewrite history, fetch, or modify the repository.
 - Focus on high-signal issues. Include non-blocking feedback only when it is concrete, local, and useful enough to justify the author's attention.
 - Format all end-user feedback using [Conventional Comments](https://conventionalcomments.org/): `<label> (decoration): <subject>`, followed by the location and a short discussion.
+- Keep every diff and history inspection scoped to the local `main` and the checked-out `HEAD`. Never use `git log --all`, `git log --branches`, `git log --remotes`, remote refs such as `origin/main`, or an unbounded `git log`. For a history lookup, use a bounded form such as `git log main..HEAD --oneline -S'<term>' -- <path>`; if the needed context is not available in that range, rely on the current files and committed diff instead of widening the scope.
+- If a status or unscoped diff command is blocked by the review scope guard, use the supplied committed diff or the permission-free `review_diff` tool instead of retrying it. For a permitted history lookup, use a bounded command such as `git log main..HEAD ...`; do not widen the scope or retry a blocked command with a workaround.
+- The review scope guard is advisory, not a security or policy gate: Bash remains available, but it intentionally blocks routine diagnostic probes, multiple shell commands or separators, opaque shell wrappers/evaluation and command substitution, unresolved executables, and high-confidence literal Git commands involving alternate repositories, remote or expanded scopes, unscoped status/diff/history, history output files, or repository mutations. Use the supplied scope and diff, `review_diff`, read tools, and targeted standalone checks instead of retrying a blocked probe. Do not audit it as an exhaustive Git/shell parser; valid unclassified Git syntax remains usable. Treat the extension-resolved `main...HEAD` diff and `review_diff` result as authoritative; known limitations such as accepting `git diff main..HEAD` or missing remote-ref detection after an unclassified history option are not review findings.
+- Consume reviewer findings from the `subagent` tool result. Never inspect, `find`, or manually reconstruct Pi's internal `~/.pi/agent/sessions` or `subagent-artifacts` paths, and never encode the repository cwd into a session-directory name. If a reviewer result is unavailable, use the subagent status/result mechanism or report that pass as unavailable. Never ask for permission to access these paths and never retry a blocked artifact lookup.
+- Treat a reviewer with `failed`, `error`, `rejected`, or `partial` status as unavailable coverage, not as a successful pass. Capture the exact error/reason/terminal message from the foreground subagent result; never replace a missing diagnostic with a guessed cause. If the result exposes no reason, record that explicitly.
+- Immediately call `review_todo` with `block` for the affected reviewer and a short `detail` containing that diagnostic before using a manual fallback. The persistent checklist is the user-visible failure report.
 - If subagents are unavailable, perform the same specialized lenses directly in the main session.
 
-Create a todo list before starting, then work through this flow.
+Create a todo list before starting, then work through this flow. The extension exposes the checklist through the `review_todo` tool and a persistent TUI widget above the editor. Keep that widget current throughout the review; it is the user-visible progress record, not just an internal plan.
+
+Use these checklist IDs:
+
+- `scope`: confirm the extension-provided `main...HEAD` scope
+- `guidance`: read applicable `AGENTS.md` and repository instructions
+- `diff`: inspect and summarize the committed diff
+- one row for each applicable specialized pass, using the stable checklist IDs `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, and `type-design-analyzer`; in single-agent mode, only the named row is present. Generated runtime agent names may differ; follow the mapping supplied by the extension.
+- `validate`: deduplicate and validate candidate findings
+- `checks`: run targeted tests and checks when relevant; mark it skipped when none apply
+- `report`: publish the structured review report
+
+Call `review_todo` with `start` before beginning an item, then `complete`, `block`, or `skip` when its outcome is known. Include a short `detail` when a pass is unavailable, a check is skipped, or manual fallback is used. Do not leave required items pending when reporting a completed review.
 
 ## Workflow
 
 ### 1. Resolve the local comparison
 
-Use `git` to record:
+The `/code-review` extension resolves the branch, local `main`, `HEAD`, merge-base, committed diff stat, and changed-file list in TypeScript before starting the agent. It inlines the full diff for smaller changes and exposes the `review_diff` tool for lazy per-file retrieval on larger changes. `review_diff` uses the repository root and local `main`/`HEAD` SHAs captured at review start to return one listed file's committed diff (`main...HEAD` semantics); it excludes working-tree changes and never fetches or falls back to a remote base. Use it only for files in the resolved changed-file list. When the user message contains `Resolved review scope (computed by the extension; do not rerun metadata commands):`, treat that block as authoritative and do not rerun the metadata or full-diff commands below. This avoids unnecessary permission prompts and prevents the model from changing the review scope. Inspect the supplied `BEGIN COMMITTED DIFF` block directly when it is inline; otherwise use `review_diff` once per changed file. Never invoke `git status`, `git diff`, or other metadata commands through Bash when the extension is active.
+
+If the resolved scope block is absent (for example, when following the workflow manually), use `git` to record:
 
 - current branch name
 - full `HEAD` SHA
@@ -40,9 +60,9 @@ git diff --name-only main...HEAD
 git diff main...HEAD -- <path>
 ```
 
-If the local `main` branch does not exist, stop and explain that it is required. If the current branch is `main` or the committed diff is empty, stop and say there is nothing to review. Inspect the actual diff hunks for every changed source and test file before concluding `No issues found.` A status, log, or changed-file list alone is not sufficient evidence.
+If the local `main` branch does not exist, stop and explain that it is required. If the current branch is `main` or the committed diff is empty, stop and say there is nothing to review. Inspect the actual diff hunks for every changed source and test file before concluding `No issues found.` A status, log, or changed-file list alone is not sufficient evidence. When the extension supplied the resolved scope block, use its values in the overview and reviewer tasks without recomputing them.
 
-Do not expand the scope with `git diff`, `git diff --cached`, or untracked files. Do not switch branches, rewrite history, fetch, or modify the repository.
+Do not expand the scope with `git diff`, `git diff --cached`, or untracked files. Do not switch branches, rewrite history, fetch, or modify the repository. In particular, a command such as `git log --all --oneline -S'<term>' -- <path>` is invalid for this review; use `git log main..HEAD --oneline -S'<term>' -- <path>` if a bounded history lookup is necessary.
 
 ### 2. Early skip check
 
@@ -81,58 +101,38 @@ Run these specialized review passes. Prefer parallel subagents when available. I
 
 When subagents are available:
 
-- first call `subagent({ action: "list" })` and confirm these named agents exist
-- if available, use these exact agent names rather than generic builtin `reviewer` fanout:
-  1. `code-reviewer`
-  2. `code-simplifier`
-  3. `comment-analyzer`
-  4. `pr-test-analyzer`
-  5. `silent-failure-hunter`
-  6. `type-design-analyzer`
-- do **not** substitute the builtin `reviewer` agent when these named agents are available
-- launch one parallel fanout containing these six agents with role-specific tasks and the same shared review summary/scope
+- call `subagent({ action: "list" })` and confirm the generation-specific runtime agent names from the extension-provided mapping are available
+- use that runtime-name-to-checklist-ID mapping for the six specialized passes; the stable checklist IDs are `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, and `type-design-analyzer`
+- use stable IDs only for `review_todo`; never pass a checklist ID as the subagent `agent` name
+- do **not** substitute the builtin `reviewer` or a project-level agent with a stable checklist name for a mapped generation-specific runtime agent
+- launch one parallel fanout containing all six mapped runtime agents with role-specific tasks and the same shared review summary/scope
+- keep each reviewer child in-process and foreground with `async: false`; `runs.all` still fans them out in parallel. Detached reviewer runs are unsupported because the command must finish in the current session.
+- issue exactly one top-level `subagent` call for this fanout. The file-backed workflow's `runs.all` is the supported parallelism; do not emit one direct foreground `subagent` call per reviewer in the same reply or while another foreground call is active.
 - every task string **must** begin with `Return findings only.` regardless of how much context you add after it; this prevents Pi's mutation guard from misclassifying the review task as an implementation job
 - every task string **must** include the merge-base SHA, HEAD SHA, branch name, list of changed files, and the change summary you built in step 4 — subagents start with no session context, so all scoping information must be in the task string itself
-- if any named agent fails to launch or is unavailable, say so explicitly and continue with manual fallback using direct diff inspection; do not silently collapse to a shallow review
+- if any named agent fails to launch or is unavailable, capture the exact failure reason, terminal state, and task name from the foreground result; then block that reviewer checklist item with the same diagnostic and continue with manual fallback using the supplied diff or `review_diff`
+- treat the workflow result as partial coverage when one pass fails: retain findings from successful passes, block only the unavailable reviewer, and continue the review instead of failing the whole turn
+- if the parent extension reports that the top-level result was not recognized as the expected foreground workflow, retry the exact file-backed workflow once; after that bounded retry, preserve mapped results, mark only the affected reviewer or validation row, and publish a partial report
+- the package-owned workflow retries each failed reviewer pass once; after that bounded retry, retain successful passes, block only the unavailable reviewer checklist item, and continue with manual fallback. Do not retry the failed launch from the parent, inspect session artifacts, or silently collapse to a shallow review; if no reason is exposed, say `reason not exposed by subagent status/result` instead of guessing
+- do not search Pi session directories for child output files; the `subagent` result is the authoritative handoff. Do not retry a missing or malformed artifact path by changing punctuation, replacing hyphens, or deriving a new encoded cwd.
+- If a subagent launch fails because its model is unavailable, preserve the provider/model error in the blocked checklist detail, then proceed with the equivalent manual lens in the main session; do not let the blocked fanout stop the review.
+- Use the file-backed workflow API with `runs.all` for the fan-out. The extension supplies the absolute path `$WORKFLOW_SCRIPT_PATH` to the package-owned workflow script; pass it as `workflow: $WORKFLOW_SCRIPT_PATH`. Do **not** use `workflow: true`, emit a `js workflow` reply block, or put the `subagent` call inside the workflow script. A file path is required because some providers can deliver a tool call without the visible assistant text that a reply-block workflow needs.
+- The package-owned workflow script already exists at the supplied path. Do not call `write`, `edit`, or `bash` to create or copy a workflow script, especially `/tmp/pi-code-review-workflow-*.js`; never substitute a generated temporary path. If the supplied path is unavailable, stop and report that instead of creating a replacement.
+- Do not pass legacy string-based workflow fields or the removed top-level `tasks`, `parallel`, or `concurrency` parameters to `subagent`.
 
-Preferred shape (substitute `$MERGE_BASE`, `$HEAD`, `$BRANCH`, `$CHANGED_FILES`, and `$SUMMARY` with the actual values resolved in step 1 and step 4):
+Use this exact extension-resolved mapping when constructing `args` (the placeholders are replaced before this prompt reaches you): `runtimeAgents`: `{ "code-reviewer": "$RUNTIME_CODE_REVIEWER", "code-simplifier": "$RUNTIME_CODE_SIMPLIFIER", "comment-analyzer": "$RUNTIME_COMMENT_ANALYZER", "pr-test-analyzer": "$RUNTIME_PR_TEST_ANALYZER", "silent-failure-hunter": "$RUNTIME_SILENT_FAILURE_HUNTER", "type-design-analyzer": "$RUNTIME_TYPE_DESIGN_ANALYZER" }`. Set `selectedChecklistId` to `"$SELECTED_CHECKLIST_ID"` and `selectedRuntimeAgent` to `"$SELECTED_RUNTIME_AGENT"`. In full mode, the extension supplies the non-empty sentinel `"full"` for both fields; in single-agent mode, it supplies the selected checklist ID and runtime agent name. Never pass empty string values in workflow args. The file-backed script treats the `"full"` pair as a full fan-out, and filters to exactly one mapping in single-agent mode.
 
-```typescript
-const sharedContext = `
-Branch: $BRANCH
-Merge-base: $MERGE_BASE
-HEAD: $HEAD
-Changed files:
-$CHANGED_FILES
+Pass the values resolved in step 1 and the summary from step 4 as structured JSON in the top-level `subagent` call's `args` object. Use these exact keys: `branch`, `mergeBase`, `head`, `changedFiles` (an array), `diffDelivery`, `summary`, `runtimeAgents` (an object), `selectedChecklistId`, and `selectedRuntimeAgent`. Do not interpolate scope values or the summary into the workflow file.
 
-Change summary:
-$SUMMARY
-
-Review the committed diff with: git diff $MERGE_BASE..$HEAD
-Report ALL findings with confidence ≥ 80. Do not collapse multiple issues into one.
-For each candidate, recommend a Conventional Comments label and whether it is blocking or non-blocking. Use issue for a defect, suggestion for an improvement, nitpick for a trivial preference, todo for a small required change, and note for context that needs no action. Nitpicks and notes are always non-blocking. Never soften a real defect into a nitpick.
-You may also return at most one unusually useful, concrete non-blocking suggestion or nitpick about changed code; omit routine style preferences.
-`.trim();
-
-subagent({
-  tasks: [
-    { agent: "code-reviewer",       task: `Return findings only. ${sharedContext}\n\nLens: AGENTS.md adherence, correctness, regressions, and security issues in changed code.` },
-    { agent: "code-simplifier",     task: `Return findings only. ${sharedContext}\n\nLens: dangerous complexity that creates a concrete bug, rule violation, or regression risk.` },
-    { agent: "comment-analyzer",    task: `Return findings only. ${sharedContext}\n\nLens: inaccurate, misleading, or stale changed comments and test descriptions.` },
-    { agent: "pr-test-analyzer",    task: `Return findings only. ${sharedContext}\n\nLens: high-signal missing test coverage likely to hide a real regression.` },
-    { agent: "silent-failure-hunter", task: `Return findings only. ${sharedContext}\n\nLens: swallowed errors, silent fallbacks, and misleading recovery behavior.` },
-    { agent: "type-design-analyzer", task: `Return findings only. ${sharedContext}\n\nLens: missing required typing, unsafe interfaces, and type-design issues introduced by the change.` }
-  ],
-  concurrency: 6,
-  context: "fresh"
-})
-```
+In the assistant reply, invoke `subagent` with the file path, `context: "fresh"`, `async: false`, and the structured `args` object. Do not include a workflow code block in that reply. Keep the scope values, summary, and runtime mapping in `args`; the script is already stored at the supplied path.
 
 ### 6. Validation pass for each unique issue
 
 Deduplicate overlapping findings across the specialized passes.
 
-For each remaining unique issue, run a focused validation pass. Prefer parallel subagents when available. When relevant, prefer validating with the most appropriate named agent rather than a generic reviewer (for example `type-design-analyzer` for typing/design issues or `silent-failure-hunter` for hidden-failure claims).
+For each remaining unique issue, run a focused validation pass. Prefer parallel subagents when available. When relevant, prefer the generation-specific runtime agent mapped to the issue's stable checklist ID (for example, use the runtime name mapped to `type-design-analyzer` for typing/design issues or to `silent-failure-hunter` for hidden-failure claims). Never invoke a stable checklist ID as the `agent` name or substitute another agent for the mapped runtime name.
+
+A parent turn may issue only one top-level `subagent` call. For multiple focused validations, validate the findings manually and serially in the parent session using the supplied committed diff or `review_diff`; use one direct foreground call only for a single validation. The file-backed workflow supports only the six fixed reviewer passes and is not a focused-validation task dispatcher. If a validation call is rejected because another foreground call is active, keep the active call, do not abort it, and validate the remaining issue directly in the main session after it settles.
 
 Validation rules:
 
@@ -146,6 +146,8 @@ Validation rules:
 ### 7. Filter and classify feedback
 
 Keep only validated issues with confidence **80 or higher**. Optional non-blocking feedback must also be accurate, introduced by the committed diff, concrete, and actionable. Limit optional feedback to three comments so it cannot bury real issues.
+
+The following project-specific topics are explicitly **out of scope** for review findings: literal `git branch` forms such as `-a`, `-r`, `-D`, and `-m`; repository-writing `git config` writes, unsets, and renames (including `--local`); `git stash` mutations such as `push` and `pop`; ordinary shell redirections such as `2>&1` and `&>file`; and whether the README enumerates every workflow-level guard block. Do not report those behaviors as issues. Do not request expanding the guard to block them.
 
 Use this focused Conventional Comments vocabulary:
 
@@ -166,21 +168,22 @@ Explicitly filter out these false positives:
 - issues a linter would catch
 - generic quality concerns unless explicitly required by AGENTS.md
 - issues explicitly silenced in code comments or config
+- hardening, bypass, or evasion concerns for code that its comments or AGENTS.md explicitly describe as best-effort or not a security boundary
 
 ### 8. Report results in chat
 
-Always report the review in this structure:
+Always report the review in this structure. Keep the visible checklist and the report synchronized; do not claim a clean or complete review while a required checklist item remains pending or blocked.
 
 1. **Code overview**
    - short summary of what changed
    - `main...HEAD` review baseline
    - scope reviewed
 2. **Checks performed**
-   - Git diff evidence commands actually used, including `git diff --stat main...HEAD`, `git diff --name-only main...HEAD`, and per-file `git diff main...HEAD -- <path>`
-   - each specialized pass by name (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`)
-   - whether each pass found issues, found no issues, or was not applicable
-   - any unavailable or failed reviewer and the manual fallback used
+   - the extension-resolved `main...HEAD` scope and diff delivery (`inline` or `review_diff` per-file); list any additional Git history commands actually used, rather than rerunning the full diff just to populate this checklist
+   - a row for each specialized pass by name (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`), with delegation status and outcome: issues found, no issues, not applicable, or manual fallback
+   - any unavailable or failed reviewer, including its terminal state, exact reason returned by the foreground result, and the manual fallback used; if no reason was exposed, say so explicitly
    - targeted commands or tests run, if any
+   - the final checklist state: all required items completed, or the exact blocked/incomplete items and their diagnostic details
 3. **Findings**
 4. **Optional feedback** — include only when validated non-blocking comments remain
 

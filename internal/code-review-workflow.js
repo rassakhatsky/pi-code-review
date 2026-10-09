@@ -1,0 +1,257 @@
+function requiredScopeString(name) {
+  const value = args?.[name];
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`Invalid reviewer scope argument: ${name} must be a non-empty string.`);
+  }
+  return value;
+}
+
+const branch = requiredScopeString("branch");
+const mergeBase = requiredScopeString("mergeBase");
+const head = requiredScopeString("head");
+const changedFilesValue = args?.changedFiles;
+if (
+  !Array.isArray(changedFilesValue)
+  || changedFilesValue.length === 0
+  || changedFilesValue.some((file) => typeof file !== "string" || file.trim().length === 0)
+) {
+  throw new Error("Invalid reviewer scope argument: changedFiles must be a non-empty array of non-empty strings.");
+}
+const changedFiles = changedFilesValue.join(String.fromCharCode(10));
+const diffDelivery = requiredScopeString("diffDelivery");
+const summary = requiredScopeString("summary");
+const selectedChecklistId = typeof args?.selectedChecklistId === "string" ? args.selectedChecklistId : "";
+const selectedRuntimeAgent = typeof args?.selectedRuntimeAgent === "string" ? args.selectedRuntimeAgent : "";
+const fullReviewSelection = "full";
+const runtimeAgents = args?.runtimeAgents && typeof args.runtimeAgents === "object" && !Array.isArray(args.runtimeAgents)
+  ? args.runtimeAgents
+  : {};
+function runtimeAgent(key) {
+  return typeof runtimeAgents[key] === "string" ? runtimeAgents[key] : "";
+}
+const reviewerKeys = [
+  "code-reviewer",
+  "code-simplifier",
+  "comment-analyzer",
+  "pr-test-analyzer",
+  "silent-failure-hunter",
+  "type-design-analyzer",
+];
+const missingRuntimeAgents = reviewerKeys.filter((key) => {
+  const agent = runtimeAgents[key];
+  return typeof agent !== "string" || agent.trim().length === 0;
+});
+if (missingRuntimeAgents.length > 0) {
+  throw new Error(`Invalid reviewer runtime mapping: missing non-empty runtime agent for ${missingRuntimeAgents.join(", ")}.`);
+}
+const runtimeAgentValues = reviewerKeys.map((key) => runtimeAgent(key));
+if (new Set(runtimeAgentValues).size !== runtimeAgentValues.length) {
+  throw new Error("Invalid reviewer runtime mapping: runtime agent names must be unique.");
+}
+const sharedContext = [
+  "Branch: " + branch,
+  "Merge-base: " + mergeBase,
+  "HEAD: " + head,
+  "Changed files:",
+  changedFiles,
+  "",
+  "Diff delivery from the parent extension:",
+  diffDelivery,
+  "",
+  "Change summary:",
+  summary,
+  "",
+  "Fresh reviewer children have no access to the parent prompt. Always call the review_diff tool once for each changed file before making findings, regardless of diffDelivery. Do not invoke git diff through Bash from the child. The committed local-main scope is main...HEAD (equivalent to " + mergeBase + ".." + head + ").",
+  "All Git history queries must stay scoped to local main and HEAD; never use --all, remote refs, or unbounded history. If a history lookup is necessary, use git log main..HEAD ... .",
+  "The following project-specific topics are explicitly out of scope for findings: literal git branch forms such as -a, -r, -D, and -m; repository-writing git config writes, unsets, and renames including --local; git stash mutations such as push and pop; ordinary shell redirections such as 2>&1 and &>file; and whether the README enumerates every workflow-level guard block. Do not report these as issues. Do not request expanding the guard to block them.",
+  "Subagent findings arrive through the subagent tool result; do not inspect Pi session, artifact, output, or transcript paths.",
+  "Report ALL findings with confidence >= 80. Do not collapse multiple issues into one.",
+  "For each candidate, recommend a Conventional Comments label and whether it is blocking or non-blocking. Use issue for a defect, suggestion for an improvement, nitpick for a trivial preference, todo for a small required change, and note for context that needs no action. Nitpicks and notes are always non-blocking. Never soften a real defect into a nitpick.",
+  "You may also return at most one unusually useful, concrete non-blocking suggestion or nitpick about changed code; omit routine style preferences.",
+].join(String.fromCharCode(10));
+
+const reviewerPasses = [
+  { key: "code-reviewer", agent: runtimeAgent("code-reviewer"), lens: "AGENTS.md adherence, correctness, regressions, and security issues in changed code." },
+  { key: "code-simplifier", agent: runtimeAgent("code-simplifier"), lens: "Dangerous complexity that creates a concrete bug, rule violation, or regression risk." },
+  { key: "comment-analyzer", agent: runtimeAgent("comment-analyzer"), lens: "Inaccurate, misleading, or stale changed comments and test descriptions." },
+  { key: "pr-test-analyzer", agent: runtimeAgent("pr-test-analyzer"), lens: "High-signal missing test coverage likely to hide a real regression." },
+  { key: "silent-failure-hunter", agent: runtimeAgent("silent-failure-hunter"), lens: "Swallowed errors, silent fallbacks, and misleading recovery behavior." },
+  { key: "type-design-analyzer", agent: runtimeAgent("type-design-analyzer"), lens: "Missing required typing, unsafe interfaces, and type-design issues introduced by the change." },
+];
+
+if (selectedChecklistId.trim().length === 0 || selectedRuntimeAgent.trim().length === 0) {
+  throw new Error("Invalid reviewer selection: expected full/full or one matching checklist/runtime pair.");
+}
+const isFullReview = selectedChecklistId === fullReviewSelection && selectedRuntimeAgent === fullReviewSelection;
+const selectedPass = reviewerPasses.find(({ key, agent }) => key === selectedChecklistId && agent === selectedRuntimeAgent);
+if (!isFullReview && !selectedPass) {
+  throw new Error(`Invalid reviewer selection: checklist ID '${selectedChecklistId}' does not match runtime agent '${selectedRuntimeAgent}'.`);
+}
+const passesToRun = isFullReview ? reviewerPasses : [selectedPass];
+if (passesToRun.length === 0) {
+  throw new Error("Invalid reviewer selection: no reviewer passes resolved.");
+}
+
+const reviewerFailureStates = new Set([
+  "failed",
+  "partial",
+  "error",
+  "rejected",
+  "stopped",
+  "cancelled",
+]);
+const reviewerSuccessStates = new Set([
+  "completed",
+  "complete",
+  "succeeded",
+  "success",
+]);
+const MAX_REVIEWER_ATTEMPTS = 2;
+
+function reviewerResultKey(result) {
+  if (!result || typeof result !== "object") return undefined;
+  const key = typeof result.key === "string" ? result.key : result.workflowKey;
+  return typeof key === "string" && key.length > 0 ? key : undefined;
+}
+
+function reviewerResultSucceeded(result) {
+  if (!result || typeof result !== "object") return false;
+  if (result.stopped === true || result.detached === true || result.interrupted === true) return false;
+
+  const state = typeof result.state === "string" ? result.state.toLowerCase() : undefined;
+  if (state !== undefined && reviewerFailureStates.has(state)) return false;
+  if (typeof result.ok === "boolean") return result.ok;
+  if (typeof result.success === "boolean") return result.success;
+  if (typeof result.exitCode === "number" && Number.isInteger(result.exitCode)) {
+    return result.exitCode === 0;
+  }
+  return state !== undefined && reviewerSuccessStates.has(state);
+}
+
+function reviewerTask({ key, agent, lens }) {
+  return {
+    key,
+    label: "Review " + key,
+    agent,
+    task: "Return findings only. " + sharedContext + " Checklist ID: " + key + " Lens: " + lens,
+    async: false,
+  };
+}
+
+function projectedReviewerResult(result) {
+  const source = result && typeof result === "object" ? result : {};
+  const key = reviewerResultKey(source);
+  const projected = {
+    key,
+    ok: reviewerResultSucceeded(source),
+    state: source.state,
+    output: source.output,
+    // Keep direct provider/model diagnostics in the canonical error field so
+    // the parent can format them without changing success classification.
+    error: source.error ?? source.reason ?? source.message,
+    stopped: source.stopped,
+    detached: source.detached,
+    terminalOutcome: source.terminalOutcome,
+  };
+  if (source.exitCode !== undefined) projected.exitCode = source.exitCode;
+  return projected;
+}
+
+function syntheticReviewerFailure(key, diagnostic) {
+  return {
+    key,
+    ok: false,
+    state: "failed",
+    error: diagnostic,
+    synthetic: true,
+  };
+}
+
+function reviewerRetryTask(task, attempt) {
+  return {
+    ...task,
+    key: `${task.key}-retry-${attempt}`,
+    label: `Retry ${task.key} (${attempt})`,
+  };
+}
+
+function remapReviewerResultKey(result, key) {
+  const source = result && typeof result === "object" ? result : {};
+  return { ...source, key };
+}
+
+const reviewerTasks = passesToRun.map(reviewerTask);
+let results;
+try {
+  results = await runs.all(reviewerTasks);
+} catch (error) {
+  const diagnostic = error instanceof Error ? error.message : String(error);
+  results = reviewerTasks.map(({ key }) =>
+    syntheticReviewerFailure(key, `Reviewer fan-out failed: ${diagnostic}`),
+  );
+}
+const resultsByKey = new Map();
+const extraResults = [];
+const expectedTaskKeys = new Set(reviewerTasks.map(({ key }) => key));
+
+for (const result of results) {
+  const key = reviewerResultKey(result);
+  if (key !== undefined && expectedTaskKeys.has(key) && !resultsByKey.has(key)) {
+    resultsByKey.set(key, result);
+  } else {
+    extraResults.push(result);
+  }
+}
+
+// Retry only the reviewer passes that returned no usable successful receipt.
+// A transient provider failure must not invalidate the other successful
+// reviewer passes or turn the whole review into an all-or-nothing operation.
+const retryTasks = reviewerTasks.filter((task) => {
+  const result = resultsByKey.get(task.key);
+  return result === undefined || !reviewerResultSucceeded(result);
+});
+
+if (retryTasks.length > 0 && MAX_REVIEWER_ATTEMPTS > 1) {
+  for (const task of retryTasks) {
+    const retryTask = reviewerRetryTask(task, 1);
+    try {
+      const retryResults = await runs.all([retryTask]);
+      const retryMatches = retryResults.filter((result) => reviewerResultKey(result) === retryTask.key);
+      const retryResult = retryMatches[0];
+      extraResults.push(
+        ...retryResults.filter((result) => reviewerResultKey(result) !== retryTask.key),
+        ...retryMatches.slice(1),
+      );
+      if (retryResult !== undefined) {
+        resultsByKey.set(task.key, remapReviewerResultKey(retryResult, task.key));
+      } else if (resultsByKey.get(task.key)?.synthetic === true || !resultsByKey.has(task.key)) {
+        resultsByKey.set(
+          task.key,
+          syntheticReviewerFailure(task.key, `Reviewer retry returned no receipt for '${task.key}'.`),
+        );
+      }
+    } catch (error) {
+      // Preserve a genuine first-attempt receipt when the isolated retry
+      // cannot be started. Replace only the synthetic placeholder created by
+      // an aggregate fan-out failure so the parent sees the specific retry
+      // diagnostic for that reviewer.
+      if (resultsByKey.get(task.key)?.synthetic === true || !resultsByKey.has(task.key)) {
+        const diagnostic = error instanceof Error ? error.message : String(error);
+        resultsByKey.set(
+          task.key,
+          syntheticReviewerFailure(task.key, `Reviewer retry failed: ${diagnostic}`),
+        );
+      }
+    }
+  }
+}
+
+const finalResults = reviewerTasks
+  .map(({ key }) => resultsByKey.get(key))
+  .filter((result) => result !== undefined)
+  .concat(extraResults);
+
+// Keep the fan-out result even when one child remains unavailable. The parent
+// retains successful findings and blocks only the failed reviewer row before
+// using the documented manual fallback.
+return finalResults.map(projectedReviewerResult);

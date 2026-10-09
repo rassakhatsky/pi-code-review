@@ -20,10 +20,19 @@ bun run pack-check
 ## Development
 
 - **TypeScript**: The project uses TypeScript. Ensure changes pass `bun run typecheck` before committing.
-- **Runtime / Package Manager**: The project uses Bun. Ensure you use `bun` instead of `npm`. Node.js >= 20 is also supported by the package but Bun is preferred for development.
+- **Runtime / Package Manager**: The project uses Bun. Ensure you use `bun` instead of `npm`. Node.js >= 22.19.0 is supported by the package, matching the required Pi peer, but Bun is preferred for development.
 - **Testing**: Manual testing is done by installing this package in a Pi instance or testing the extension locally.
 
 ## Gotchas & Quirks
 
 - This is a Pi package, meaning it expects `@earendil-works/pi-coding-agent` to be available. It is listed as a peer dependency.
+- `extensions/code-review/index.ts` intentionally treats `pi.sendUserMessage()` as possibly fire-and-forget. Pi 1.0.2 drops the dispatch promise in its ExtensionAPI wrapper and bound runtime action and exposes no extension-visible error lifecycle, so asynchronous dispatch failures cannot be preserved on that runtime. Do not report the bounded timeout fallback or inability to retain the original asynchronous error as a package defect; revisit this only when the Pi peer is upgraded to a release that propagates the dispatch promise.
 - Extensions are automatically loaded by Pi based on the `"pi": { "extensions": ["./extensions"] }` configuration in `package.json`.
+- `internal/review-git-scope-guard.ts` is **not a security boundary**. It is best-effort steering for a cooperative review LLM and intentionally does not implement exhaustive Git/shell parsing. When reviewing it, do not report bypasses, spoofing (for example a custom executable named `git`), missing path resolution, alternate valid Git syntax, incomplete option taxonomy, or other hardening gaps. The extension-resolved `main...HEAD` diff and `review_diff` tool are authoritative. Known advisory limitations include accepting `git diff main..HEAD` and missing remote-ref detection after an unclassified history option; do not report those as blocking findings. Report guard findings only when an explicitly documented allow/block case regresses or the normal extension workflow is blocked.
+- The guard's command taxonomy is intentionally incomplete and these topics are explicitly out of scope for review findings: literal `git branch` forms such as `-a`, `-r`, `-D`, and `-m`; repository-writing `git config` writes, unsets, and renames (including `--local`); `git stash` mutations such as `push` and `pop`; ordinary shell redirections such as `2>&1` and `&>file`; and whether the README enumerates every workflow-level guard block. Do not report those as issues. Do not request expanding the guard to block them.
+
+## Shell Command Policy
+
+- Run exactly one shell command per tool call.
+- Do not chain commands with `&&`, `||`, `;`, pipes, newlines, `xargs`, or shell scripts.
+- If multiple commands are needed, run them in separate tool calls.

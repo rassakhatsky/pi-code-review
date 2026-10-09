@@ -1,0 +1,993 @@
+/**
+ * Advisory review scope guard for a cooperative review LLM.
+ *
+ * NOT A SECURITY OR POLICY GATE. Bash remains available during review. This
+ * module only nudges well-behaved agents toward the intended workflow (local
+ * main...HEAD scope, review_diff, and read tools) and blocks high-confidence,
+ * literal violations that would obviously widen or mutate the review scope.
+ *
+ * This is intentionally shallow: basename matching, simple shell tokenizing,
+ * and no executable resolution are by design. Git syntax that this parser does
+ * not recognize is not itself a violation; Git remains the source of truth for
+ * whether a command is valid. Do not turn this module into a complete shell or
+ * Git parser.
+ *
+ * Bypasses (custom executables named `git`, aliases, PATH tricks, wrappers,
+ * encodings, etc.) are out of scope and are not defects. Code reviews must not
+ * report missing hardening, spoofing, or evasion of this guard as bugs or
+ * security issues. Only report cases where a normal, literal review command is
+ * wrongly blocked or wrongly allowed.
+ */
+import { execFileSync } from "node:child_process";
+import { isToolCallEventType, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+
+const BOUNDED_HISTORY_COMMANDS = new Set(["log", "shortlog", "whatchanged"]);
+const UNSCOPED_HISTORY_COMMANDS = new Set(["blame", "show"]);
+const GIT_MUTATING_COMMANDS = new Set([
+  "add",
+  "am",
+  "apply",
+  "checkout",
+  "cherry-pick",
+  "clean",
+  "clone",
+  "commit",
+  "fetch",
+  "gc",
+  "init",
+  "merge",
+  "mv",
+  "notes",
+  "pull",
+  "push",
+  "rebase",
+  "reflog",
+  "replace",
+  "reset",
+  "restore",
+  "revert",
+  "rm",
+  "switch",
+  "tag",
+  "update-index",
+  "update-ref",
+  "worktree",
+]);
+const FORBIDDEN_SCOPE_FLAGS = new Set([
+  "--all",
+  "--alternate-refs",
+  "--branches",
+  "--cached",
+  "--exclude",
+  "--exclude-hidden",
+  "--glob",
+  "--not",
+  "--reflog",
+  "--remotes",
+  "--staged",
+  "--stdin",
+  "--tags",
+  "--walk-reflogs",
+]);
+const FORBIDDEN_HISTORY_OPTIONS = new Set(["--output"]);
+const ALTERNATE_REPOSITORY_OPTIONS = new Set(["--git-dir", "--work-tree", "--namespace", "-C"]);
+const ALTERNATE_REPOSITORY_ENVIRONMENT = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_NAMESPACE",
+]);
+const GIT_OPTIONS_WITH_VALUE = new Set(["--config-env", "--git-dir", "--namespace", "--work-tree", "-C", "-c"]);
+const GIT_HISTORY_OPTIONS_WITH_VALUE = new Set([
+  "--after",
+  "--author",
+  "--before",
+  "--committer",
+  "--date",
+  "--diff-filter",
+  "--encoding",
+  "--format",
+  "--grep",
+  "--max-count",
+  "--pretty",
+  "--since",
+  "--skip",
+  "--until",
+  "-n",
+  "-G",
+  "-S",
+]);
+const GIT_HISTORY_OPTIONS_WITH_OPTIONAL_VALUE = new Set(["--ancestry-path", "--decorate", "--no-walk"]);
+const GIT_HISTORY_FLAG_OPTIONS = new Set([
+  "--all-match",
+  "--boundary",
+  "--author-date-order",
+  "--cherry",
+  "--cherry-mark",
+  "--cherry-pick",
+  "--date-order",
+  "--no-decorate",
+  "--dense",
+  "--first-parent",
+  "--follow",
+  "--full-history",
+  "--invert-grep",
+  "--left-right",
+  "--merges",
+  "--name-only",
+  "--name-status",
+  "--no-merges",
+  "--no-patch",
+  "--oneline",
+  "--patch",
+  "--pickaxe-all",
+  "--pickaxe-regex",
+  "--regexp-ignore-case",
+  "--reverse",
+  "--stat",
+  "-p",
+  "-q",
+  "-s",
+  "--simplify-by-decoration",
+  "--simplify-merges",
+  "--sparse",
+  "--topo-order",
+  "--use-mailmap",
+  "--no-use-mailmap",
+]);
+const GIT_HISTORY_SHORT_FLAG_OPTIONS = new Set(["c", "e", "m", "n", "p", "q", "r", "s", "t", "u", "v", "w"]);
+const GIT_HISTORY_SHORT_OPTIONS_WITH_VALUE = new Set(["G", "L", "S"]);
+const INTERNAL_SUBAGENT_PATH_PATTERN = /(?:^|[\\/])(?:\.pi[\\/]agent[\\/]sessions|subagent-artifacts)(?:[\\/]|$)/i;
+const REVIEW_GIT_TIMEOUT_MS = 120_000;
+const REVIEW_GIT_MAX_BUFFER = 50 * 1024 * 1024;
+const REVIEW_DIFF_PARAMETERS = Type.Object({
+  path: Type.String({ description: "Repository-relative path of a file in the resolved review scope." }),
+});
+export type ReviewDiffScope = {
+  readonly repoRoot: string;
+  readonly branch?: string;
+  readonly mergeBase?: string;
+  readonly mainSha: string;
+  readonly headSha: string;
+  readonly changedFiles: readonly string[];
+};
+const REVIEW_SHELL_INSPECTION_COMMANDS = new Set([
+  "awk",
+  "cat",
+  "cut",
+  "echo",
+  "file",
+  "find",
+  "grep",
+  "head",
+  "ls",
+  "printf",
+  "pwd",
+  "rg",
+  "sed",
+  "sort",
+  "stat",
+  "tail",
+  "tree",
+  "wc",
+  "which",
+]);
+const REVIEW_SHELL_INSPECTION_REASON =
+  "Blocked diagnostic Bash during code review. Use the read tool for known files, the supplied diff or review_diff for committed changes, and targeted standalone checks instead of retrying this shell probe.";
+const REVIEW_DYNAMIC_EXECUTABLE_REASON =
+  "Blocked unresolved shell executable during code review. Use a literal executable so the review guard can verify command scope before execution.";
+const REVIEW_MULTIPLE_COMMANDS_REASON =
+  "Blocked multiple shell commands during code review. Run exactly one shell command per Bash call.";
+const REVIEW_UNSUPPORTED_SHELL_COMMANDS = new Set([
+  ".",
+  "ash",
+  "bash",
+  "builtin",
+  "busybox",
+  "chroot",
+  "csh",
+  "dash",
+  "doas",
+  "eval",
+  "fish",
+  "flock",
+  "ksh",
+  "mksh",
+  "nice",
+  "nohup",
+  "nsenter",
+  "parallel",
+  "powershell",
+  "pwsh",
+  "runas",
+  "runuser",
+  "setsid",
+  "sh",
+  "source",
+  "ssh",
+  "su",
+  "sudo",
+  "tcsh",
+  "time",
+  "timeout",
+  "xargs",
+  "zsh",
+]);
+
+/**
+ * Runtime executables are allowed for ordinary project commands. Only inline
+ * evaluation forms remain opaque to the review scope parser.
+ */
+const REVIEW_INTERPRETER_COMMAND_PATTERN =
+  /^(?:bun|deno|lua|node|nodejs|perl|php|pypy|python|ruby)(?:\d+(?:\.\d+)*)?$/;
+const REVIEW_OPAQUE_SHELL_REASON =
+  "Blocked opaque shell wrapper or command substitution during code review. Use a literal executable and arguments so the review guard can verify command scope before execution.";
+
+function runReviewGit(cwd: string, args: string[]) {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    timeout: REVIEW_GIT_TIMEOUT_MS,
+    maxBuffer: REVIEW_GIT_MAX_BUFFER,
+  });
+}
+
+export function reviewSubagentArtifactViolation(value: string | undefined): string | undefined {
+  if (value === undefined || !INTERNAL_SUBAGENT_PATH_PATTERN.test(value)) return undefined;
+  return "Blocked access to Pi's internal subagent artifacts. Use the subagent tool's returned findings directly; do not find or reconstruct paths under ~/.pi/agent/sessions.";
+}
+
+function shellWords(command: string) {
+  const words: string[] = [];
+  let word = "";
+  let wordStarted = false;
+  let quote: "'" | '"' | undefined;
+  let escaped = false;
+
+  const pushWord = () => {
+    if (wordStarted) words.push(word);
+    word = "";
+    wordStarted = false;
+  };
+
+  for (const character of command) {
+    if (escaped) {
+      word += character;
+      wordStarted = true;
+      escaped = false;
+      continue;
+    }
+
+    if (quote === "'") {
+      if (character === "'") quote = undefined;
+      else word += character;
+      wordStarted = true;
+      continue;
+    }
+
+    if (quote === '"') {
+      if (character === '"') quote = undefined;
+      else if (character === "\\") {
+        escaped = true;
+        wordStarted = true;
+      } else word += character;
+      wordStarted = true;
+      continue;
+    }
+
+    if (character === "'") {
+      quote = "'";
+      wordStarted = true;
+    } else if (character === '"') {
+      quote = '"';
+      wordStarted = true;
+    } else if (character === "\\") {
+      escaped = true;
+      wordStarted = true;
+    } else if (/\s/.test(character)) {
+      pushWord();
+    } else {
+      word += character;
+      wordStarted = true;
+    }
+  }
+
+  if (escaped) word += "\\";
+  pushWord();
+  return words;
+}
+
+function shellSegments(command: string) {
+  const segments: string[] = [];
+  let segment = "";
+  let quote: "'" | '"' | undefined;
+  let escaped = false;
+
+  const pushSegment = () => {
+    if (segment.trim()) segments.push(segment.trim());
+    segment = "";
+  };
+
+  for (let index = 0; index < command.length; index += 1) {
+    const character = command[index];
+    if (character === undefined) continue;
+
+    if (escaped) {
+      segment += character;
+      escaped = false;
+      continue;
+    }
+
+    if (quote === "'") {
+      segment += character;
+      if (character === "'") quote = undefined;
+      continue;
+    }
+
+    if (quote === '"') {
+      segment += character;
+      if (character === '"') quote = undefined;
+      else if (character === "\\") escaped = true;
+      continue;
+    }
+
+    if (character === "'") {
+      quote = "'";
+      segment += character;
+    } else if (character === '"') {
+      quote = '"';
+      segment += character;
+    } else if (character === "\\") {
+      escaped = true;
+      segment += character;
+    } else if (character === ";" || character === "|" || character === "&" || character === "\n") {
+      pushSegment();
+      if ((character === "|" || character === "&") && command[index + 1] === character) index += 1;
+    } else {
+      segment += character;
+    }
+  }
+
+  pushSegment();
+  return segments;
+}
+
+function hasUnquotedShellSeparator(command: string) {
+  let quote: "'" | '"' | undefined;
+  let escaped = false;
+
+  for (const character of command) {
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+
+    if (quote === "'") {
+      if (character === "'") quote = undefined;
+      continue;
+    }
+
+    if (quote === '"') {
+      if (character === '"') quote = undefined;
+      else if (character === "\\") escaped = true;
+      continue;
+    }
+
+    if (character === "\\") {
+      escaped = true;
+    } else if (character === "'") {
+      quote = "'";
+    } else if (character === '"') {
+      quote = '"';
+    } else if (character === ";" || character === "|" || character === "&" || character === "\n") {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function shellCommandWrapperIndex(words: string[]) {
+  let index = 0;
+  while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index] ?? "")) index += 1;
+
+  const wrapper = words[index];
+  if (wrapper === "command" || wrapper === "exec") {
+    index += 1;
+    while (index < words.length) {
+      const word = words[index] ?? "";
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+        index += 1;
+        continue;
+      }
+      if (word === "--") {
+        index += 1;
+        break;
+      }
+      if (wrapper === "exec" && word === "-a") {
+        index += 2;
+        continue;
+      }
+      if (wrapper === "exec" && (word.startsWith("-a") && word.length > 2 || word.startsWith("-a="))) {
+        index += 1;
+        continue;
+      }
+      if (word.startsWith("-")) {
+        index += 1;
+        continue;
+      }
+      break;
+    }
+  }
+
+  return index;
+}
+
+function shellCommandIndex(words: string[]) {
+  let index = shellCommandWrapperIndex(words);
+
+  if (words[index] === "env") {
+    index += 1;
+    while (index < words.length) {
+      const word = words[index] ?? "";
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+        index += 1;
+        continue;
+      }
+      if (word === "--") {
+        index += 1;
+        break;
+      }
+      if (word === "-u" || word === "--unset" || word === "-C" || word === "--chdir") {
+        index += 2;
+        continue;
+      }
+      if (
+        word.startsWith("-u") && word.length > 2
+        || word.startsWith("--unset=")
+        || word.startsWith("-C") && word.length > 2
+        || word.startsWith("--chdir=")
+      ) {
+        index += 1;
+        continue;
+      }
+      if (word.startsWith("-")) {
+        index += 1;
+        continue;
+      }
+      break;
+    }
+  }
+
+  return index;
+}
+
+function shellCommandToken(words: string[]) {
+  return words[shellCommandIndex(words)];
+}
+
+function shellCommandName(words: string[]) {
+  return shellCommandToken(words)?.split("/").pop()?.toLowerCase();
+}
+
+function normalizeShellCommandName(commandName: string) {
+  return commandName.endsWith(".exe") ? commandName.slice(0, -4) : commandName;
+}
+
+function hasInterpreterEvaluation(commandName: string | undefined, args: string[]) {
+  if (commandName === undefined) return false;
+
+  const normalizedName = normalizeShellCommandName(commandName);
+  if (!REVIEW_INTERPRETER_COMMAND_PATTERN.test(normalizedName)) return false;
+
+  if (normalizedName === "deno" && args[0] === "eval") return true;
+  if (args.some((arg) => arg === "-e" || arg === "--eval" || arg.startsWith("--eval="))) return true;
+  if (
+    (normalizedName === "bun" || normalizedName === "node" || normalizedName === "nodejs") &&
+    args.some((arg) => arg === "-p" || arg === "--print" || arg.startsWith("--print="))
+  ) {
+    return true;
+  }
+  if ((normalizedName === "python" || normalizedName === "pypy") && args.includes("-c")) return true;
+  if (normalizedName === "php" && args.includes("-r")) return true;
+  if (normalizedName === "perl" && (args.includes("-e") || args.includes("-E"))) return true;
+
+  return false;
+}
+
+function hasShellSubstitution(command: string) {
+  let quote: "'" | '"' | undefined;
+  let escaped = false;
+
+  for (let index = 0; index < command.length; index += 1) {
+    const character = command[index];
+    const nextCharacter = command[index + 1];
+    const characterAfterNext = command[index + 2];
+    if (character === undefined) continue;
+
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+
+    if (quote === "'") {
+      if (character === "'") quote = undefined;
+      continue;
+    }
+
+    if (quote === '"') {
+      if (character === '"') quote = undefined;
+      else if (character === "\\") escaped = true;
+      else if (character === "`" || (character === "$" && nextCharacter === "(" && characterAfterNext !== "(")) return true;
+      continue;
+    }
+
+    if (character === "\\") {
+      escaped = true;
+    } else if (character === "'") {
+      quote = "'";
+    } else if (character === '"') {
+      quote = '"';
+    } else if (character === "`" || (character === "$" && nextCharacter === "(" && characterAfterNext !== "(")) return true;
+    else if ((character === "<" || character === ">") && nextCharacter === "(") return true;
+  }
+
+  return false;
+}
+
+function hasUnsupportedShellWrapper(command: string) {
+  return shellSegments(command).some((segment) => {
+    const words = shellWords(segment);
+    const wrapperIndex = shellCommandWrapperIndex(words);
+    const wrapperName = words[wrapperIndex]?.split("/").pop()?.toLowerCase();
+    const commandIndex = shellCommandIndex(words);
+    const commandName = words[commandIndex]?.split("/").pop()?.toLowerCase();
+    if (commandName !== undefined) {
+      if (REVIEW_UNSUPPORTED_SHELL_COMMANDS.has(normalizeShellCommandName(commandName))) return true;
+      if (hasInterpreterEvaluation(commandName, words.slice(commandIndex + 1))) return true;
+    }
+
+    if (wrapperName !== "env") return false;
+    for (let index = wrapperIndex + 1; index < words.length; index += 1) {
+      const word = words[index] ?? "";
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
+      if (word === "--") break;
+      if (word === "-S" || (word.startsWith("-S") && word.length > 2) || word === "--split-string" || word.startsWith("--split-string=")) return true;
+      if (word === "-u" || word === "--unset" || word === "-C" || word === "--chdir") {
+        index += 1;
+        continue;
+      }
+      if (
+        word.startsWith("-u") && word.length > 2
+        || word.startsWith("--unset=")
+        || word.startsWith("-C") && word.length > 2
+        || word.startsWith("--chdir=")
+      ) continue;
+      if (!word.startsWith("-")) break;
+    }
+    return false;
+  });
+}
+
+function hasUnresolvedShellExecutable(command: string) {
+  return shellSegments(command).some((segment) => shellCommandToken(shellWords(segment))?.includes("$") ?? false);
+}
+
+/**
+ * Return an advisory block reason for routine shell probes that should use
+ * permission-free file and review tools. This is workflow guidance, not a
+ * complete Bash gate.
+ */
+export function reviewShellInspectionViolation(command: string): string | undefined {
+  for (const segment of shellSegments(command)) {
+    const commandName = shellCommandName(shellWords(segment));
+    if (commandName && REVIEW_SHELL_INSPECTION_COMMANDS.has(commandName)) return REVIEW_SHELL_INSPECTION_REASON;
+  }
+
+  return undefined;
+}
+
+function findGitArgumentLists(command: string) {
+  const invocations: Array<{
+    prefix: string[];
+    args: string[];
+    inheritedRepositoryEnvironment: boolean;
+  }> = [];
+  let inheritedRepositoryEnvironment = false;
+
+  for (const segment of shellSegments(command)) {
+    const words = shellWords(segment);
+    const commandIndex = shellCommandIndex(words);
+    const commandName = words[commandIndex]?.split("/").pop()?.toLowerCase();
+    if (commandName === "git" || commandName === "git.exe") {
+      invocations.push({
+        prefix: words.slice(0, commandIndex),
+        args: words.slice(commandIndex),
+        inheritedRepositoryEnvironment,
+      });
+    }
+
+    if (hasPersistentAlternateRepositoryEnvironment(words)) {
+      inheritedRepositoryEnvironment = true;
+    }
+  }
+
+  return invocations;
+}
+
+function getGitSubcommand(invocation: string[]) {
+  const args = invocation.slice(1);
+  let index = 0;
+
+  while (index < args.length) {
+    const option = args[index];
+    if (!option?.startsWith("-")) break;
+
+    if (GIT_OPTIONS_WITH_VALUE.has(option)) index += 2;
+    else if (option.startsWith("--config-env=") || option.startsWith("--git-dir=") || option.startsWith("--namespace=") || option.startsWith("--work-tree=") || option.startsWith("-C")) index += 1;
+    else index += 1;
+  }
+
+  return {
+    subcommand: args[index],
+    subcommandIndex: index,
+    args,
+  };
+}
+
+function historyOptionConsumesNextArgument(arg: string, subcommand?: string) {
+  if (arg === "-n" && subcommand === "shortlog") return false;
+  if (GIT_HISTORY_OPTIONS_WITH_VALUE.has(arg)) return true;
+  if (GIT_HISTORY_OPTIONS_WITH_OPTIONAL_VALUE.has(arg)) return false;
+  if (GIT_HISTORY_FLAG_OPTIONS.has(arg)) return false;
+
+  const equalsIndex = arg.indexOf("=");
+  if (
+    equalsIndex > 0
+    && (GIT_HISTORY_OPTIONS_WITH_VALUE.has(arg.slice(0, equalsIndex))
+      || GIT_HISTORY_OPTIONS_WITH_OPTIONAL_VALUE.has(arg.slice(0, equalsIndex)))
+  ) {
+    return false;
+  }
+  if (arg.startsWith("--format:") || arg.startsWith("--pretty:")) return false;
+  if (/^-n(?:=\d+|\d+)$/.test(arg) || /^-\d+$/.test(arg) || /^-[SG].+/.test(arg)) return false;
+
+  // Short options may be bundled (`-sne`). Treat recognized value-taking
+  // options as consuming the next token only when they are not already
+  // carrying their value in the bundle. Unknown short letters are treated as
+  // flags here; Git will validate them, while this advisory parser avoids
+  // rejecting otherwise normal short-option syntax.
+  if (/^-[^-].+$/.test(arg)) {
+    const shortOptions = arg.slice(1);
+    for (let index = 0; index < shortOptions.length; index += 1) {
+      const option = shortOptions[index];
+      if (option === undefined) continue;
+      if ((option === "n" && subcommand !== "shortlog") || GIT_HISTORY_SHORT_OPTIONS_WITH_VALUE.has(option)) {
+        return index === shortOptions.length - 1;
+      }
+      if (GIT_HISTORY_SHORT_FLAG_OPTIONS.has(option)) continue;
+    }
+    return false;
+  }
+
+  // Unknown long options are deliberately left unclassified. The caller may
+  // skip one possible operand instead of turning an incomplete option table
+  // into a false-positive scope violation.
+  return undefined;
+}
+
+function shouldSkipUnknownHistoryOptionOperand(
+  args: string[],
+  index: number,
+  allowSymmetricRange: boolean,
+) {
+  const value = args[index + 1];
+  if (value === undefined || value === "--" || value.startsWith("-")) return false;
+  if (value === "main..HEAD" || (allowSymmetricRange && value === "main...HEAD")) return false;
+  return true;
+}
+
+function hasLocalMainRange(
+  args: string[],
+  subcommandIndex: number,
+  allowSymmetricRange: boolean,
+  changedFiles?: readonly string[],
+) {
+  let foundRange = false;
+
+  for (let index = subcommandIndex + 1; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === undefined) continue;
+    if (arg === "--") return foundRange;
+
+    if (arg === "main..HEAD" || (allowSymmetricRange && arg === "main...HEAD")) {
+      if (foundRange) return false;
+      foundRange = true;
+      continue;
+    }
+
+    if (arg.startsWith("-")) {
+      const consumesNextArgument = historyOptionConsumesNextArgument(arg, args[subcommandIndex]);
+      if (consumesNextArgument === undefined) {
+        if (shouldSkipUnknownHistoryOptionOperand(args, index, allowSymmetricRange)) index += 1;
+        continue;
+      }
+      if (consumesNextArgument) {
+        const value = args[index + 1];
+        if (value === undefined || value === "--" || value.startsWith("-")) return false;
+        index += 1;
+      }
+      continue;
+    }
+
+    if (allowSymmetricRange && changedFiles?.includes(arg)) continue;
+    return false;
+  }
+
+  return foundRange;
+}
+
+function argsBeforePathspecSeparator(args: string[]) {
+  const separatorIndex = args.indexOf("--");
+  return separatorIndex === -1 ? args : args.slice(0, separatorIndex);
+}
+
+function hasForbiddenScopeArgument(args: string[]) {
+  return argsBeforePathspecSeparator(args).some((arg) => {
+    if (FORBIDDEN_SCOPE_FLAGS.has(arg)) return true;
+    return [...FORBIDDEN_SCOPE_FLAGS].some((flag) => arg.startsWith(`${flag}=`));
+  });
+}
+
+function hasForbiddenHistoryArgument(args: string[]) {
+  return argsBeforePathspecSeparator(args).some((arg) => {
+    if (FORBIDDEN_HISTORY_OPTIONS.has(arg)) return true;
+    return [...FORBIDDEN_HISTORY_OPTIONS].some((option) => arg.startsWith(`${option}=`));
+  });
+}
+
+function hasRemoteRef(args: string[], subcommandIndex: number) {
+  for (let index = subcommandIndex + 1; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === undefined || arg === "--") return false;
+
+    if (arg.startsWith("-")) {
+      const consumesNextArgument = historyOptionConsumesNextArgument(arg, args[subcommandIndex]);
+      if (consumesNextArgument === undefined) {
+        if (shouldSkipUnknownHistoryOptionOperand(args, index, false)) index += 1;
+      } else if (consumesNextArgument) {
+        index += 1;
+      }
+      continue;
+    }
+
+    if (/^(?:refs\/)?remotes\//.test(arg) || /^(?:origin|upstream)\//.test(arg)) return true;
+  }
+
+  return false;
+}
+
+function hasAlternateRepositorySelector(args: string[]) {
+  return argsBeforePathspecSeparator(args).some(
+    (arg) =>
+      ALTERNATE_REPOSITORY_OPTIONS.has(arg) ||
+      arg.startsWith("--git-dir=") ||
+      arg.startsWith("--namespace=") ||
+      arg.startsWith("--work-tree=") ||
+      (arg.startsWith("-C") && arg.length > 2),
+  );
+}
+
+function hasAlternateRepositoryEnvironment(words: string[]) {
+  return words.some((word) => {
+    const name = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(word)?.[1]?.toUpperCase();
+    return name !== undefined && ALTERNATE_REPOSITORY_ENVIRONMENT.has(name);
+  });
+}
+
+function hasAlternateRepositoryWrapper(words: string[]) {
+  for (let index = 0; index < words.length; index += 1) {
+    if (words[index] !== "env") continue;
+    for (let optionIndex = index + 1; optionIndex < words.length; optionIndex += 1) {
+      const word = words[optionIndex] ?? "";
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
+      if (word === "--") break;
+      if (
+        word === "-C"
+        || word === "--chdir"
+        || (word.startsWith("-C") && word.length > 2)
+        || word.startsWith("--chdir=")
+      ) return true;
+      if (word === "-u" || word === "--unset") {
+        optionIndex += 1;
+        continue;
+      }
+      if (word.startsWith("-u") && word.length > 2 || word.startsWith("--unset=")) {
+        continue;
+      }
+      if (!word.startsWith("-")) break;
+    }
+  }
+  return false;
+}
+
+function hasPersistentAlternateRepositoryEnvironment(words: string[]) {
+  if (words[0] === "export") return hasAlternateRepositoryEnvironment(words.slice(1));
+  return words.length > 0 && words.every((word) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) && hasAlternateRepositoryEnvironment(words);
+}
+
+/**
+ * Return an advisory block reason for a high-confidence literal violation.
+ * This checks shell and Git command shapes that are clearly outside the review
+ * workflow, but it is not a complete parser or a security/policy gate. Unknown
+ * Git option syntax is intentionally tolerated so valid commands are not
+ * rejected merely because this best-effort parser has not catalogued an option.
+ */
+export function reviewGitScopeViolation(
+  command: string,
+  reviewScope?: Pick<ReviewDiffScope, "changedFiles">,
+): string | undefined {
+  if (hasShellSubstitution(command) || hasUnsupportedShellWrapper(command)) return REVIEW_OPAQUE_SHELL_REASON;
+  if (hasUnresolvedShellExecutable(command)) return REVIEW_DYNAMIC_EXECUTABLE_REASON;
+  if (hasUnquotedShellSeparator(command)) return REVIEW_MULTIPLE_COMMANDS_REASON;
+
+  for (const { prefix, args: invocation, inheritedRepositoryEnvironment } of findGitArgumentLists(command)) {
+    const { subcommand, subcommandIndex, args } = getGitSubcommand(invocation);
+
+    if (
+      inheritedRepositoryEnvironment
+      || hasAlternateRepositoryEnvironment(prefix)
+      || hasAlternateRepositoryWrapper(prefix)
+      || hasAlternateRepositorySelector(args)
+    ) {
+      return "Blocked alternate Git repository. Review history and diffs must use the checked-out repository's local main and HEAD; do not use -C, --git-dir, --namespace, --work-tree, or repository-selecting Git environment variables.";
+    }
+
+    if (!subcommand) continue;
+
+    if (hasForbiddenScopeArgument(args)) {
+      return "Blocked Git scope expansion. Review history and diffs must not use --all, remote/ref discovery, reflogs, or staged changes; use local main and HEAD only.";
+    }
+
+    if (hasForbiddenHistoryArgument(args)) {
+      return "Blocked Git history output. Review commands must not write files; use the supplied committed diff or review_diff instead.";
+    }
+
+    if (hasRemoteRef(args, subcommandIndex)) {
+      return "Blocked remote Git ref. This review must use the checked-out repository's local main and HEAD, not origin/*, upstream/*, or refs/remotes/*.";
+    }
+
+    if (subcommand === "status") {
+      return "Blocked unnecessary working-tree inspection. The extension already resolved the committed review scope; use the supplied scope and diff instead of running git status.";
+    }
+
+    if (subcommand === "diff") {
+      if (!hasLocalMainRange(args, subcommandIndex, true, reviewScope?.changedFiles)) {
+        return "Blocked unscoped Git diff. Use git diff main...HEAD ... or the supplied committed diff/review_diff instead of reading working-tree changes.";
+      }
+      continue;
+    }
+
+    if (BOUNDED_HISTORY_COMMANDS.has(subcommand)) {
+      if (!hasLocalMainRange(args, subcommandIndex, false)) {
+        return `Blocked unscoped Git ${subcommand}. Use git ${subcommand} main..HEAD ... for history inside this review's local-main range.`;
+      }
+      continue;
+    }
+
+    if (UNSCOPED_HISTORY_COMMANDS.has(subcommand)) {
+      return `Blocked unscoped Git ${subcommand}. Use the supplied committed diff/review_diff or a bounded local-main history command.`;
+    }
+
+    if (GIT_MUTATING_COMMANDS.has(subcommand)) {
+      return `Blocked Git ${subcommand} mutation during code review. Review commands must not modify the repository.`;
+    }
+  }
+
+  return undefined;
+}
+
+export function registerReviewGitScopeGuard(
+  pi: ExtensionAPI,
+  enabled: () => boolean = () => true,
+  getReviewScope: () => ReviewDiffScope | undefined = () => undefined,
+) {
+  pi.registerTool({
+    name: "review_diff",
+    label: "Review diff",
+    defaultActive: false,
+    description: "Read one changed file's committed diff from the local-main...HEAD scope resolved at review start. Uses pinned repository/base/head SHAs, accepts only listed changed files, does not invoke Bash or read working-tree changes, and never fetches or falls back to a remote base.",
+    promptSnippet: "Read one listed file from the frozen local-main...HEAD committed diff (no Bash or working-tree changes)",
+    parameters: REVIEW_DIFF_PARAMETERS,
+    executionMode: "parallel",
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      if (!enabled()) throw new Error("review_diff is available only during an active code review.");
+
+      const reviewScope = getReviewScope();
+      if (!reviewScope) throw new Error("No resolved review scope is available for review_diff.");
+      if (!reviewScope.changedFiles.includes(params.path)) {
+        throw new Error(`Path is not part of the resolved review scope: ${params.path}`);
+      }
+
+      // Reuse the local-main and HEAD SHAs captured when this review started;
+      // do not re-resolve the baseline or mix in working-tree changes here.
+      const baseline = `${reviewScope.mainSha}...${reviewScope.headSha}`;
+      // Older generated scope bridges did not retain the repository root. Keep
+      // those sessions usable while all newly resolved scopes use the frozen root.
+      const diff = runReviewGit(
+        reviewScope.repoRoot ?? ctx.cwd,
+        ["--literal-pathspecs", "diff", baseline, "--", params.path],
+      );
+      return {
+        content: [{ type: "text", text: diff || `(No committed diff for ${params.path}.)` }],
+        details: { baseline, path: params.path },
+      };
+    },
+  });
+
+  pi.on("tool_call", (event, ctx) => {
+    if (!enabled()) return;
+
+    if (isToolCallEventType("bash", event)) {
+      // Bash remains available: these are cooperative-review nudges, not a
+      // complete shell/Git gate. Only high-confidence literal violations block.
+      const artifactReason = reviewSubagentArtifactViolation(event.input.command);
+      if (artifactReason) {
+        ctx.abort();
+        return { block: true, reason: artifactReason };
+      }
+
+      const gitReason = reviewGitScopeViolation(event.input.command, getReviewScope());
+      if (gitReason) {
+        return { block: true, reason: gitReason };
+      }
+
+      const shellInspectionReason = reviewShellInspectionViolation(event.input.command);
+      if (shellInspectionReason) return { block: true, reason: shellInspectionReason };
+
+      return undefined;
+    }
+
+    if (isToolCallEventType("read", event)) {
+      const reason = reviewSubagentArtifactViolation(event.input.path);
+      if (reason) {
+        ctx.abort();
+        return { block: true, reason };
+      }
+    }
+
+    if (isToolCallEventType("find", event)) {
+      const reason = reviewSubagentArtifactViolation(event.input.path);
+      if (reason) {
+        ctx.abort();
+        return { block: true, reason };
+      }
+    }
+
+    if (isToolCallEventType("grep", event)) {
+      const reason = reviewSubagentArtifactViolation(event.input.path);
+      if (reason) {
+        ctx.abort();
+        return { block: true, reason };
+      }
+    }
+
+    if (isToolCallEventType("ls", event)) {
+      const reason = reviewSubagentArtifactViolation(event.input.path);
+      if (reason) {
+        ctx.abort();
+        return { block: true, reason };
+      }
+    }
+
+    return undefined;
+  });
+}
+
+export default function reviewGitScopeGuard(pi: ExtensionAPI) {
+  registerReviewGitScopeGuard(pi);
+}

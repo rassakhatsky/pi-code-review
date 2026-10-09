@@ -1,0 +1,2718 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import codeReviewExtension, {
+  REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
+  REVIEW_PROMPT_DISPATCH_TIMEOUT_MS,
+  REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS,
+} from "../extensions/code-review/index.ts";
+import {
+  createReviewTodoState,
+  finalizeReviewTodoState,
+  REVIEW_TODO_ENTRY,
+  REVIEW_TODO_STATUS_KEY,
+  REVIEW_TODO_WIDGET_KEY,
+  type ReviewTodoScope,
+  type ReviewTodoState,
+} from "../internal/review-todos.ts";
+
+type Handler = (...args: unknown[]) => unknown;
+
+type RegisteredTool = {
+  defaultActive?: boolean;
+  execute: (...args: unknown[]) => Promise<unknown>;
+};
+
+type RegisteredCommand = {
+  handler: (args: string, ctx: ExtensionContext) => Promise<unknown>;
+};
+
+type WidgetUpdate = {
+  key: string;
+  content: string[] | undefined;
+  placement?: string;
+};
+
+type ExtensionHarnessOptions = {
+  mode?: "text" | "tui";
+  dropSendUserMessage?: boolean;
+  fireAndForgetSendUserMessage?: boolean;
+  suppressInputHook?: boolean;
+  delayInputHookMs?: number;
+  resolveDispatchWithoutBefore?: boolean;
+  rejectSendUserMessage?: string;
+  failSendUserMessage?: boolean;
+  failReviewTodoPersistence?: boolean;
+  failReviewTodoPersistenceCount?: number;
+  failReviewTodoPersistenceAt?: number | readonly number[];
+};
+
+type ExtensionHarness = {
+  mode: "text" | "tui";
+  lifecycle: Map<string, Handler>;
+  commands: Map<string, RegisteredCommand>;
+  tools: Map<string, RegisteredTool>;
+  appendedStates: ReviewTodoState[];
+  appendedEntries: Array<{ entry: string; data: unknown }>;
+  notifications: Array<{ message: string; level: string }>;
+  statusUpdates: Array<{ key: string; text: string | undefined }>;
+  widgetUpdates: WidgetUpdate[];
+  sentMessages: string[];
+  activeTools: () => string[];
+  abortCount: () => number;
+  recordAbort: () => void;
+};
+
+function createExtensionHarness(
+  initialState: ReviewTodoState,
+  initialTools: readonly string[] = ["bash"],
+  options: ExtensionHarnessOptions = {},
+): ExtensionHarness {
+  const lifecycle = new Map<string, Handler>();
+  const commands = new Map<string, RegisteredCommand>();
+  const tools = new Map<string, RegisteredTool>();
+  const appendedStates: ReviewTodoState[] = [];
+  const appendedEntries: Array<{ entry: string; data: unknown }> = [];
+  const notifications: Array<{ message: string; level: string }> = [];
+  const statusUpdates: Array<{ key: string; text: string | undefined }> = [];
+  const widgetUpdates: WidgetUpdate[] = [];
+  const sentMessages: string[] = [];
+  let abortCount = 0;
+  let resolveDispatch: (() => void) | undefined;
+  let activeTools = [...initialTools];
+  let remainingReviewTodoPersistenceFailures = options.failReviewTodoPersistence
+    ? Number.POSITIVE_INFINITY
+    : options.failReviewTodoPersistenceCount ?? 0;
+  let reviewTodoPersistenceAttempts = 0;
+
+  const pi = {
+    registerCommand(name: string, command: RegisteredCommand) {
+      commands.set(name, command);
+    },
+    registerTool(tool: { name: string; defaultActive?: boolean; execute: (...args: unknown[]) => Promise<unknown> }) {
+      tools.set(tool.name, tool);
+    },
+    on(event: string, handler: Handler) {
+      if (event !== "before_agent_start") {
+        lifecycle.set(event, handler);
+        return;
+      }
+      lifecycle.set(event, async (...args: unknown[]) => {
+        const result = await handler(...args);
+        if (typeof result === "object" && result !== null && "systemPrompt" in result) {
+          resolveDispatch?.();
+          resolveDispatch = undefined;
+        }
+        return result;
+      });
+    },
+    getThinkingLevel() {
+      return "off";
+    },
+    sendUserMessage(message: string): Promise<void> | undefined {
+      if (options.fireAndForgetSendUserMessage) return;
+      if (options.dropSendUserMessage) return Promise.resolve();
+      if (options.failSendUserMessage) throw new Error("Prompt dispatch unavailable");
+      if (options.rejectSendUserMessage) return Promise.reject(new Error(options.rejectSendUserMessage));
+      sentMessages.push(message);
+      const observeInput = () => {
+        if (!options.suppressInputHook) {
+          void lifecycle.get("input")?.({ type: "input", text: message, source: "extension" });
+        }
+      };
+      if (options.delayInputHookMs !== undefined) setTimeout(observeInput, options.delayInputHookMs);
+      else observeInput();
+      if (options.resolveDispatchWithoutBefore) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        resolveDispatch = resolve;
+      });
+    },
+    getActiveTools() {
+      return [...activeTools];
+    },
+    setActiveTools(nextTools: string[]) {
+      activeTools = [...nextTools];
+    },
+    appendEntry(entry: string, data: unknown) {
+      if (entry === REVIEW_TODO_ENTRY) {
+        reviewTodoPersistenceAttempts += 1;
+        if (
+          remainingReviewTodoPersistenceFailures > 0
+          || (Array.isArray(options.failReviewTodoPersistenceAt)
+            ? options.failReviewTodoPersistenceAt.includes(reviewTodoPersistenceAttempts)
+            : options.failReviewTodoPersistenceAt === reviewTodoPersistenceAttempts)
+        ) {
+          if (Number.isFinite(remainingReviewTodoPersistenceFailures)) remainingReviewTodoPersistenceFailures -= 1;
+          throw new Error("Checklist persistence unavailable");
+        }
+      }
+      appendedEntries.push({ entry, data });
+      if (entry === REVIEW_TODO_ENTRY) appendedStates.push(data as ReviewTodoState);
+    },
+  } as unknown as ExtensionAPI;
+
+  codeReviewExtension(pi);
+
+  return {
+    mode: options.mode ?? "text",
+    lifecycle,
+    commands,
+    tools,
+    appendedStates,
+    appendedEntries,
+    notifications,
+    statusUpdates,
+    widgetUpdates,
+    sentMessages,
+    activeTools: () => [...activeTools],
+    abortCount: () => abortCount,
+    recordAbort: () => {
+      abortCount += 1;
+    },
+  };
+}
+
+const testRoot = mkdtempSync(join(tmpdir(), "pi-code-review-extension-tests-"));
+afterAll(() => rmSync(testRoot, { recursive: true, force: true }));
+
+const scope: ReviewTodoScope = {
+  repoRoot: join(testRoot, "restored-review-assets"),
+  mainSha: "main-sha",
+  headSha: "head-sha",
+  changedFiles: ["extensions/code-review/index.ts"],
+};
+
+const REVIEWER_CHECKLIST_IDS = [
+  "code-reviewer",
+  "code-simplifier",
+  "comment-analyzer",
+  "pr-test-analyzer",
+  "silent-failure-hunter",
+  "type-design-analyzer",
+] as const;
+const WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../internal/code-review-workflow.js", import.meta.url));
+
+function successfulReviewerResults(keys: readonly string[] = REVIEWER_CHECKLIST_IDS) {
+  return keys.map((key) => ({ key, ok: true, state: "completed", output: "" }));
+}
+
+function workflowDetails(
+  results: readonly unknown[],
+  projectedResults: readonly unknown[] = results,
+) {
+  return {
+    mode: "workflow",
+    runId: "foreground-run",
+    results: [...results],
+    workflow: { value: [...projectedResults] },
+  };
+}
+
+function reviewWorkflowInput(context: ExtensionContext) {
+  const state = context.sessionManager.getEntries().at(-1)?.data as ReviewTodoState | undefined;
+  if (!state?.scope || !state.generation) throw new Error("No active review scope is available for the workflow fixture.");
+  const generationKey = createHash("sha256").update(state.generation).digest("hex");
+  const runtimeAgents = Object.fromEntries(REVIEWER_CHECKLIST_IDS.map((key, index) => [
+    key,
+    `pcr-${generationKey.slice(0, 32)}-${index + 1}`,
+  ]));
+  const selectedChecklistId = state.mode === "single" ? state.agent! : "full";
+  const selectedRuntimeAgent = state.mode === "single" ? runtimeAgents[selectedChecklistId] : "full";
+  return {
+    workflow: WORKFLOW_SCRIPT_PATH,
+    async: false,
+    args: {
+      branch: runGit(context.cwd, "branch", "--show-current"),
+      mergeBase: runGit(context.cwd, "merge-base", "main", "HEAD"),
+      head: state.scope.headSha,
+      changedFiles: [...state.scope.changedFiles],
+      diffDelivery: "inline",
+      summary: "test summary",
+      runtimeAgents,
+      selectedChecklistId,
+      selectedRuntimeAgent,
+    },
+  };
+}
+
+async function emitSuccessfulReviewerFanout(
+  harness: ExtensionHarness,
+  context: ExtensionContext,
+  keys: readonly string[] = REVIEWER_CHECKLIST_IDS,
+) {
+  const results = successfulReviewerResults(keys);
+  await harness.lifecycle.get("tool_result")?.({
+    type: "tool_result",
+    toolName: "subagent",
+    input: reviewWorkflowInput(context),
+    details: workflowDetails(results),
+    isError: false,
+  }, context);
+}
+
+function runGit(repoRoot: string, ...args: string[]) {
+  return execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" }).trim();
+}
+
+function createReviewRepository() {
+  const temporaryRoot = mkdtempSync(join(testRoot, "review-repo-"));
+  runGit(temporaryRoot, "init", "-b", "main");
+  const repoRoot = runGit(temporaryRoot, "rev-parse", "--show-toplevel");
+  runGit(repoRoot, "config", "user.name", "Pi Code Review Test");
+  runGit(repoRoot, "config", "user.email", "pi-code-review-test@example.com");
+  writeFileSync(join(repoRoot, "base.txt"), "base\n");
+  runGit(repoRoot, "add", "base.txt");
+  runGit(repoRoot, "commit", "-m", "base");
+  const mainSha = runGit(repoRoot, "rev-parse", "HEAD");
+
+  runGit(repoRoot, "switch", "-c", "review-a");
+  writeFileSync(join(repoRoot, "a.txt"), "A scope\n");
+  runGit(repoRoot, "add", "a.txt");
+  runGit(repoRoot, "commit", "-m", "review A change");
+
+  runGit(repoRoot, "switch", "main");
+  runGit(repoRoot, "switch", "-c", "review-b");
+  writeFileSync(join(repoRoot, "b.txt"), "B scope\n");
+  runGit(repoRoot, "add", "b.txt");
+  runGit(repoRoot, "commit", "-m", "review B change");
+  return { repoRoot, mainSha };
+}
+
+function createReviewContext(
+  repoRoot: string,
+  harness: ExtensionHarness,
+  state?: ReviewTodoState,
+  isIdle: () => boolean = () => true,
+): ExtensionContext {
+  return {
+    mode: harness.mode,
+    cwd: repoRoot,
+    isIdle,
+    abort() {
+      harness.recordAbort();
+    },
+    sessionManager: {
+      getBranch: () => state
+        ? [{ type: "custom", customType: REVIEW_TODO_ENTRY, data: state }]
+        : [],
+      getEntries: () => harness.appendedEntries.map(({ entry, data }) => ({
+        type: "custom",
+        customType: entry,
+        data,
+      })),
+    },
+    ui: {
+      theme: {
+        fg(_color: string, text: string) {
+          return text;
+        },
+      },
+      notify(message: string, level: string) {
+        harness.notifications.push({ message, level });
+      },
+      setStatus(key: string, text: string | undefined) {
+        harness.statusUpdates.push({ key, text });
+      },
+      setWidget(key: string, content: string[] | undefined, options?: { placement?: string }) {
+        harness.widgetUpdates.push({
+          key,
+          content: content === undefined ? undefined : [...content],
+          placement: options?.placement,
+        });
+      },
+    },
+  } as unknown as ExtensionContext;
+}
+
+async function startReviewTurn(
+  harness: ExtensionHarness,
+  commandName: "code-review" | "code-review-one",
+  args: string,
+  context: ExtensionContext,
+  acknowledge = true,
+) {
+  const command = harness.commands.get(commandName);
+  if (!command) throw new Error(`${commandName} was not registered.`);
+  await command.handler(args, context);
+  const prompt = harness.sentMessages.at(-1);
+  if (!prompt) throw new Error("The review prompt was not dispatched.");
+  if (acknowledge) {
+    await harness.lifecycle.get("before_agent_start")?.({ prompt, systemPrompt: "base system" }, context);
+  }
+  return prompt;
+}
+
+async function completeEveryTodo(harness: ExtensionHarness, context: ExtensionContext) {
+  const tool = harness.tools.get("review_todo");
+  if (!tool) throw new Error("review_todo was not registered.");
+  const state = harness.appendedStates.at(-1);
+  if (!state) throw new Error("No active checklist was persisted.");
+  for (const item of state.items) {
+    await tool.execute("tool-call", { action: "complete", id: item.id }, undefined, undefined, context);
+  }
+}
+
+async function finishReviewTurn(
+  harness: ExtensionHarness,
+  context: ExtensionContext,
+  messages: unknown[] = [{ role: "assistant", stopReason: "stop" }],
+  settle = true,
+) {
+  await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages }, context);
+  if (settle) {
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+  }
+}
+
+describe("code review extension foreground lifecycle", () => {
+  test("keeps review-only tools disabled outside an active review", async () => {
+    const active = createReviewTodoState("full", undefined, scope, 123);
+    const initialState = finalizeReviewTodoState(active, 456);
+    const harness = createExtensionHarness(initialState, ["bash", "review_todo", "review_diff"]);
+    const context = createReviewContext(process.cwd(), harness, initialState);
+
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    expect(harness.tools.get("review_todo")?.defaultActive).toBe(false);
+    expect(harness.tools.get("review_diff")?.defaultActive).toBe(false);
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("runs the review in the foreground and finalizes after the matching prompt turn", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({ prompt, systemPrompt: "base system" }, context);
+
+    const reviewSystemPrompt = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
+    expect(reviewSystemPrompt).toContain("Local code review workflow");
+    const packageWorkflowPath = fileURLToPath(new URL("../internal/code-review-workflow.js", import.meta.url));
+    expect(reviewSystemPrompt).toContain(`workflow: ${JSON.stringify(packageWorkflowPath)}`);
+    expect(reviewSystemPrompt).toContain("Do not call `write`, `edit`, or `bash` to create or copy a workflow script");
+    expect(reviewSystemPrompt).not.toContain('workflow: "/tmp/pi-code-review-workflow-');
+    expect(reviewSystemPrompt).toMatch(/workflow: ["].*internal[\\/]code-review-workflow\.js["]/m);
+    expect(reviewSystemPrompt).not.toContain("$WORKFLOW_SCRIPT_PATH");
+    expect(reviewSystemPrompt).not.toContain("$RUNTIME_");
+    expect(reviewSystemPrompt).not.toContain("$SELECTED_");
+    expect(reviewSystemPrompt).toContain('non-empty sentinel `"full"`');
+    expect(reviewSystemPrompt).not.toContain("empty strings in full mode");
+    expect(reviewSystemPrompt).not.toContain("```js workflow");
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("defers review cleanup until agent_settled", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop" }], false);
+    await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop" }], false);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+
+    const toolCall = harness.lifecycle.get("tool_call");
+    if (!toolCall) throw new Error("The review scope guard was not registered.");
+    expect(await toolCall({
+      type: "tool_call",
+      toolName: "bash",
+      input: { command: "git status" },
+    }, context)).toMatchObject({ block: true });
+
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+    expect(harness.activeTools()).toEqual(["bash"]);
+    expect(await toolCall({
+      type: "tool_call",
+      toolName: "bash",
+      input: { command: "git status" },
+    }, context)).toBeUndefined();
+  });
+
+  test("replaces stale incomplete TUI status and updates it as checklist rows change", async () => {
+    const { repoRoot } = createReviewRepository();
+    const initialState = finalizeReviewTodoState(
+      createReviewTodoState("full", undefined, scope, 123),
+      456,
+    );
+    const harness = createExtensionHarness(initialState, ["bash"], { mode: "tui" });
+    const context = createReviewContext(repoRoot, harness, initialState);
+
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+    expect(harness.widgetUpdates.at(-1)?.content?.[0]).toBe("Code review incomplete 0/12");
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+
+    expect(harness.statusUpdates.at(-1)).toEqual({
+      key: REVIEW_TODO_STATUS_KEY,
+      text: "review 0/12",
+    });
+    expect(harness.widgetUpdates.at(-1)).toMatchObject({
+      key: REVIEW_TODO_WIDGET_KEY,
+      content: expect.arrayContaining(["Code review 0/12"]),
+      placement: "aboveEditor",
+    });
+
+    const reviewTodo = harness.tools.get("review_todo");
+    if (!reviewTodo) throw new Error("review_todo was not registered.");
+    await reviewTodo.execute("tool-call", { action: "complete", id: "scope" }, undefined, undefined, context);
+
+    expect(harness.statusUpdates.at(-1)).toEqual({
+      key: REVIEW_TODO_STATUS_KEY,
+      text: "review 1/12",
+    });
+    expect(harness.widgetUpdates.at(-1)?.content?.[0]).toBe("Code review 1/12");
+    expect(harness.widgetUpdates.at(-1)?.content?.find((line) => line.includes("Freeze the extension-provided")))
+      .toContain("✓");
+
+    await reviewTodo.execute("tool-call", { action: "start", id: "guidance" }, undefined, undefined, context);
+
+    expect(harness.statusUpdates.at(-1)?.text).toBe("review 1/12");
+    expect(harness.widgetUpdates.at(-1)?.content?.find((line) => line.includes("Read applicable AGENTS.md")))
+      .toContain("▶");
+
+    await reviewTodo.execute("tool-call", { action: "complete", id: "guidance" }, undefined, undefined, context);
+
+    expect(harness.statusUpdates.at(-1)).toEqual({
+      key: REVIEW_TODO_STATUS_KEY,
+      text: "review 2/12",
+    });
+    expect(harness.widgetUpdates.at(-1)?.content?.[0]).toBe("Code review 2/12");
+
+    await finishReviewTurn(harness, context);
+
+    expect(harness.statusUpdates.at(-1)).toEqual({
+      key: REVIEW_TODO_STATUS_KEY,
+      text: "review ! 11/12",
+    });
+    expect(harness.widgetUpdates.at(-1)).toMatchObject({
+      key: REVIEW_TODO_WIDGET_KEY,
+      content: expect.arrayContaining(["Code review incomplete 11/12"]),
+    });
+  });
+
+  test("blocks the report when the final response omits the report todo update", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    const reviewTodo = harness.tools.get("review_todo");
+    if (!reviewTodo) throw new Error("review_todo was not registered.");
+    const state = harness.appendedStates.at(-1);
+    if (!state) throw new Error("No active checklist was persisted.");
+    for (const item of state.items) {
+      if (item.id === "report") continue;
+      await reviewTodo.execute("tool-call", { action: "complete", id: item.id }, undefined, undefined, context);
+    }
+
+    await finishReviewTurn(harness, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: "Review stopped without a published structured report.",
+    });
+  });
+
+  test("keeps the report incomplete when a successful review omits todo updates", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: "Review stopped without a published structured report.",
+    });
+  });
+
+  test("keeps a cleanly stopped review incomplete without a validated reviewer fan-out", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "code-reviewer")?.status).toBe("pending");
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("No validated foreground reviewer fan-out result"),
+    });
+  });
+
+  test("retries an unrecognized foreground workflow once before recording coverage", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input: { async: false },
+      details: { mode: "agent", results: [] },
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.sentMessages).toHaveLength(2);
+    expect(harness.sentMessages.at(-1)).toContain("Retry the exact file-backed workflow once");
+    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "validate")).toMatchObject({
+      status: "in_progress",
+      detail: expect.stringContaining("1/1"),
+    });
+
+    const retryPrompt = harness.sentMessages.at(-1);
+    if (!retryPrompt) throw new Error("The reviewer workflow retry was not dispatched.");
+    await harness.lifecycle.get("before_agent_start")?.({ prompt: retryPrompt, systemPrompt: "base system" }, context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+  });
+
+  test("does not dispatch a retry when retry checklist persistence fails", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      failReviewTodoPersistenceAt: 2,
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input: { async: false },
+      details: { mode: "agent", results: [] },
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.activeTools()).toEqual(["bash"]);
+    expect(harness.notifications.some(({ message }) => message.includes("reviewer workflow retry state"))).toBe(true);
+  });
+
+  test("records only aggregate coverage after the workflow retry is exhausted", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const invalidWorkflowResult = {
+      type: "tool_result",
+      toolName: "subagent",
+      input: { async: false },
+      details: { mode: "agent", results: [] },
+      isError: false,
+    };
+    await harness.lifecycle.get("tool_result")?.(invalidWorkflowResult, context);
+    await finishReviewTurn(harness, context);
+
+    const retryPrompt = harness.sentMessages.at(-1);
+    if (!retryPrompt) throw new Error("The reviewer workflow retry was not dispatched.");
+    await harness.lifecycle.get("before_agent_start")?.({ prompt: retryPrompt, systemPrompt: "base system" }, context);
+    await harness.lifecycle.get("tool_result")?.(invalidWorkflowResult, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("Reviewer result did not come from the expected foreground review workflow."),
+    });
+    expect(finalState?.items.filter((item) => item.id !== "validate" && item.id !== "report").every((item) => item.status === "completed")).toBe(true);
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({ status: "completed" });
+    expect(harness.notifications.at(-1)).toMatchObject({ level: "warning" });
+  });
+
+  test("preserves mapped reviewer failures when the workflow retry is malformed", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input: { async: false },
+      details: {
+        mode: "workflow",
+        results: [{
+          key: "code-reviewer",
+          ok: false,
+          state: "failed",
+          error: "provider unavailable",
+        }],
+      },
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const retryPrompt = harness.sentMessages.at(-1);
+    if (!retryPrompt) throw new Error("The reviewer workflow retry was not dispatched.");
+    await harness.lifecycle.get("before_agent_start")?.({ prompt: retryPrompt, systemPrompt: "base system" }, context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input: { async: false },
+      details: { mode: "agent", results: [] },
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("provider unavailable"),
+    });
+    expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
+      status: "blocked",
+    });
+  });
+
+  test("bootstraps generation-specific reviewer assets with pinned scope", async () => {
+    const { repoRoot, mainSha } = createReviewRepository();
+    const previousModel = process.env.PI_REVIEW_MODEL;
+    const previousThinking = process.env.PI_REVIEW_THINKING;
+    process.env.PI_REVIEW_MODEL = "test-review-model";
+    process.env.PI_REVIEW_THINKING = "high";
+
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      await startReviewTurn(harness, "code-review", "", context);
+
+      const state = harness.appendedStates.at(-1);
+      if (!state?.generation || !state.scope) throw new Error("The review state did not retain its generation and scope.");
+      const generationKey = createHash("sha256").update(state.generation).digest("hex");
+      const agentDir = join(repoRoot, ".pi/agents/pi-code-review", generationKey);
+      const expectedHeadSha = runGit(repoRoot, "rev-parse", "HEAD");
+      const expectedScope = {
+        repoRoot,
+        branch: "review-b",
+        mainSha,
+        headSha: expectedHeadSha,
+        mergeBase: mainSha,
+        changedFiles: ["b.txt"],
+      };
+      const bridgePath = join(agentDir, "review-git-scope-guard.ts");
+      const expectedAgentFiles = Array.from({ length: 6 }, (_, index) =>
+        `pcr-${generationKey.slice(0, 32)}-${index + 1}.md`,
+      );
+
+      expect(state.scope).toEqual(expectedScope);
+      expect(readdirSync(agentDir).sort()).toEqual([...expectedAgentFiles, "review-git-scope-guard.ts"].sort());
+
+      const bridge = readFileSync(bridgePath, "utf8");
+      expect(bridge).toContain(`repoRoot: ${JSON.stringify(expectedScope.repoRoot)}`);
+      expect(bridge).toContain(`mainSha: ${JSON.stringify(expectedScope.mainSha)}`);
+      expect(bridge).toContain(`headSha: ${JSON.stringify(expectedScope.headSha)}`);
+      expect(bridge).toContain(`changedFiles: Object.freeze(${JSON.stringify(expectedScope.changedFiles)})`);
+
+      for (const agentFile of expectedAgentFiles) {
+        const content = readFileSync(join(agentDir, agentFile), "utf8");
+        expect(content).toContain(`name: ${agentFile.slice(0, -3)}`);
+        expect(content).toContain('model: "test-review-model"');
+        expect(content).toContain('thinking: "high"');
+        expect(content).toContain("tools: read, grep, find, ls, review_diff");
+        expect(content).toContain(`subagentOnlyExtensions: ${JSON.stringify(bridgePath)}`);
+      }
+
+      await finishReviewTurn(harness, context);
+    } finally {
+      if (previousModel === undefined) delete process.env.PI_REVIEW_MODEL;
+      else process.env.PI_REVIEW_MODEL = previousModel;
+      if (previousThinking === undefined) delete process.env.PI_REVIEW_THINKING;
+      else process.env.PI_REVIEW_THINKING = previousThinking;
+    }
+  });
+
+  test("gates the review scope guard only during an active review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const toolCall = harness.lifecycle.get("tool_call");
+    if (!toolCall) throw new Error("The review scope guard was not registered.");
+
+    const blockedGit = await toolCall({
+      type: "tool_call",
+      toolName: "bash",
+      input: { command: "git status" },
+    }, context);
+    expect(blockedGit).toMatchObject({
+      block: true,
+      reason: expect.stringContaining("working-tree inspection"),
+    });
+
+    const blockedArtifact = await toolCall({
+      type: "tool_call",
+      toolName: "read",
+      input: { path: "subagent-artifacts/findings.json" },
+    }, context);
+    expect(blockedArtifact).toMatchObject({
+      block: true,
+      reason: expect.stringContaining("internal subagent artifacts"),
+    });
+    expect(harness.abortCount()).toBe(1);
+
+    await finishReviewTurn(harness, context);
+
+    expect(await toolCall({
+      type: "tool_call",
+      toolName: "bash",
+      input: { command: "git status" },
+    }, context)).toBeUndefined();
+    expect(await toolCall({
+      type: "tool_call",
+      toolName: "read",
+      input: { path: "subagent-artifacts/findings.json" },
+    }, context)).toBeUndefined();
+    expect(harness.abortCount()).toBe(1);
+  });
+
+  test("lists the active checklist without persisting an unchanged snapshot", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      failReviewTodoPersistenceAt: 2,
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const reviewTodo = harness.tools.get("review_todo");
+    if (!reviewTodo) throw new Error("review_todo was not registered.");
+    const result = await reviewTodo.execute(
+      "tool-call",
+      { action: "list" },
+      undefined,
+      undefined,
+      context,
+    ) as { content: Array<{ text: string }>; details: ReviewTodoState };
+
+    expect(result.content[0]?.text).toContain("Code review progress");
+    expect(result.details).toEqual(harness.appendedStates.at(-1));
+    expect(harness.appendedStates).toHaveLength(1);
+    expect(harness.notifications.some(({ message }) => message.includes("todo 'list'"))).toBe(false);
+
+    await harness.lifecycle.get("session_shutdown")?.(undefined, context);
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("uses review_diff for large committed diffs", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeFileSync(join(repoRoot, "large.txt"), "large line\n".repeat(13_000));
+    runGit(repoRoot, "add", "large.txt");
+    runGit(repoRoot, "commit", "-m", "large review diff");
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const prompt = await startReviewTurn(harness, "code-review", "", context);
+
+    expect(prompt).toContain("Diff delivery: per-file via review_diff");
+    expect(prompt).toContain("The diff is intentionally not inlined");
+
+    const reviewDiff = harness.tools.get("review_diff");
+    if (!reviewDiff) throw new Error("review_diff was not registered.");
+    const result = await reviewDiff.execute(
+      "tool-call",
+      { path: "b.txt" },
+      undefined,
+      undefined,
+      context,
+    ) as { content: Array<{ text: string }> };
+    expect(result.content[0]?.text).toContain("+B scope");
+
+    await finishReviewTurn(harness, context);
+  });
+
+  test("ignores unrelated agent_end events until the review prompt is acknowledged", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+    const prompt = harness.sentMessages.at(-1);
+    if (!prompt) throw new Error("The review prompt was not dispatched.");
+
+    await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "error", errorMessage: "unrelated failure" }]);
+    expect(harness.appendedStates.at(-1)?.active).toBe(true);
+
+    await harness.lifecycle.get("before_agent_start")?.({ prompt, systemPrompt: "base system" }, context);
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+  });
+
+  test("does not let an unrelated prompt claim a pending review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+    const dispatchedPrompt = harness.sentMessages.at(-1);
+    if (!dispatchedPrompt) throw new Error("The review prompt was not dispatched.");
+
+    await harness.lifecycle.get("input")?.({
+      type: "input",
+      text: "unrelated extension prompt",
+      source: "extension",
+    }, context);
+    const unrelatedResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: "unrelated extension prompt",
+      systemPrompt: "base system",
+    }, context);
+
+    expect(unrelatedResult).toEqual({});
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+
+    const reviewResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: dispatchedPrompt,
+      systemPrompt: "base system",
+    }, context);
+    expect(reviewResult).toMatchObject({ systemPrompt: expect.stringContaining("Local code review workflow") });
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+  });
+
+  test("does not let a stable marker bypass an invalidated review dispatch", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+    const dispatchedPrompt = harness.sentMessages.at(-1);
+    if (!dispatchedPrompt) throw new Error("The review prompt was not dispatched.");
+
+    await harness.lifecycle.get("input")?.({
+      type: "input",
+      text: "unrelated extension prompt",
+      source: "extension",
+    }, context);
+    const stableMarkerResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: "unrelated follow-up [pi-code-review]",
+      systemPrompt: "base system",
+    }, context);
+
+    expect(stableMarkerResult).toEqual({});
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+
+    const reviewResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: dispatchedPrompt,
+      systemPrompt: "base system",
+    }, context);
+    expect(reviewResult).toMatchObject({ systemPrompt: expect.stringContaining("Local code review workflow") });
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+  });
+
+  test("does not let an unrelated first input claim a pending review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      suppressInputHook: true,
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+    const dispatchedPrompt = harness.sentMessages.at(-1);
+    if (!dispatchedPrompt) throw new Error("The review prompt was not dispatched.");
+
+    await harness.lifecycle.get("input")?.({
+      type: "input",
+      text: "unrelated extension prompt",
+      source: "extension",
+    }, context);
+    const unrelatedResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: "unrelated extension prompt",
+      systemPrompt: "base system",
+    }, context);
+
+    expect(unrelatedResult).toEqual({});
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+
+    await harness.lifecycle.get("input")?.({
+      type: "input",
+      text: dispatchedPrompt,
+      source: "extension",
+    }, context);
+    const reviewResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: dispatchedPrompt,
+      systemPrompt: "base system",
+    }, context);
+
+    expect(reviewResult).toMatchObject({ systemPrompt: expect.stringContaining("Local code review workflow") });
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+  });
+
+  test("acknowledges a marker-preserving transformed prompt from the dispatched review input", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+    const dispatchedPrompt = harness.sentMessages.at(-1);
+    if (!dispatchedPrompt) throw new Error("The review prompt was not dispatched.");
+    const dispatchMarker = dispatchedPrompt.split("\n").find((line) => line.startsWith("Dispatch marker: "));
+    if (!dispatchMarker) throw new Error("The review dispatch marker was not included.");
+
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: `rewritten by another input handler\n${dispatchMarker}`,
+      systemPrompt: "base system",
+    }, context);
+
+    expect(beforeResult).toMatchObject({ systemPrompt: expect.stringContaining("Local code review workflow") });
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+  });
+
+  test("claims a transformed prompt after a preceding handler removes its dispatch marker", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      suppressInputHook: true,
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context, false);
+    const dispatchedPrompt = harness.sentMessages.at(-1);
+    if (!dispatchedPrompt) throw new Error("The review prompt was not dispatched.");
+    const transformedPrompt = dispatchedPrompt.replace(/^Dispatch marker: .*$/m, "rewritten by a preceding input handler");
+
+    await harness.lifecycle.get("input")?.({
+      type: "input",
+      text: transformedPrompt,
+      source: "extension",
+    }, context);
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: transformedPrompt,
+      systemPrompt: "base system",
+    }, context);
+
+    expect(beforeResult).toMatchObject({ systemPrompt: expect.stringContaining("Local code review workflow") });
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+  });
+
+  test("does not let a stale stable-only input claim a newer review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      suppressInputHook: true,
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    const promptA = await startReviewTurn(harness, "code-review", "", context, false);
+    await new Promise((resolve) => setTimeout(resolve, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS + 50));
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+
+    const promptB = await startReviewTurn(harness, "code-review", "", context, false);
+    const stalePrompt = promptA.replace(/^Dispatch marker: .*$/m, "rewritten stale dispatch");
+    await harness.lifecycle.get("input")?.({
+      type: "input",
+      text: stalePrompt,
+      source: "extension",
+    }, context);
+    const staleResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: stalePrompt,
+      systemPrompt: "base system",
+    }, context);
+
+    expect(staleResult).toEqual({});
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+
+    await harness.lifecycle.get("input")?.({
+      type: "input",
+      text: promptB,
+      source: "extension",
+    }, context);
+    const reviewResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: promptB,
+      systemPrompt: "base system",
+    }, context);
+    expect(reviewResult).toMatchObject({ systemPrompt: expect.stringContaining("Local code review workflow") });
+
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+  }, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS + 2_000);
+
+  test("settles a dispatched review when no before_agent_start arrives", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      suppressInputHook: true,
+      resolveDispatchWithoutBefore: true,
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+    expect(harness.activeTools()).toEqual(["bash"]);
+    expect(harness.notifications.at(-1)?.message).toContain("review prompt dispatch completed without starting a review turn");
+
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: "late review prompt",
+      systemPrompt: "base system",
+    }, context);
+    expect(beforeResult).toEqual({});
+  }, 10_000);
+
+  test("does not expire a review while input processing is delayed", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      delayInputHookMs: 5_050,
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    await new Promise((resolve) => setTimeout(resolve, 5_100));
+    expect(harness.appendedStates.at(-1)?.active).toBe(true);
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+
+    const prompt = harness.sentMessages.at(-1);
+    if (!prompt) throw new Error("The review prompt was not dispatched.");
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt,
+      systemPrompt: "base system",
+    }, context);
+    expect(beforeResult).toMatchObject({ systemPrompt: expect.stringContaining("Local code review workflow") });
+
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+  }, 10_000);
+
+  test("does not settle an acknowledged review while before_agent_start is delayed", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    await new Promise((resolve) => setTimeout(resolve, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS + 50));
+    expect(harness.appendedStates.at(-1)?.active).toBe(true);
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+
+    const prompt = harness.sentMessages.at(-1);
+    if (!prompt) throw new Error("The review prompt was not dispatched.");
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt,
+      systemPrompt: "base system",
+    }, context);
+    expect(beforeResult).toMatchObject({ systemPrompt: expect.stringContaining("Local code review workflow") });
+
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+  }, 10_000);
+
+  test("settles an observed review when before_agent_start never arrives", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    await new Promise((resolve) => setTimeout(
+      resolve,
+      REVIEW_PROMPT_DISPATCH_TIMEOUT_MS + REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS + 100,
+    ));
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.activeTools()).toEqual(["bash"]);
+    expect(harness.notifications.at(-1)?.message).toContain("timed out after input was observed");
+
+    const lateBeforeResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: "late review prompt",
+      systemPrompt: "base system",
+    }, context);
+    expect(lateBeforeResult).toEqual({});
+  }, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS + REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS + 2_000);
+
+  test("settles an acknowledged review when before_agent_start never arrives", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harnessOptions: ExtensionHarnessOptions = { resolveDispatchWithoutBefore: true };
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], harnessOptions);
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+    expect(harness.activeTools()).toEqual(["bash"]);
+    expect(harness.notifications.at(-1)?.message).toContain("review prompt dispatch completed without starting a review turn");
+
+    const lateBeforeResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: "late review prompt",
+      systemPrompt: "base system",
+    }, context);
+    expect(lateBeforeResult).toEqual({});
+
+    harnessOptions.resolveDispatchWithoutBefore = false;
+    await command.handler("", context);
+    const prompt = harness.sentMessages.at(-1);
+    if (!prompt) throw new Error("The follow-up review prompt was not dispatched.");
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt,
+      systemPrompt: "base system",
+    }, context);
+    expect(beforeResult).toMatchObject({ systemPrompt: expect.stringContaining("Local code review workflow") });
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+  }, 20_000);
+
+  test("settles a silently dropped dispatch without an input hook", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      dropSendUserMessage: true,
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+    expect(harness.activeTools()).toEqual(["bash"]);
+  }, 10_000);
+
+  test("terminalizes fire-and-forget prompt dispatch failures", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      fireAndForgetSendUserMessage: true,
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    await new Promise((resolve) => setTimeout(resolve, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS + 50));
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("timed out before starting a review turn"),
+    });
+    expect(harness.activeTools()).toEqual(["bash"]);
+
+    const lateBeforeResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: "late review prompt",
+      systemPrompt: "base system",
+    }, context);
+    expect(lateBeforeResult).toEqual({});
+  }, 10_000);
+
+  test("preserves asynchronous prompt dispatch failures", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      rejectSendUserMessage: "No API key configured",
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+    expect(harness.activeTools()).toEqual(["bash"]);
+    expect(harness.notifications.at(-1)?.message).toContain("No API key configured");
+  });
+
+  test("terminalizes a synchronous prompt dispatch throw without starting a turn", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash", "read"], {
+      failSendUserMessage: true,
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    const lateBeforeResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: "late review prompt",
+      systemPrompt: "base system",
+    }, context);
+    expect(lateBeforeResult).toEqual({});
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("review prompt dispatch failed: Prompt dispatch unavailable"),
+    });
+    expect(harness.activeTools()).toEqual(["bash", "read"]);
+  });
+
+  test("defers failed review terminalization while the agent is busy", async () => {
+    const { repoRoot } = createReviewRepository();
+    let idle = true;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness, undefined, () => idle);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    idle = false;
+    await finishReviewTurn(harness, context, [{
+      role: "assistant",
+      stopReason: "error",
+      errorMessage: "provider unavailable",
+    }], false);
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+
+    idle = true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("provider unavailable"),
+    });
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("keeps failed review state during an automatic retry", async () => {
+    const { repoRoot } = createReviewRepository();
+    let idle = true;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness, undefined, () => idle);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    idle = false;
+    await finishReviewTurn(harness, context, [{
+      role: "assistant",
+      stopReason: "error",
+      errorMessage: "provider unavailable",
+    }], false);
+
+    await new Promise((resolve) => setTimeout(resolve, REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS + 100));
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+    const busyToolCallResult = await harness.lifecycle.get("tool_call")?.({
+      type: "tool_call",
+      toolName: "bash",
+      input: { command: "git status" },
+    }, context);
+    expect(busyToolCallResult).toMatchObject({ block: true });
+
+    idle = true;
+    await finishReviewTurn(harness, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.activeTools()).toEqual(["bash"]);
+  }, REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS + 2_000);
+
+  test("fails closed for truncated and unexpected terminal reasons", async () => {
+    const cases: Array<{ messages: unknown[]; diagnostic: string }> = [
+      { messages: [{ role: "assistant", stopReason: "length" }], diagnostic: "truncated" },
+      { messages: [{ role: "assistant", stopReason: "toolUse" }], diagnostic: "after tool use" },
+      { messages: [{ role: "assistant", stopReason: "unexpected" }], diagnostic: "unexpected stop reason" },
+      { messages: [{ role: "assistant" }], diagnostic: "without a recognized stop reason" },
+      { messages: [], diagnostic: "without an assistant message" },
+    ];
+
+    for (const testCase of cases) {
+      const { repoRoot } = createReviewRepository();
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+
+      await startReviewTurn(harness, "code-review", "", context);
+      await completeEveryTodo(harness, context);
+      await finishReviewTurn(harness, context, testCase.messages);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+
+      const finalState = harness.appendedStates.at(-1);
+      expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+      expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+        status: "blocked",
+        detail: expect.stringContaining(testCase.diagnostic),
+      });
+    }
+  });
+
+  test("does not reassign a terminal diagnostic when report is already blocked", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await completeEveryTodo(harness, context);
+    const reviewTodo = harness.tools.get("review_todo");
+    if (!reviewTodo) throw new Error("review_todo was not registered.");
+    await reviewTodo.execute(
+      "tool-call",
+      { action: "block", id: "report", detail: "existing report failure" },
+      undefined,
+      undefined,
+      context,
+    );
+
+    await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "length" }]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "scope")).toMatchObject({
+      status: "completed",
+    });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: "existing report failure",
+    });
+  });
+
+  test("treats a foreground workflow result with a mapped reviewer fan-out as foreground", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: "Review stopped without a published structured report.",
+    });
+    expect(prompt).toContain("[pi-code-review]");
+  });
+
+  test("normalizes production-shaped reviewer receipts", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input: reviewWorkflowInput(context),
+      details: {
+        mode: "workflow",
+        results: REVIEWER_CHECKLIST_IDS.map((key) => ({
+          workflowKey: key,
+          outputState: "present",
+          exitCode: 0,
+          finalOutput: "review findings",
+        })),
+      },
+      isError: false,
+    }, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+  });
+
+  test("consumes projected workflow results when raw retry receipts use attempt keys", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const rawResults = REVIEWER_CHECKLIST_IDS.map((key) => ({
+      workflowKey: key === "comment-analyzer" ? "comment-analyzer-retry-1" : key,
+      outputState: "present",
+      exitCode: 0,
+      finalOutput: "review findings",
+    }));
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input: reviewWorkflowInput(context),
+      details: workflowDetails(rawResults, successfulReviewerResults()),
+      isError: false,
+    }, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+  });
+
+  test("uses projected synthetic reviewer failures for parent coverage diagnostics", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const rawResults = REVIEWER_CHECKLIST_IDS.map((key) => ({
+      workflowKey: key === "comment-analyzer" ? "comment-analyzer-retry-1" : key,
+      outputState: "present",
+      exitCode: key === "comment-analyzer" ? 1 : 0,
+      finalOutput: "review findings",
+    }));
+    const projectedResults = successfulReviewerResults().map((result) => result.key === "comment-analyzer"
+      ? {
+        ...result,
+        ok: false,
+        state: "failed",
+        error: "Reviewer retry returned no receipt for 'comment-analyzer'.",
+      }
+      : result);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input: reviewWorkflowInput(context),
+      details: workflowDetails(rawResults, projectedResults),
+      isError: false,
+    }, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "comment-analyzer")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("Reviewer retry returned no receipt for 'comment-analyzer'."),
+    });
+  });
+
+  test("retries a foreground workflow whose scope args drift from the frozen review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const input = reviewWorkflowInput(context);
+    input.args.changedFiles = ["missing-from-frozen-scope.ts"];
+    const invalidDetails = {
+      mode: "workflow",
+      results: successfulReviewerResults(),
+    };
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input,
+      details: invalidDetails,
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const retryPrompt = harness.sentMessages.at(-1);
+    if (!retryPrompt) throw new Error("The reviewer workflow retry was not dispatched.");
+    await harness.lifecycle.get("before_agent_start")?.({ prompt: retryPrompt, systemPrompt: "base system" }, context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input,
+      details: invalidDetails,
+      isError: false,
+    }, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("did not match the frozen review scope"),
+    });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "completed",
+    });
+  });
+
+  test("retries a foreground workflow that omits frozen scope args", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const input = { workflow: WORKFLOW_SCRIPT_PATH, async: false };
+    const invalidDetails = {
+      mode: "workflow",
+      results: successfulReviewerResults(),
+    };
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input,
+      details: invalidDetails,
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const retryPrompt = harness.sentMessages.at(-1);
+    if (!retryPrompt) throw new Error("The reviewer workflow retry was not dispatched.");
+    await harness.lifecycle.get("before_agent_start")?.({ prompt: retryPrompt, systemPrompt: "base system" }, context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input,
+      details: invalidDetails,
+      isError: false,
+    }, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("did not include the required frozen review scope arguments"),
+    });
+  });
+
+  test("rejects an inline workflow and retries the package-owned workflow", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input: { ...reviewWorkflowInput(context), workflow: true },
+      details: {
+        mode: "workflow",
+        results: successfulReviewerResults(),
+      },
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.sentMessages).toHaveLength(2);
+    expect(harness.sentMessages.at(-1)).toContain("Retry the exact file-backed workflow once");
+
+    const retryPrompt = harness.sentMessages.at(-1);
+    if (!retryPrompt) throw new Error("The reviewer workflow retry was not dispatched.");
+    await harness.lifecycle.get("before_agent_start")?.({ prompt: retryPrompt, systemPrompt: "base system" }, context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+  });
+
+  test("retries a foreground workflow with a swapped generation runtime mapping", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const input = reviewWorkflowInput(context);
+    const codeReviewerRuntime = input.args.runtimeAgents["code-reviewer"];
+    input.args.runtimeAgents["code-reviewer"] = input.args.runtimeAgents["code-simplifier"];
+    input.args.runtimeAgents["code-simplifier"] = codeReviewerRuntime;
+    const invalidDetails = {
+      mode: "workflow",
+      results: successfulReviewerResults(),
+    };
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input,
+      details: invalidDetails,
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const retryPrompt = harness.sentMessages.at(-1);
+    if (!retryPrompt) throw new Error("The reviewer workflow retry was not dispatched.");
+    await harness.lifecycle.get("before_agent_start")?.({ prompt: retryPrompt, systemPrompt: "base system" }, context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input,
+      details: invalidDetails,
+      isError: false,
+    }, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("runtime-agent mapping did not match the active generation"),
+    });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "completed",
+    });
+  });
+
+  test("keeps review incomplete when a foreground workflow returns failed reviewer results", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolCallId: "partial-review",
+      toolName: "subagent",
+      input: reviewWorkflowInput(context),
+      details: {
+        mode: "workflow",
+        results: [
+          {
+            key: "code-reviewer",
+            ok: false,
+            state: "failed",
+            error: "provider unavailable",
+          },
+          ...successfulReviewerResults(REVIEWER_CHECKLIST_IDS.slice(1)),
+        ],
+      },
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("provider unavailable"),
+    });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("code-reviewer"),
+    });
+  });
+
+  test("preserves a published report after a failed reviewer pass", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolCallId: "partial-review",
+      toolName: "subagent",
+      input: reviewWorkflowInput(context),
+      details: {
+        mode: "workflow",
+        results: [
+          {
+            key: "code-reviewer",
+            ok: false,
+            state: "failed",
+            error: "provider unavailable",
+          },
+          ...successfulReviewerResults(REVIEWER_CHECKLIST_IDS.slice(1)),
+        ],
+      },
+      isError: false,
+    }, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("provider unavailable"),
+    });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "completed",
+    });
+  });
+
+  test("blocks each failed reviewer row before blocking the aggregate report", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const failedReviewerIds = ["code-reviewer", "silent-failure-hunter"];
+    const successfulReviewerIds = REVIEWER_CHECKLIST_IDS.filter((id) => !failedReviewerIds.includes(id));
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolCallId: "partial-review",
+      toolName: "subagent",
+      input: reviewWorkflowInput(context),
+      details: {
+        mode: "workflow",
+        results: [
+          { key: "code-reviewer", ok: false, state: "failed", error: "code reviewer unavailable" },
+          { key: "silent-failure-hunter", ok: false, state: "failed", error: "silent-failure pass unavailable" },
+          ...successfulReviewerResults(successfulReviewerIds),
+        ],
+      },
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("code reviewer unavailable"),
+    });
+    expect(finalState?.items.find((item) => item.id === "silent-failure-hunter")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("silent-failure pass unavailable"),
+    });
+    expect(finalState?.items.find((item) => item.id === "scope")?.status).toBe("pending");
+    const reportDetail = String(finalState?.items.find((item) => item.id === "report")?.detail ?? "");
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+    });
+    expect(reportDetail).toContain("code-reviewer");
+    expect(reportDetail).toContain("silent-failure-hunter");
+  });
+
+  test("uses the documented fallback when a reviewer result omits its failure reason", async () => {
+    const failureCases = [
+      { key: "code-reviewer", ok: false, state: "failed" },
+      { key: "code-reviewer", ok: false, exitCode: 1 },
+      { key: "code-reviewer", ok: false },
+    ];
+
+    for (const failedResult of failureCases) {
+      const { repoRoot } = createReviewRepository();
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+
+      await startReviewTurn(harness, "code-review", "", context);
+      await harness.lifecycle.get("tool_result")?.({
+        type: "tool_result",
+        toolName: "subagent",
+        input: reviewWorkflowInput(context),
+        details: {
+          mode: "workflow",
+          results: [failedResult, ...successfulReviewerResults(REVIEWER_CHECKLIST_IDS.slice(1))],
+        },
+        isError: false,
+      }, context);
+      await finishReviewTurn(harness, context);
+
+      const finalState = harness.appendedStates.at(-1);
+      expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
+        status: "blocked",
+        detail: expect.stringContaining("reason not exposed by subagent status/result"),
+      });
+    }
+  });
+
+  test("preserves direct reason and message diagnostics from reviewer receipts", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const failedReviewerIds = ["code-reviewer", "silent-failure-hunter"];
+    const successfulReviewerIds = REVIEWER_CHECKLIST_IDS.filter((id) => !failedReviewerIds.includes(id));
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input: reviewWorkflowInput(context),
+      details: {
+        mode: "workflow",
+        results: [
+          { key: "code-reviewer", ok: false, state: "failed", reason: "provider unavailable" },
+          { key: "silent-failure-hunter", ok: false, state: "failed", message: "model unavailable" },
+          ...successfulReviewerResults(successfulReviewerIds),
+        ],
+      },
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("provider unavailable"),
+    });
+    expect(finalState?.items.find((item) => item.id === "silent-failure-hunter")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("model unavailable"),
+    });
+  });
+
+  test("uses the documented fallback when the reviewer tool exposes no diagnostic", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input: { workflow: true, async: false },
+      content: [],
+      details: {},
+      isError: true,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("Reviewer workflow tool failed: reason not exposed by subagent status/result"),
+    });
+  });
+
+  test("preserves Error messages from failed reviewer receipts", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input: reviewWorkflowInput(context),
+      details: {
+        mode: "workflow",
+        results: [
+          {
+            key: "code-reviewer",
+            ok: false,
+            state: "failed",
+            error: new Error("provider unavailable"),
+          },
+          ...successfulReviewerResults(REVIEWER_CHECKLIST_IDS.slice(1)),
+        ],
+      },
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const detail = String(harness.appendedStates.at(-1)?.items.find((item) => item.id === "code-reviewer")?.detail ?? "");
+    expect(detail).toContain("provider unavailable");
+    expect(detail).not.toContain("{}");
+  });
+
+  test("preserves Error messages from reviewer tool failures", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input: { workflow: WORKFLOW_SCRIPT_PATH, async: false },
+      content: [],
+      details: { error: new Error("provider unavailable") },
+      isError: true,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const detail = String(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")?.detail ?? "");
+    expect(detail).toContain("provider unavailable");
+    expect(detail).not.toContain("error: {}");
+  });
+
+  test("retries before failing closed for an unmapped reviewer receipt in full mode", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const input = reviewWorkflowInput(context);
+    const invalidDetails = {
+      mode: "workflow",
+      results: [
+        ...successfulReviewerResults(),
+        { key: "unknown-reviewer", ok: false, state: "failed", error: "unknown reviewer unavailable" },
+      ],
+    };
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input,
+      details: invalidDetails,
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const retryPrompt = harness.sentMessages.at(-1);
+    if (!retryPrompt) throw new Error("The reviewer workflow retry was not dispatched.");
+    await harness.lifecycle.get("before_agent_start")?.({ prompt: retryPrompt, systemPrompt: "base system" }, context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input,
+      details: invalidDetails,
+      isError: false,
+    }, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("unknown-reviewer"),
+    });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "completed",
+    });
+  });
+
+  test("retries before failing closed for a mode-inapplicable reviewer receipt", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review-one", "code-reviewer", context);
+    const input = reviewWorkflowInput(context);
+    const invalidDetails = {
+      mode: "workflow",
+      results: [{ key: "code-simplifier", ok: false, state: "failed", error: "inapplicable reviewer unavailable" }],
+    };
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input,
+      details: invalidDetails,
+      isError: false,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const retryPrompt = harness.sentMessages.at(-1);
+    if (!retryPrompt) throw new Error("The reviewer workflow retry was not dispatched.");
+    await harness.lifecycle.get("before_agent_start")?.({ prompt: retryPrompt, systemPrompt: "base system" }, context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input,
+      details: invalidDetails,
+      isError: false,
+    }, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("code-simplifier"),
+    });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "completed",
+    });
+  });
+
+  test("fails closed when a reviewer explicitly requests detached async mode", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      toolName: "subagent",
+      input: { async: true },
+      details: { mode: "workflow", runId: "detached-run" },
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("Detached reviewer runs are unsupported"),
+    });
+  });
+
+  test("fails closed when the foreground reviewer tool returns an error", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolCallId: "failed-review",
+      toolName: "subagent",
+      input: { workflow: true, async: false },
+      content: [{ type: "text", text: "reviewer launch failed" }],
+      details: { error: "provider unavailable", reason: "launch failed" },
+      isError: true,
+    }, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    const reportDetail = finalState?.items.find((item) => item.id === "report")?.detail ?? "";
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("reviewer launch failed"),
+    });
+    expect(String(reportDetail).includes("provider unavailable")).toBe(true);
+  });
+
+  test("preserves a published fallback report when reviewer workflow fails without receipts", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolCallId: "failed-review",
+      toolName: "subagent",
+      input: { workflow: true, async: false },
+      content: [{ type: "text", text: "reviewer launch failed" }],
+      details: { error: "provider unavailable", reason: "launch failed" },
+      isError: true,
+    }, context);
+
+    const reviewTodo = harness.tools.get("review_todo");
+    if (!reviewTodo) throw new Error("review_todo was not registered.");
+    await reviewTodo.execute(
+      "tool-call",
+      { action: "block", id: "code-reviewer", detail: "manual fallback could not run this reviewer" },
+      undefined,
+      undefined,
+      context,
+    );
+    const state = harness.appendedStates.at(-1);
+    if (!state) throw new Error("No active checklist was persisted.");
+    for (const item of state.items) {
+      if (item.status === "blocked") continue;
+      await reviewTodo.execute("tool-call", { action: "complete", id: item.id }, undefined, undefined, context);
+    }
+
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
+      status: "blocked",
+      detail: "manual fallback could not run this reviewer",
+    });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "completed",
+    });
+  });
+
+  test("does not abort an active review when an extra subagent call is rejected", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolCallId: "duplicate-review",
+      toolName: "subagent",
+      input: { workflow: true, async: false },
+      content: [{
+        type: "text",
+        text: "Rejected: a subagent call is already in progress. Issue exactly ONE subagent call per turn.",
+      }],
+      details: { mode: "workflow", results: [] },
+      isError: true,
+    }, context);
+
+    expect(harness.abortCount()).toBe(0);
+
+    await emitSuccessfulReviewerFanout(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: "Review stopped without a published structured report.",
+    });
+  });
+
+  test("clears a transient subagent error after a valid foreground fan-out", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolCallId: "failed-review",
+      toolName: "subagent",
+      input: { workflow: true, async: false },
+      content: [{ type: "text", text: "Rejected: transient provider failure" }],
+      details: { mode: "agent", results: [] },
+      isError: true,
+    }, context);
+
+    await emitSuccessfulReviewerFanout(harness, context);
+    const reviewTodo = harness.tools.get("review_todo");
+    if (!reviewTodo) throw new Error("review_todo was not registered.");
+    await reviewTodo.execute("tool-call", { action: "complete", id: "report" }, undefined, undefined, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+  });
+
+  test("keeps a review incomplete when only a rejected subagent call is available", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolCallId: "duplicate-review",
+      toolName: "subagent",
+      input: { workflow: true, async: false },
+      content: [{
+        type: "text",
+        text: "Rejected: a subagent call is already in progress. Issue exactly ONE subagent call per turn.",
+      }],
+      details: { mode: "workflow", results: [] },
+      isError: true,
+    }, context);
+
+    expect(harness.abortCount()).toBe(0);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("a subagent call is already in progress"),
+    });
+  });
+
+  test("persists and injects only the selected reviewer in single-agent mode", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review-one", "code-reviewer", context, false);
+    expect(prompt).toContain("Single-agent:");
+    expect(prompt).toContain("Stable checklist ID: code-reviewer");
+    expect(prompt).not.toContain("Stable checklist ID: code-simplifier");
+
+    const persisted = harness.appendedStates.at(-1);
+    expect(persisted).toMatchObject({ mode: "single", agent: "code-reviewer" });
+    const reviewerIds = [
+      "code-reviewer",
+      "code-simplifier",
+      "comment-analyzer",
+      "pr-test-analyzer",
+      "silent-failure-hunter",
+      "type-design-analyzer",
+    ];
+    expect(persisted?.items.filter(({ id }) => reviewerIds.includes(id)).map(({ id }) => id)).toEqual(["code-reviewer"]);
+
+    const runtime = prompt.match(/Single-agent: ([A-Za-z0-9_-]+)[.]/)?.[1];
+    if (!runtime) throw new Error("No generated runtime reviewer name was dispatched.");
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt,
+      systemPrompt: "base system",
+    }, context);
+    const injected = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
+    expect(injected).toContain('`selectedChecklistId` to `"code-reviewer"`');
+    expect(injected).toContain(`\`selectedRuntimeAgent\` to \`"${runtime}"\``);
+    expect(injected).toContain(`"code-reviewer": "${runtime}"`);
+    expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_)/);
+
+    await finishReviewTurn(harness, context);
+  });
+
+  test("completes a successful single-agent foreground review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review-one", "code-reviewer", context);
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+    await emitSuccessfulReviewerFanout(harness, context, ["code-reviewer"]);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({
+      active: false,
+      mode: "single",
+      agent: "code-reviewer",
+      outcome: "complete",
+    });
+    expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
+      status: "completed",
+    });
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("resolves committed scope when local main advanced independently", async () => {
+    const { repoRoot, mainSha } = createReviewRepository();
+    runGit(repoRoot, "switch", "main");
+    writeFileSync(join(repoRoot, "main-only.txt"), "main-only\n");
+    runGit(repoRoot, "add", "main-only.txt");
+    runGit(repoRoot, "commit", "-m", "main-only change");
+    const advancedMainSha = runGit(repoRoot, "rev-parse", "HEAD");
+    runGit(repoRoot, "switch", "review-b");
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const prompt = await startReviewTurn(harness, "code-review", "", context);
+    const state = harness.appendedStates.at(-1);
+
+    expect(state?.scope).toMatchObject({
+      mainSha: advancedMainSha,
+      mergeBase: mainSha,
+      changedFiles: ["b.txt"],
+    });
+    expect(prompt).toContain("Changed files:\n- b.txt");
+    expect(prompt).toContain("+B scope");
+    expect(prompt).not.toContain("main-only.txt");
+
+    await finishReviewTurn(harness, context);
+  });
+
+  test("excludes dirty working-tree changes from the committed review scope", async () => {
+    const { repoRoot, mainSha } = createReviewRepository();
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const stagedSentinel = "STAGED_ONLY_WORKTREE_CHANGE";
+    const unstagedSentinel = "UNSTAGED_ONLY_WORKTREE_CHANGE";
+    const untrackedSentinel = "UNTRACKED_ONLY_WORKTREE_CHANGE";
+
+    writeFileSync(join(repoRoot, "b.txt"), `${stagedSentinel}\n`);
+    runGit(repoRoot, "add", "b.txt");
+    writeFileSync(join(repoRoot, "base.txt"), `${unstagedSentinel}\n`);
+    writeFileSync(join(repoRoot, "untracked.txt"), `${untrackedSentinel}\n`);
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const prompt = await startReviewTurn(harness, "code-review", "", context);
+    const state = harness.appendedStates.at(-1);
+
+    expect(state?.scope).toMatchObject({
+      mainSha,
+      headSha,
+      changedFiles: ["b.txt"],
+    });
+    expect(prompt).toContain("Changed files:\n- b.txt");
+    expect(prompt).toContain("+B scope");
+    expect(prompt).not.toContain(stagedSentinel);
+    expect(prompt).not.toContain(unstagedSentinel);
+    expect(prompt).not.toContain(untrackedSentinel);
+
+    const reviewDiff = harness.tools.get("review_diff");
+    if (!reviewDiff) throw new Error("review_diff was not registered.");
+    const result = await reviewDiff.execute(
+      "tool-call",
+      { path: "b.txt" },
+      undefined,
+      undefined,
+      context,
+    ) as { content: Array<{ text: string }> };
+    const committedDiff = result.content[0]?.text ?? "";
+    expect(committedDiff).toContain("+B scope");
+    expect(committedDiff).not.toContain(stagedSentinel);
+    expect(committedDiff).not.toContain(unstagedSentinel);
+    expect(committedDiff).not.toContain(untrackedSentinel);
+
+    await finishReviewTurn(harness, context);
+  });
+
+  test("rejects main and empty committed scopes before dispatch", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+
+    runGit(repoRoot, "switch", "main");
+    await command.handler("", context);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.at(-1)?.message).toContain("local main branch");
+
+    runGit(repoRoot, "switch", "review-b");
+    runGit(repoRoot, "switch", "--detach", "HEAD");
+    await command.handler("", context);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.appendedStates).toHaveLength(0);
+    expect(harness.activeTools()).toEqual(["bash"]);
+    expect(harness.notifications.at(-1)?.message).toContain("detached HEAD");
+
+    runGit(repoRoot, "switch", "main");
+    runGit(repoRoot, "switch", "-c", "empty-review");
+    await command.handler("", context);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.at(-1)?.message).toContain("diff is empty");
+  });
+
+  test("retries a failed terminal checklist append before starting another review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      failReviewTodoPersistenceAt: 2,
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const terminalMessages: unknown[] = [{ role: "assistant", stopReason: "stop" }];
+    await finishReviewTurn(harness, context, terminalMessages);
+    expect(harness.appendedStates.at(-1)?.active).toBe(true);
+    expect(terminalMessages[0]).toMatchObject({
+      stopReason: "error",
+      errorMessage: expect.stringContaining("persistence failed"),
+    });
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    expect(harness.sentMessages).toHaveLength(2);
+    expect(harness.notifications.some(({ message }) => message.includes("final review state"))).toBe(true);
+  });
+
+  test("does not start another review when terminal persistence keeps failing", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      failReviewTodoPersistenceAt: [2, 3, 4],
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.activeTools()).toEqual(["bash"]);
+    const unrelatedBeforeStart = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: "unrelated prompt",
+      systemPrompt: "base system",
+    }, context);
+    expect(unrelatedBeforeStart).toEqual({});
+    expect(harness.activeTools()).toEqual(["bash"]);
+    const toolCallResult = await harness.lifecycle.get("tool_call")?.({
+      type: "tool_call",
+      toolName: "bash",
+      input: { command: "git status" },
+    }, context);
+    expect(toolCallResult).toBeUndefined();
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.notifications.at(-1)?.level).toBe("error");
+  });
+
+  test("renders an incomplete TUI state when final checklist persistence fails", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      mode: "tui",
+      failReviewTodoPersistenceAt: [2, 3],
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.statusUpdates.at(-1)).toEqual({
+      key: REVIEW_TODO_STATUS_KEY,
+      text: "review ! 11/12",
+    });
+    expect(harness.widgetUpdates.at(-1)).toMatchObject({
+      key: REVIEW_TODO_WIDGET_KEY,
+      content: expect.arrayContaining(["Code review incomplete 11/12"]),
+    });
+    expect(harness.activeTools()).toEqual(["bash"]);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    expect(harness.statusUpdates.at(-1)).toEqual({
+      key: REVIEW_TODO_STATUS_KEY,
+      text: "review ! 11/12",
+    });
+    expect(harness.widgetUpdates.at(-1)).toMatchObject({
+      key: REVIEW_TODO_WIDGET_KEY,
+      content: expect.arrayContaining(["Code review incomplete 11/12"]),
+    });
+  });
+
+  test("terminalizes an ordinary checklist after a retry failure", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      failReviewTodoPersistenceAt: [2, 3],
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const reviewTodo = harness.tools.get("review_todo");
+    if (!reviewTodo) throw new Error("review_todo was not registered.");
+    let persistenceError: unknown;
+    try {
+      await reviewTodo.execute("tool-call", { action: "complete", id: "scope" }, undefined, undefined, context);
+    } catch (error) {
+      persistenceError = error;
+    }
+    expect(persistenceError).toBeInstanceOf(Error);
+    expect((persistenceError as Error).message).toContain("Unable to persist review todo 'scope'");
+
+    await finishReviewTurn(harness, context);
+    expect(harness.activeTools()).toEqual(["bash"]);
+
+    const unrelatedBeforeStart = await harness.lifecycle.get("before_agent_start")?.({
+      prompt: "unrelated prompt",
+      systemPrompt: "base system",
+    }, context);
+    expect(unrelatedBeforeStart).toEqual({});
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.activeTools()).toEqual(["bash"]);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+    expect(harness.sentMessages).toHaveLength(2);
+  });
+
+  test("marks an active restored review interrupted instead of resuming it", async () => {
+    const active = createReviewTodoState("full", undefined, scope, 123);
+    const harness = createExtensionHarness(active);
+    const context = createReviewContext(process.cwd(), harness, active);
+
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("interrupted"),
+    });
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("repairs a contradictory restored terminal success", async () => {
+    const base = createReviewTodoState("full", undefined, scope, 123);
+    const contradictory = {
+      ...base,
+      active: false,
+      completedAt: 456,
+      updatedAt: 456,
+      outcome: "complete" as const,
+      items: base.items.map((item) => item.id === "report"
+        ? { ...item, status: "pending" as const }
+        : { ...item, status: "completed" as const }),
+    };
+    const harness = createExtensionHarness(contradictory, ["bash", "review_todo", "review_diff"]);
+    const context = createReviewContext(process.cwd(), harness, contradictory);
+
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")?.status).toBe("pending");
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("surfaces a malformed latest checklist without reviving an older review", async () => {
+    const older = createReviewTodoState("full", undefined, scope, 123);
+    const harness = createExtensionHarness(older);
+    const context = {
+      ...createReviewContext(process.cwd(), harness),
+      sessionManager: {
+        getBranch: () => [
+          { type: "custom", customType: REVIEW_TODO_ENTRY, data: older },
+          { type: "custom", customType: REVIEW_TODO_ENTRY, data: { version: 999, active: true } },
+        ],
+      },
+    } as unknown as ExtensionContext;
+
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.notifications.some(({ message }) => message.includes("malformed"))).toBe(true);
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("persists a canonical terminal state when repairing a malformed checklist", async () => {
+    const malformed = {
+      ...createReviewTodoState("full", undefined, scope, 123),
+      items: [{ id: "unknown", label: "unknown", status: "completed" as const }],
+    };
+    const harness = createExtensionHarness(malformed);
+    let branch: unknown[] = [malformed];
+    const context = {
+      ...createReviewContext(process.cwd(), harness),
+      sessionManager: {
+        getBranch: () => branch.map((data) => ({
+          type: "custom",
+          customType: REVIEW_TODO_ENTRY,
+          data,
+        })),
+      },
+    } as unknown as ExtensionContext;
+
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const repaired = harness.appendedStates.at(-1);
+    if (!repaired) throw new Error("The malformed checklist was not repaired.");
+    expect(harness.appendedStates).toHaveLength(1);
+    expect(repaired).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(repaired.items.map(({ id }) => id)).toEqual(
+      createReviewTodoState("full", undefined, scope, 456).items.map(({ id }) => id),
+    );
+    expect(repaired.items.some(({ id }) => id === "unknown")).toBe(false);
+
+    branch = [malformed, repaired];
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    expect(harness.appendedStates).toHaveLength(1);
+  });
+
+  test("finalizes an active review before session-tree navigation", async () => {
+    const { repoRoot } = createReviewRepository();
+    const active = createReviewTodoState("full", undefined, scope, 123);
+    const harness = createExtensionHarness(active);
+    let targetBranch = false;
+    const context = {
+      ...createReviewContext(repoRoot, harness),
+      sessionManager: {
+        getBranch: () => targetBranch
+          ? []
+          : [{ type: "custom", customType: REVIEW_TODO_ENTRY, data: active }],
+        getEntries: () => harness.appendedEntries.map(({ entry, data }) => ({
+          type: "custom",
+          customType: entry,
+          data,
+        })),
+      },
+    } as unknown as ExtensionContext;
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("session_before_tree")?.(undefined, context);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+
+    targetBranch = true;
+    await harness.lifecycle.get("session_tree")?.(undefined, context);
+
+    expect(harness.activeTools()).toEqual(["bash"]);
+    expect(harness.notifications.some(({ message }) => message.includes("session-tree navigation"))).toBe(true);
+  });
+
+  test("blocks navigation while restored terminal persistence is pending", async () => {
+    const { repoRoot } = createReviewRepository();
+    const active = createReviewTodoState("full", undefined, scope, 123);
+    const harness = createExtensionHarness(active, ["bash"], {
+      failReviewTodoPersistenceAt: [1, 2],
+    });
+    let targetBranch = false;
+    const context = {
+      ...createReviewContext(repoRoot, harness),
+      sessionManager: {
+        getBranch: () => targetBranch
+          ? []
+          : [{ type: "custom", customType: REVIEW_TODO_ENTRY, data: active }],
+        getEntries: () => harness.appendedEntries.map(({ entry, data }) => ({
+          type: "custom",
+          customType: entry,
+          data,
+        })),
+      },
+    } as unknown as ExtensionContext;
+
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const cancelled = await harness.lifecycle.get("session_before_tree")?.(undefined, context);
+    expect(cancelled).toEqual({ cancel: true });
+    expect(harness.appendedStates).toHaveLength(0);
+
+    const retried = await harness.lifecycle.get("session_before_tree")?.(undefined, context);
+    expect(retried).toBeUndefined();
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+
+    targetBranch = true;
+    await harness.lifecycle.get("session_tree")?.(undefined, context);
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("does not dispatch a prompt when the initial checklist append fails", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      failReviewTodoPersistence: true,
+    });
+    const context = createReviewContext(repoRoot, harness);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+
+    await command.handler("", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.activeTools()).toEqual(["bash"]);
+    expect(harness.notifications.at(-1)?.message).toContain("Unable to start code review");
+  });
+
+  test("interrupts an active review during session shutdown", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("session_shutdown")?.(undefined, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("retries failed terminal persistence during session shutdown", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
+      failReviewTodoPersistenceAt: 2,
+    });
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("session_shutdown")?.(undefined, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")).toMatchObject({
+      detail: expect.stringContaining("session shutdown"),
+    });
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+});
