@@ -1,0 +1,645 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+
+const workflow = readFileSync(new URL("../internal/code-review-workflow.md", import.meta.url), "utf8");
+const workflowScript = readFileSync(new URL("../internal/code-review-workflow.js", import.meta.url), "utf8");
+
+type WorkflowTask = {
+  key: string;
+  label: string;
+  agent: string;
+  task: string;
+  async: boolean;
+};
+
+type WorkflowResult = {
+  key?: string;
+  workflowKey?: string;
+  ok?: boolean;
+  success?: boolean;
+  state?: string;
+  output?: string;
+  error?: string;
+  reason?: string;
+  message?: string;
+  stopped?: boolean;
+  detached?: boolean;
+  terminalOutcome?: unknown;
+};
+
+type WorkflowRuns = {
+  all: (tasks: WorkflowTask[]) => Promise<WorkflowResult[]>;
+};
+
+type WorkflowFunction = (args: Record<string, unknown>, runs: WorkflowRuns) => Promise<unknown>;
+
+const runtimeAgentNames = {
+  "code-reviewer": "runtime-code-reviewer",
+  "code-simplifier": "runtime-code-simplifier",
+  "comment-analyzer": "runtime-comment-analyzer",
+  "pr-test-analyzer": "runtime-pr-test-analyzer",
+  "silent-failure-hunter": "runtime-silent-failure-hunter",
+  "type-design-analyzer": "runtime-type-design-analyzer",
+} as const;
+
+const validScopeArgs = {
+  branch: "feature/review",
+  mergeBase: "merge-base",
+  head: "head-sha",
+  changedFiles: ["src/a.ts"],
+  diffDelivery: "inline",
+  summary: "test summary",
+};
+
+function createWorkflowFunction(): WorkflowFunction {
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
+    ...parameters: string[]
+  ) => WorkflowFunction;
+  return new AsyncFunction("args", "runs", workflowScript);
+}
+
+describe("code review workflow delegation", () => {
+  test("uses the file-backed workflow fan-out API", () => {
+    expect(workflow).toContain("workflow: $WORKFLOW_SCRIPT_PATH");
+    expect(workflow).toContain("file-backed workflow API");
+    expect(workflow).toContain("context: \"fresh\"");
+    expect(workflow).toContain("async: false");
+    expect(workflow).toContain("runtimeAgents");
+    expect(workflow).toContain("Do not include a workflow code block");
+    expect(workflowScript).toContain("let results;");
+    expect(workflowScript).toContain("results = await runs.all(");
+    expect(workflowScript).toContain("args?.runtimeAgents");
+    expect(workflowScript).toContain("const selectedChecklistId");
+    expect(workflowScript).toContain("const passesToRun = isFullReview");
+    expect(workflowScript).toContain('const fullReviewSelection = "full"');
+    expect(workflowScript).toContain("return finalResults.map");
+    expect(workflowScript).not.toContain("$SELECTED_CHECKLIST_ID");
+    expect(workflowScript).not.toContain("$SELECTED_RUNTIME_AGENT");
+    expect(workflowScript).not.toContain("$RUNTIME_");
+    expect(workflow).toContain('non-empty sentinel `"full"`');
+    expect(workflow).not.toContain("empty strings in full mode");
+    expect(workflow).not.toContain("workflowScript");
+    expect(workflow).not.toContain("workflowScriptPath");
+    expect(workflow).not.toContain("```typescript\nsubagent");
+    expect(workflowScript).not.toContain("tasks: reviewerPasses");
+    expect(workflowScript).not.toContain("concurrency: reviewerPasses.length");
+  });
+
+  test("keeps the file-backed workflow script syntactically valid", () => {
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (body: string) => Function;
+    expect(() => new AsyncFunction(workflowScript)).not.toThrow();
+  });
+
+  test("declares review guard topics that are explicitly out of scope", () => {
+    expect(workflow).toContain("explicitly **out of scope**");
+    expect(workflow).toContain("git branch");
+    expect(workflow).toContain("git config");
+    expect(workflow).toContain("git stash");
+    expect(workflow).toContain("ordinary shell redirections");
+    expect(workflow).toContain("routine diagnostic probes");
+    expect(workflow).toContain("opaque shell wrappers/evaluation and command substitution");
+    expect(workflow).toContain("unresolved executables");
+    expect(workflow).toContain("Bash remains available");
+    expect(workflow).toContain("not a security or policy gate");
+    expect(workflow).toContain("README enumerates every workflow-level guard block");
+    expect(workflowScript).toContain("Do not report these as issues.");
+  });
+
+  test("executes the full reviewer fan-out and projects results", async () => {
+    const calls: WorkflowTask[][] = [];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        return tasks.map(({ key }) => ({
+          key,
+          ok: true,
+          state: "completed",
+          output: `output:${key}`,
+          error: undefined,
+          stopped: false,
+          detached: false,
+          terminalOutcome: { state: "complete" },
+        }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+    const result = await runWorkflow({
+      branch: "feature/review",
+      mergeBase: "merge-base",
+      head: "head-sha",
+      changedFiles: ["src/a.ts", "src/b.ts"],
+      diffDelivery: "inline",
+      summary: "test summary",
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs);
+
+    expect(calls).toHaveLength(1);
+    const tasks = calls[0]!;
+    expect(tasks.map(({ key }) => key)).toEqual([
+      "code-reviewer",
+      "code-simplifier",
+      "comment-analyzer",
+      "pr-test-analyzer",
+      "silent-failure-hunter",
+      "type-design-analyzer",
+    ]);
+    expect(tasks.map(({ agent }) => agent)).toEqual(Object.values(runtimeAgentNames));
+    expect(tasks.every(({ async }) => async === false)).toBe(true);
+    expect(tasks.every(({ task }) => task.startsWith("Return findings only."))).toBe(true);
+    expect(tasks.every(({ task }) => task.includes("Always call the review_diff tool once for each changed file"))).toBe(true);
+    expect(tasks[0]?.task).toContain("Branch: feature/review");
+    expect(tasks[0]?.task).toContain("Merge-base: merge-base");
+    expect(tasks[0]?.task).toContain("src/a.ts\nsrc/b.ts");
+    expect(tasks[0]?.task).toContain("Change summary:\ntest summary");
+    expect(result).toEqual(tasks.map(({ key }) => ({
+      key,
+      ok: true,
+      state: "completed",
+      output: `output:${key}`,
+      error: undefined,
+      stopped: false,
+      detached: false,
+      terminalOutcome: { state: "complete" },
+    })));
+  });
+
+  test("retries only failed reviewer passes and preserves successful receipts", async () => {
+    const calls: WorkflowTask[][] = [];
+    const failedKey = "comment-analyzer";
+    const launchedKeys = new Set<string>();
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        for (const { key } of tasks) {
+          if (launchedKeys.has(key)) throw new Error(`Workflow key '${key}' is already in use.`);
+          launchedKeys.add(key);
+        }
+        return tasks.map(({ key }) => key === failedKey && calls.length === 1
+          ? {
+            key,
+            ok: false,
+            state: "failed",
+            output: "transient failure",
+            error: "provider unavailable",
+          }
+          : {
+            key,
+            ok: true,
+            state: "completed",
+            output: `output:${key}`,
+          });
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs);
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toHaveLength(6);
+    expect(calls[1]?.map(({ key }) => key)).toEqual([`${failedKey}-retry-1`]);
+    expect(result).toHaveLength(6);
+    expect(result.find((receipt) => receipt.key === failedKey)).toMatchObject({
+      key: failedKey,
+      ok: true,
+      state: "completed",
+    });
+  });
+
+  test("retries each reviewer after initial fan-out rejection", async () => {
+    const calls: WorkflowTask[][] = [];
+    let initialFanout = true;
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (initialFanout) {
+          initialFanout = false;
+          throw new Error("aggregate provider unavailable");
+        }
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as Array<Record<string, unknown>>;
+
+    expect(calls).toHaveLength(7);
+    expect(calls[0]).toHaveLength(6);
+    expect(calls.slice(1).map((tasks) => tasks[0]?.key)).toEqual([
+      "code-reviewer-retry-1",
+      "code-simplifier-retry-1",
+      "comment-analyzer-retry-1",
+      "pr-test-analyzer-retry-1",
+      "silent-failure-hunter-retry-1",
+      "type-design-analyzer-retry-1",
+    ]);
+    expect(result).toHaveLength(6);
+    expect(result.every((receipt) => receipt.ok === true)).toBe(true);
+  });
+
+  test("retains reviewer-specific failures after initial fan-out rejection and retry failure", async () => {
+    const unavailableKey = "comment-analyzer";
+    const calls: WorkflowTask[][] = [];
+    let initialFanout = true;
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (initialFanout) {
+          initialFanout = false;
+          throw new Error("aggregate provider unavailable");
+        }
+        if (tasks[0]?.key === `${unavailableKey}-retry-1`) throw new Error("reviewer unavailable");
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as Array<Record<string, unknown>>;
+
+    expect(calls).toHaveLength(7);
+    expect(result).toHaveLength(6);
+    expect(result.find((receipt) => receipt.key === unavailableKey)).toMatchObject({
+      key: unavailableKey,
+      ok: false,
+      state: "failed",
+      error: "Reviewer retry failed: reviewer unavailable",
+    });
+    expect(result.filter((receipt) => receipt.ok === true)).toHaveLength(5);
+  });
+
+  test("retains a keyed failure when an absent reviewer retry exposes no receipt", async () => {
+    const missingKey = "comment-analyzer";
+    const calls: WorkflowTask[][] = [];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (calls.length === 1) {
+          return tasks
+            .filter(({ key }) => key !== missingKey)
+            .map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+        }
+        return [];
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as Array<Record<string, unknown>>;
+
+    expect(calls).toHaveLength(2);
+    expect(result).toHaveLength(6);
+    expect(result.find((receipt) => receipt.key === missingKey)).toMatchObject({
+      key: missingKey,
+      ok: false,
+      state: "failed",
+      error: `Reviewer retry returned no receipt for '${missingKey}'.`,
+    });
+  });
+
+  test("retains a keyed retry error when an absent reviewer retry throws", async () => {
+    const missingKey = "comment-analyzer";
+    const calls: WorkflowTask[][] = [];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (calls.length === 1) {
+          return tasks
+            .filter(({ key }) => key !== missingKey)
+            .map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+        }
+        throw new Error("provider unavailable");
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as Array<Record<string, unknown>>;
+
+    expect(calls).toHaveLength(2);
+    expect(result).toHaveLength(6);
+    expect(result.find((receipt) => receipt.key === missingKey)).toMatchObject({
+      key: missingKey,
+      ok: false,
+      state: "failed",
+      error: "Reviewer retry failed: provider unavailable",
+    });
+  });
+
+  test("preserves duplicate expected reviewer receipts", async () => {
+    const duplicateKey = "comment-analyzer";
+    const runs: WorkflowRuns = {
+      all: async (tasks) => [
+        ...tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` })),
+        { key: duplicateKey, ok: true, state: "completed", output: "duplicate output" },
+      ],
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as Array<Record<string, unknown>>;
+
+    const duplicateReceipts = result.filter((receipt) => receipt.key === duplicateKey);
+    expect(result).toHaveLength(7);
+    expect(duplicateReceipts).toHaveLength(2);
+    expect(duplicateReceipts.map((receipt) => receipt.output)).toEqual([
+      `output:${duplicateKey}`,
+      "duplicate output",
+    ]);
+  });
+
+  test("preserves duplicate receipts returned by a reviewer retry", async () => {
+    const duplicateKey = "comment-analyzer";
+    const calls: WorkflowTask[][] = [];
+    let initialFanout = true;
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (initialFanout) {
+          initialFanout = false;
+          return tasks.map(({ key }) => key === duplicateKey
+            ? { key, ok: false, state: "failed", error: "transient failure" }
+            : { key, ok: true, state: "completed", output: `output:${key}` });
+        }
+        const retryKey = `${duplicateKey}-retry-1`;
+        return [
+          { key: retryKey, ok: true, state: "completed", output: "retry output" },
+          { key: retryKey, ok: true, state: "completed", output: "retry duplicate output" },
+        ];
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as Array<Record<string, unknown>>;
+
+    expect(calls).toHaveLength(2);
+    const duplicateReceipts = result.filter((receipt) => receipt.key === duplicateKey);
+    expect(result).toHaveLength(7);
+    expect(duplicateReceipts.map((receipt) => receipt.output)).toEqual(["retry output"]);
+    expect(result.find((receipt) => receipt.key === `${duplicateKey}-retry-1`)).toMatchObject({
+      output: "retry duplicate output",
+    });
+  });
+
+  test("normalizes production-shaped child receipts", async () => {
+    const runs: WorkflowRuns = {
+      all: async (tasks) => tasks.map(({ key }) => ({
+        workflowKey: key,
+        exitCode: 0,
+        output: `output:${key}`,
+      })),
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      branch: "feature/review",
+      mergeBase: "merge-base",
+      head: "head-sha",
+      changedFiles: ["src/a.ts"],
+      diffDelivery: "inline",
+      summary: "test summary",
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "code-reviewer",
+      selectedRuntimeAgent: runtimeAgentNames["code-reviewer"],
+    }, runs);
+
+    expect(result).toEqual([{
+      key: "code-reviewer",
+      ok: true,
+      state: undefined,
+      output: "output:code-reviewer",
+      error: undefined,
+      stopped: undefined,
+      detached: undefined,
+      terminalOutcome: undefined,
+      exitCode: 0,
+    }]);
+  });
+
+  test("normalizes direct reviewer diagnostics into the projected error", async () => {
+    const runs: WorkflowRuns = {
+      all: async (tasks) => tasks.map(({ key }) => ({
+        workflowKey: key,
+        exitCode: 1,
+        reason: "model unavailable",
+        message: "provider fallback message",
+      })),
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "code-reviewer",
+      selectedRuntimeAgent: runtimeAgentNames["code-reviewer"],
+    }, runs);
+
+    expect(result).toEqual([{
+      key: "code-reviewer",
+      ok: false,
+      state: undefined,
+      output: undefined,
+      error: "model unavailable",
+      stopped: undefined,
+      detached: undefined,
+      terminalOutcome: undefined,
+      exitCode: 1,
+    }]);
+  });
+
+  test("rejects malformed review scope arguments before fan-out", async () => {
+    const malformedScopes = [
+      { branch: "" },
+      { mergeBase: 42 },
+      { head: null },
+      { diffDelivery: [] },
+      { summary: "   " },
+      { changedFiles: [] },
+      { changedFiles: ["   "] },
+      { changedFiles: [42] },
+    ];
+
+    for (const malformedScope of malformedScopes) {
+      const calls: WorkflowTask[][] = [];
+      const runs: WorkflowRuns = {
+        all: async (tasks) => {
+          calls.push(tasks);
+          return [];
+        },
+      };
+      const runWorkflow = createWorkflowFunction();
+      let error: unknown;
+      try {
+        await runWorkflow({
+          ...validScopeArgs,
+          ...malformedScope,
+          runtimeAgents: runtimeAgentNames,
+          selectedChecklistId: "full",
+          selectedRuntimeAgent: "full",
+        }, runs);
+      } catch (caught) {
+        error = caught;
+      }
+
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).toContain("Invalid reviewer scope argument");
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  test("rejects incomplete runtime mappings before fan-out", async () => {
+    const calls: WorkflowTask[][] = [];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        return [];
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+    const incompleteRuntimeAgents = {
+      ...runtimeAgentNames,
+      "type-design-analyzer": "",
+    };
+
+    let error: unknown;
+    try {
+      await runWorkflow({
+        ...validScopeArgs,
+        runtimeAgents: incompleteRuntimeAgents,
+        selectedChecklistId: "full",
+        selectedRuntimeAgent: "full",
+      }, runs);
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toContain("Invalid reviewer runtime mapping");
+    expect(calls).toHaveLength(0);
+  });
+
+  test("rejects missing or mismatched reviewer selections before fan-out", async () => {
+    const selections = [
+      { selectedChecklistId: "", selectedRuntimeAgent: "" },
+      { selectedChecklistId: "code-reviewer", selectedRuntimeAgent: "" },
+      { selectedChecklistId: "full", selectedRuntimeAgent: runtimeAgentNames["code-reviewer"] },
+      { selectedChecklistId: "code-reviewer", selectedRuntimeAgent: "wrong-runtime-agent" },
+    ];
+
+    for (const selection of selections) {
+      const calls: WorkflowTask[][] = [];
+      const runs: WorkflowRuns = {
+        all: async (tasks) => {
+          calls.push(tasks);
+          return [];
+        },
+      };
+      const runWorkflow = createWorkflowFunction();
+      let error: unknown;
+      try {
+        await runWorkflow({
+          ...validScopeArgs,
+          runtimeAgents: runtimeAgentNames,
+          ...selection,
+        }, runs);
+      } catch (caught) {
+        error = caught;
+      }
+
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).toContain("Invalid reviewer selection");
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  test("returns failed reviewer passes for parent-side fallback", async () => {
+    const failedResult: WorkflowResult = {
+      key: "code-reviewer",
+      ok: false,
+      state: "failed",
+      output: "partial reviewer output",
+      error: "provider unavailable",
+      stopped: true,
+      detached: true,
+      terminalOutcome: { state: "timeout", reason: "reviewer deadline exceeded" },
+    };
+    const runs: WorkflowRuns = {
+      all: async (tasks) => tasks.map(({ key }) => ({ ...failedResult, key })),
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      summary: "failed pass",
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "code-reviewer",
+      selectedRuntimeAgent: runtimeAgentNames["code-reviewer"],
+    }, runs);
+
+    expect(result).toEqual([failedResult]);
+  });
+
+  test("filters the fan-out to the selected reviewer", async () => {
+    const calls: WorkflowTask[][] = [];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        return tasks.map(({ key }) => ({
+          key,
+          state: "completed",
+          output: `output:${key}`,
+          error: undefined,
+        }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+    await runWorkflow({
+      ...validScopeArgs,
+      summary: "single reviewer",
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "silent-failure-hunter",
+      selectedRuntimeAgent: runtimeAgentNames["silent-failure-hunter"],
+    }, runs);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toHaveLength(1);
+    expect(calls[0]?.[0]).toMatchObject({
+      key: "silent-failure-hunter",
+      agent: runtimeAgentNames["silent-failure-hunter"],
+      async: false,
+    });
+    expect(calls[0]?.[0]?.task).toContain("Checklist ID: silent-failure-hunter");
+  });
+});

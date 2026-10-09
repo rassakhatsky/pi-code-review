@@ -1,13 +1,63 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
+import {
+  applyReviewTodoAction,
+  completeSuccessfulReviewTodoState,
+  createReviewTodoState,
+  finalizeReviewTodoState,
+  recordReviewTodoFailure,
+  renderReviewTodo,
+  restoreReviewTodoStateResult,
+  reviewTodoStateNeedsPersistence,
+  REVIEW_TODO_ENTRY,
+  REVIEW_TODO_PARAMS,
+  REVIEW_TODO_TOOL_NAME,
+  type ReviewAgentName,
+  type ReviewTodoMode,
+  type ReviewTodoState,
+} from "../../internal/review-todos.js";
+import {
+  currentReviewThinking,
+  normalizeReviewThinking,
+  renderReviewAgentMarkdown,
+  resolveReviewAgentSettings,
+  type ReviewAgentSettings,
+} from "../../internal/review-agent-settings.js";
 
 const COMMAND_MARKER = "[pi-code-review]";
-const REVIEW_WORKFLOW_VERSION = "2026-06-03T18:44:28Z";
+const REVIEW_DIFF_TOOL_NAME = "review_diff";
+const REVIEW_ONLY_TOOL_NAMES = new Set([REVIEW_TODO_TOOL_NAME, REVIEW_DIFF_TOOL_NAME]);
+const REVIEW_WORKFLOW_VERSION = "2026-09-24T16:11:10Z";
+const SUBAGENT_CALL_IN_PROGRESS_DIAGNOSTIC = "Rejected: a subagent call is already in progress.";
+const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
+const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
+const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
+export const REVIEW_PROMPT_DISPATCH_TIMEOUT_MS = 6_000;
+export const REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS = 5_000;
+export const REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS = 5_000;
 const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
 const GENERATED_AGENT_EXCLUDE_PATTERN = ".pi/agents/pi-code-review/";
+const REVIEW_SCOPE_GUARD_BRIDGE_FILENAME = "review-git-scope-guard.ts";
+const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("../../internal/review-git-scope-guard.ts", import.meta.url));
+const WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../../internal/code-review-workflow.js", import.meta.url));
 const WORKFLOW_PROMPT = readFileSync(new URL("../../internal/code-review-workflow.md", import.meta.url), "utf8").trim();
+const FULL_REVIEW_SELECTION = "full";
 
 const REVIEW_AGENT_SPECS = [
   {
@@ -42,8 +92,429 @@ const REVIEW_AGENT_SPECS = [
   },
 ] as const;
 
-function renderAgentMarkdown(name: string, description: string, body: string) {
-  return `---\nname: ${name}\ndescription: ${description}\ndefaultContext: fresh\n---\n\n${body.trim()}\n`;
+function reviewGenerationAssets(generation: string) {
+  const generationKey = createHash("sha256").update(generation).digest("hex");
+  return {
+    generationKey,
+    agents: REVIEW_AGENT_SPECS.map((spec, index) => ({
+      ...spec,
+      runtimeName: `pcr-${generationKey.slice(0, 32)}-${index + 1}`,
+    })),
+  };
+}
+
+function reviewGenerationRuntimeAgents(generation: string | undefined): Record<string, string> | undefined {
+  if (!generation) return undefined;
+  return Object.fromEntries(
+    reviewGenerationAssets(generation).agents.map(({ name, runtimeName }) => [name, runtimeName]),
+  );
+}
+
+type ReviewScope = {
+  repoRoot: string;
+  branch: string;
+  mainSha: string;
+  headSha: string;
+  mergeBase: string;
+  diffStat: string;
+  changedFiles: string[];
+  committedDiff: string | undefined;
+  committedDiffBytes: number;
+};
+
+type PendingReviewTodoPersistence = {
+  context: ExtensionContext;
+  state: ReviewTodoState;
+  operation: string;
+  finalize: boolean;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function diagnosticText(value: unknown): string | undefined {
+  let text: string | undefined;
+  if (typeof value === "string") text = value;
+  else if (typeof value === "number" || typeof value === "boolean") text = String(value);
+  else if (value instanceof Error) {
+    text = value.message || value.name || String(value);
+  }
+  else if (isRecord(value) && typeof value.message === "string") text = value.message;
+  else if (isRecord(value) && typeof value.reason === "string") text = value.reason;
+  else if (value !== undefined && value !== null) {
+    try {
+      const serialized = JSON.stringify(value);
+      text = serialized === undefined ? String(value) : serialized;
+    } catch {
+      text = String(value);
+    }
+  }
+  const normalized = text?.replace(/\s+/g, " ").trim();
+  return normalized || undefined;
+}
+
+function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): string {
+  const parts: string[] = [];
+  if (Array.isArray(content)) {
+    for (const item of content) {
+      if (!isRecord(item) || item.type !== "text") continue;
+      const text = diagnosticText(item.text);
+      if (text) parts.push(text);
+    }
+  } else {
+    const text = diagnosticText(content);
+    if (text) parts.push(text);
+  }
+  if (isRecord(details)) {
+    for (const key of ["error", "reason", "message", "diagnostic", "terminalOutcome"]) {
+      const value = diagnosticText(details[key]);
+      if (value) parts.push(`${key}: ${value}`);
+    }
+  }
+  const detail = [...new Set(parts)].join("; ");
+  const boundedDetail = detail.length > 450 ? `${detail.slice(0, 449)}…` : detail;
+  return boundedDetail
+    ? `Reviewer workflow tool failed: ${boundedDetail}`
+    : `Reviewer workflow tool failed: ${NO_REVIEW_FAILURE_REASON}`;
+}
+
+type ReviewSubagentResult = Record<string, unknown>;
+
+const REVIEW_SUBAGENT_FAILURE_STATES = new Set([
+  "failed",
+  "partial",
+  "error",
+  "rejected",
+  "stopped",
+  "cancelled",
+]);
+
+// Foreground workflow details expose flattened child execution receipts under
+// results, while the file-backed workflow's normalized return value is under
+// workflow.value. Prefer the projected value when present; its stable keys and
+// synthetic diagnostics are the contract consumed by the parent extension.
+// Raw receipts use workflowKey/exitCode rather than the ok field returned by
+// the workflow script, so normalize both shapes for compatibility fixtures and
+// non-workflow subagent results.
+function inferredReviewSubagentSuccess(result: Record<string, unknown>): boolean | undefined {
+  if (result.stopped === true || result.detached === true || result.interrupted === true) return false;
+
+  const state = diagnosticText(result.state)?.toLowerCase();
+  if (state !== undefined && REVIEW_SUBAGENT_FAILURE_STATES.has(state)) return false;
+  if (typeof result.exitCode === "number" && Number.isInteger(result.exitCode)) {
+    return result.exitCode === 0;
+  }
+  if (state === "completed" || state === "complete" || state === "succeeded" || state === "success") return true;
+
+  return undefined;
+}
+
+function normalizeReviewSubagentResult(result: unknown): ReviewSubagentResult {
+  if (!isRecord(result)) return {};
+
+  const normalized = { ...result };
+  const key = result.key;
+  const workflowKey = result.workflowKey;
+  if (typeof key === "string") {
+    if (workflowKey !== undefined && (typeof workflowKey !== "string" || workflowKey !== key)) {
+      delete normalized.key;
+    }
+  } else if (key === undefined && typeof workflowKey === "string") {
+    normalized.key = workflowKey;
+  } else {
+    delete normalized.key;
+  }
+
+  const ok = result.ok;
+  const success = result.success;
+  if (typeof ok === "boolean") {
+    if (success !== undefined && (typeof success !== "boolean" || success !== ok)) {
+      delete normalized.ok;
+    }
+  } else if (ok === undefined && typeof success === "boolean") {
+    normalized.ok = success;
+  } else {
+    delete normalized.ok;
+    const inferredSuccess = inferredReviewSubagentSuccess(result);
+    if (inferredSuccess !== undefined) normalized.ok = inferredSuccess;
+  }
+
+  return normalized;
+}
+
+function normalizedReviewSubagentResults(details: unknown): ReviewSubagentResult[] {
+  if (!isRecord(details)) return [];
+
+  const workflow = details.workflow;
+  if (isRecord(workflow) && Array.isArray(workflow.value)) {
+    return workflow.value.map(normalizeReviewSubagentResult);
+  }
+
+  if (!Array.isArray(details.results)) return [];
+  return details.results.map(normalizeReviewSubagentResult);
+}
+
+function reviewSubagentResultFailures(details: unknown): ReviewSubagentResult[] {
+  return normalizedReviewSubagentResults(details).filter((result) => {
+    const state = diagnosticText(result.state)?.toLowerCase();
+    return result.ok !== true || (state !== undefined && REVIEW_SUBAGENT_FAILURE_STATES.has(state));
+  });
+}
+
+function mergeReviewSubagentResultFailures(
+  current: readonly ReviewSubagentResult[],
+  incoming: readonly ReviewSubagentResult[],
+): ReviewSubagentResult[] {
+  const merged = [...current];
+  for (const result of incoming) {
+    const key = typeof result.key === "string" ? result.key : undefined;
+    const existingIndex = key === undefined
+      ? -1
+      : merged.findIndex((candidate) => candidate.key === key);
+    if (existingIndex >= 0) merged[existingIndex] = result;
+    else merged.push(result);
+  }
+  return merged;
+}
+
+function reviewSubagentReceiptDiagnostic(result: ReviewSubagentResult): string | undefined {
+  return diagnosticText(result.error)
+    ?? diagnosticText(result.reason)
+    ?? diagnosticText(result.message)
+    ?? diagnosticText(result.terminalOutcome);
+}
+
+function formatReviewSubagentResultFailureDiagnostic(details: unknown): string | undefined {
+  const failedResults = reviewSubagentResultFailures(details);
+  if (failedResults.length === 0) return undefined;
+
+  const detail = failedResults.map((result) => {
+    const key = diagnosticText(result.key) ?? "unknown reviewer";
+    const reason = reviewSubagentReceiptDiagnostic(result)
+      ?? NO_REVIEW_FAILURE_REASON;
+    return `${key}: ${reason}`;
+  }).join("; ");
+  const boundedDetail = detail.length > 450 ? `${detail.slice(0, 449)}…` : detail;
+  return `Reviewer pass failed: ${boundedDetail}`;
+}
+
+function expectedReviewReviewerKeys(state: ReviewTodoState | undefined): readonly string[] {
+  if (state?.mode === "single" && state.agent) return [state.agent];
+  return REVIEW_AGENT_SPECS.map(({ name }) => name);
+}
+
+function reviewWorkflowScopeDiagnostic(
+  input: Record<string, unknown>,
+  scope: ReviewDiffScope | undefined,
+): string | undefined {
+  if (!scope || typeof scope.branch !== "string" || typeof scope.mergeBase !== "string") {
+    return "Reviewer workflow could not be validated against a complete frozen review scope.";
+  }
+
+  const args = input.args;
+  if (!isRecord(args)) {
+    return "Reviewer workflow input did not include the required frozen review scope arguments.";
+  }
+
+  const changedFiles = args.changedFiles;
+  const changedFilesMatch = Array.isArray(changedFiles)
+    && changedFiles.length === scope.changedFiles.length
+    && changedFiles.every((file, index) => file === scope.changedFiles[index]);
+  if (
+    args.branch === scope.branch
+    && args.mergeBase === scope.mergeBase
+    && args.head === scope.headSha
+    && changedFilesMatch
+  ) return undefined;
+
+  const receivedChangedFiles = Array.isArray(changedFiles)
+    ? JSON.stringify(changedFiles)
+    : diagnosticText(changedFiles) ?? "(missing)";
+  return [
+    "Reviewer workflow arguments did not match the frozen review scope.",
+    `Expected branch=${scope.branch}, mergeBase=${scope.mergeBase}, head=${scope.headSha}, changedFiles=${JSON.stringify(scope.changedFiles)};`,
+    `received branch=${diagnosticText(args.branch) ?? "(missing)"}, mergeBase=${diagnosticText(args.mergeBase) ?? "(missing)"}, head=${diagnosticText(args.head) ?? "(missing)"}, changedFiles=${receivedChangedFiles}.`,
+  ].join(" ");
+}
+
+function reviewRuntimeAgentMappingText(value: unknown): string {
+  if (!isRecord(value)) return "(missing)";
+  return Object.keys(value).sort().map((key) => `${key}=${diagnosticText(value[key]) ?? "(missing)"}`).join(", ");
+}
+
+function hasExpectedRuntimeAgentMapping(
+  value: unknown,
+  expected: Readonly<Record<string, string>> | undefined,
+): boolean {
+  if (!expected || !isRecord(value)) return false;
+  const expectedKeys = Object.keys(expected);
+  const receivedKeys = Object.keys(value);
+  return receivedKeys.length === expectedKeys.length
+    && expectedKeys.every((key) => value[key] === expected[key]);
+}
+
+function validateReviewSubagentFanout(
+  input: Record<string, unknown>,
+  details: Record<string, unknown>,
+  state: ReviewTodoState | undefined,
+  expectedScope?: ReviewDiffScope,
+  expectedRuntimeAgents?: Readonly<Record<string, string>>,
+): { valid: boolean; diagnostic: string } {
+  if (input.workflow !== WORKFLOW_SCRIPT_PATH) {
+    return {
+      valid: false,
+      diagnostic: "Reviewer result did not come from the expected foreground review workflow.",
+    };
+  }
+  if (details.mode !== "workflow" || !Array.isArray(details.results)) {
+    return {
+      valid: false,
+      diagnostic: "Reviewer workflow result did not include a mapped foreground reviewer fan-out.",
+    };
+  }
+
+  const scopeDiagnostic = reviewWorkflowScopeDiagnostic(input, expectedScope);
+  if (scopeDiagnostic) return { valid: false, diagnostic: scopeDiagnostic };
+
+  const inputArgs = isRecord(input.args) ? input.args : undefined;
+  if (!hasExpectedRuntimeAgentMapping(inputArgs?.runtimeAgents, expectedRuntimeAgents)) {
+    return {
+      valid: false,
+      diagnostic: [
+        "Reviewer workflow runtime-agent mapping did not match the active generation.",
+        `Expected: ${reviewRuntimeAgentMappingText(expectedRuntimeAgents)};`,
+        `received: ${reviewRuntimeAgentMappingText(inputArgs?.runtimeAgents)}.`,
+      ].join(" "),
+    };
+  }
+
+  const expectedKeys = expectedReviewReviewerKeys(state);
+  const resultKeys = normalizedReviewSubagentResults(details).map((result) =>
+    typeof result.key === "string" ? result.key : undefined);
+  const receivedKeys = resultKeys.map((key) => key ?? "(missing)").join(", ") || "(none)";
+  const hasExpectedKeys = resultKeys.length === expectedKeys.length
+    && new Set(resultKeys).size === expectedKeys.length
+    && expectedKeys.every((key) => resultKeys.includes(key));
+  if (!hasExpectedKeys) {
+    return {
+      valid: false,
+      diagnostic: `Reviewer workflow result keys did not match the expected reviewer fan-out. Expected: ${expectedKeys.join(", ")}; received: ${receivedKeys}.`,
+    };
+  }
+
+  return { valid: true, diagnostic: "" };
+}
+
+function runGitScopeCommand(cwd: string, args: string[], trimOutput = true) {
+  const output = execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    timeout: 120_000,
+    maxBuffer: 50 * 1024 * 1024,
+  });
+  return trimOutput ? output.trim() : output;
+}
+
+function collectCommittedDiff(cwd: string, args: string[]) {
+  const tempDir = mkdtempSync(join(tmpdir(), "pi-code-review-diff-"));
+  const diffPath = join(tempDir, "committed.diff");
+  let outputFd: number | undefined;
+
+  try {
+    outputFd = openSync(diffPath, "w");
+    const result = spawnSync("git", args, {
+      cwd,
+      stdio: ["ignore", outputFd, "pipe"],
+      timeout: 120_000,
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    closeSync(outputFd);
+    outputFd = undefined;
+
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+      const stderr = (result as { stderr?: string | Buffer | null }).stderr;
+      const errorMessage = typeof stderr === "string" ? stderr.trim() : stderr?.toString("utf8").trim() ?? "";
+      throw new Error(errorMessage || `git ${args.join(" ")} exited with status ${result.status}`);
+    }
+
+    const committedDiffBytes = statSync(diffPath).size;
+    if (committedDiffBytes > MAX_INLINE_REVIEW_DIFF_BYTES) {
+      return { committedDiff: undefined, committedDiffBytes };
+    }
+
+    const committedDiff = readFileSync(diffPath, "utf8");
+    return {
+      committedDiff,
+      committedDiffBytes: Buffer.byteLength(committedDiff, "utf8"),
+    };
+  } finally {
+    if (outputFd !== undefined) closeSync(outputFd);
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+function resolveReviewScope(repoRoot: string): ReviewScope {
+  const branch = runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
+  const mainSha = runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
+  const headSha = runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]);
+  const baseline = `${mainSha}...${headSha}`;
+  const mergeBase = runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]);
+  const diffStat = runGitScopeCommand(repoRoot, ["diff", "--stat", baseline]);
+  const changedFiles = runGitScopeCommand(repoRoot, ["diff", "--name-only", "-z", baseline], false)
+    .split("\0")
+    .filter((file) => file.length > 0);
+  const { committedDiff, committedDiffBytes } = changedFiles.length > 0
+    ? collectCommittedDiff(repoRoot, ["diff", baseline])
+    : { committedDiff: "", committedDiffBytes: 0 };
+
+  return { repoRoot, branch, mainSha, headSha, mergeBase, diffStat, changedFiles, committedDiff, committedDiffBytes };
+}
+
+function formatReviewScope(scope: ReviewScope) {
+  const changedFiles = scope.changedFiles.length > 0
+    ? scope.changedFiles.map((file) => `- ${file}`).join("\n")
+    : "(none)";
+
+  return [
+    "Resolved review scope (computed by the extension; do not rerun metadata commands):",
+    `Branch: ${scope.branch || "(detached HEAD)"}`,
+    `Local main SHA: ${scope.mainSha}`,
+    `HEAD SHA: ${scope.headSha}`,
+    `Merge-base SHA: ${scope.mergeBase}`,
+    "Committed diff stat:",
+    scope.diffStat || "(empty)",
+    "Changed files:",
+    changedFiles,
+    `Diff delivery: ${scope.committedDiff === undefined ? `per-file via review_diff (${scope.committedDiffBytes} bytes total)` : `inline (${scope.committedDiffBytes} bytes)`}`,
+    "BEGIN COMMITTED DIFF (computed by the extension; inspect this directly and do not rerun it through Bash):",
+    scope.committedDiff === undefined
+      ? "The diff is intentionally not inlined. Use the review_diff tool once per changed file; do not invoke git diff through Bash."
+      : scope.committedDiff || "(empty)",
+    "END COMMITTED DIFF",
+  ].join("\n");
+}
+
+function reviewDispatchMarker(generation: string) {
+  return `Dispatch marker: ${generation}`;
+}
+
+function reviewCorrelationMarker(generation: string) {
+  const token = createHash("sha256").update(generation).digest("hex").slice(0, 16);
+  return `${COMMAND_MARKER} Correlation marker: ${token}`;
+}
+
+function buildReviewMessage(agentDir: string, details: string, scope: ReviewScope, generation: string) {
+  return [
+    reviewCorrelationMarker(generation),
+    `Version: ${REVIEW_WORKFLOW_VERSION}`,
+    reviewDispatchMarker(generation),
+    `Named review agents are bootstrapped in:\n${agentDir}`,
+    details,
+    "",
+    formatReviewScope(scope),
+  ].join("\n");
 }
 
 function resolveRepoRoot(cwd: string) {
@@ -71,84 +542,1109 @@ function ensureGitExclude(repoRoot: string) {
   }
 }
 
-function ensureProjectReviewAgents(cwd: string) {
-  const repoRoot = resolveRepoRoot(cwd);
-  const agentDir = join(repoRoot, GENERATED_AGENT_DIR);
+function renderReviewScopeGuardBridge(scopeGuardPath: string, scope: ReviewDiffScope) {
+  const scopeGuardModuleUrl = pathToFileURL(scopeGuardPath).href;
+  return [
+    `import { registerReviewGitScopeGuard } from ${JSON.stringify(scopeGuardModuleUrl)};`,
+    "",
+    "const REVIEW_SCOPE = Object.freeze({",
+    `  repoRoot: ${JSON.stringify(scope.repoRoot)},`,
+    `  mainSha: ${JSON.stringify(scope.mainSha)},`,
+    `  headSha: ${JSON.stringify(scope.headSha)},`,
+    `  changedFiles: Object.freeze(${JSON.stringify([...scope.changedFiles])}),`,
+    "});",
+    "",
+    "export default function reviewGitScopeGuard(pi) {",
+    "  registerReviewGitScopeGuard(pi, () => true, () => REVIEW_SCOPE);",
+    "  pi.on(\"before_agent_start\", () => {",
+    "    const activeTools = pi.getActiveTools();",
+    "    if (!activeTools.includes(\"review_diff\")) pi.setActiveTools([...activeTools, \"review_diff\"]);",
+    "  });",
+    "}",
+    "",
+  ].join("\n");
+}
+
+function readExistingReviewAgentSettings(
+  agentDir: string,
+  agents: readonly { runtimeName: string }[],
+): ReviewAgentSettings | undefined {
+  for (const agent of agents) {
+    const destination = join(agentDir, `${agent.runtimeName}.md`);
+    if (!existsSync(destination)) continue;
+    const content = readFileSync(destination, "utf8");
+    const modelValue = content.match(/^model: (.+)$/m)?.[1];
+    const thinkingValue = content.match(/^thinking: (.+)$/m)?.[1];
+    if (!modelValue || !thinkingValue) continue;
+    try {
+      const model = JSON.parse(modelValue);
+      const thinking = JSON.parse(thinkingValue);
+      const normalizedThinking = typeof thinking === "string" ? normalizeReviewThinking(thinking) : undefined;
+      if (typeof model === "string" && normalizedThinking) return { model, thinking: normalizedThinking };
+    } catch {
+      // Regenerate malformed frontmatter with current settings.
+    }
+  }
+  return undefined;
+}
+
+function ensureProjectReviewAgents(
+  ctx: ExtensionContext,
+  reviewScope: ReviewDiffScope,
+  generation: string,
+  liveThinking?: string,
+  persistedSettings?: ReviewAgentSettings,
+) {
+  const repoRoot = reviewScope.repoRoot;
+  const { generationKey, agents } = reviewGenerationAssets(generation);
+  const agentDir = join(repoRoot, GENERATED_AGENT_DIR, generationKey);
+  const settings = persistedSettings ?? readExistingReviewAgentSettings(agentDir, agents) ?? resolveReviewAgentSettings(
+    process.env,
+    currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking),
+  );
+  const scopeGuardBridgePath = join(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME);
   mkdirSync(agentDir, { recursive: true });
 
-  for (const spec of REVIEW_AGENT_SPECS) {
-    const body = readFileSync(new URL(spec.sourcePath, import.meta.url), "utf8");
-    const content = renderAgentMarkdown(spec.name, spec.description, body);
-    const destination = join(agentDir, `${spec.name}.md`);
+  const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
+  const currentScopeGuardBridge = existsSync(scopeGuardBridgePath) ? readFileSync(scopeGuardBridgePath, "utf8") : null;
+  if (currentScopeGuardBridge !== scopeGuardBridge) writeFileSync(scopeGuardBridgePath, scopeGuardBridge);
+
+  for (const agent of agents) {
+    const body = readFileSync(new URL(agent.sourcePath, import.meta.url), "utf8");
+    const content = renderReviewAgentMarkdown(agent.runtimeName, agent.description, body, settings, scopeGuardBridgePath);
+    const destination = join(agentDir, `${agent.runtimeName}.md`);
     const current = existsSync(destination) ? readFileSync(destination, "utf8") : null;
     if (current !== content) writeFileSync(destination, content);
   }
 
   ensureGitExclude(repoRoot);
-  return { repoRoot, agentDir };
+  return { repoRoot, agentDir, settings };
 }
 
 export default function codeReviewExtension(pi: ExtensionAPI) {
-  pi.on("before_agent_start", async (event) => {
-    if (!event.prompt.startsWith(COMMAND_MARKER)) return {};
+  let reviewScopeGuardActive = false;
+  let activeReviewScope: ReviewDiffScope | undefined;
+  let reviewTodoState: ReviewTodoState | undefined;
+  let reviewToolsBefore: string[] | undefined;
+  let reviewTurnActive = false;
+  let pendingReviewPrompt: {
+    generation: string;
+    inputObserved: boolean;
+    candidateInvalidated: boolean;
+  } | undefined;
+  let reviewPromptDispatchTimer: ReturnType<typeof setTimeout> | undefined;
+  let reviewAgentEndSettlementTimer: ReturnType<typeof setTimeout> | undefined;
+  let reviewAgentEndFailed = false;
+  let reviewAgentEndFailureDiagnostic: string | undefined;
+  let reviewAgentEndLastAssistantMessage: Record<string, unknown> | undefined;
+  let reviewUnsupportedAsyncDiagnostic: string | undefined;
+  let reviewToolFailureDiagnostic: string | undefined;
+  let reviewSubagentResultDiagnostic: string | undefined;
+  let reviewFailedSubagentResults: ReviewSubagentResult[] = [];
+  let reviewConcurrentSubagentDiagnostic: string | undefined;
+  let reviewValidatedForegroundFanout = false;
+  let reviewWorkflowRetryCount = 0;
+  let reviewWorkflowRetryEligible = false;
+  let pendingReviewTodoPersistence: PendingReviewTodoPersistence | undefined;
 
+  const reviewGenerationForState = (state: ReviewTodoState | undefined) => {
+    if (!state) return undefined;
+    if (typeof state.generation === "string" && state.generation.trim().length > 0) return state.generation.trim();
+    const scope = state.scope;
+    return [
+      "legacy",
+      state.startedAt,
+      state.mode,
+      state.agent ?? "",
+      scope?.mainSha ?? "",
+      scope?.headSha ?? "",
+      ...(scope?.changedFiles ?? []),
+    ].join("\u0000");
+  };
+
+  const reviewWorkflowPromptForState = (state: ReviewTodoState | undefined) => {
+    const generation = reviewGenerationForState(state);
+    const assets = generation ? reviewGenerationAssets(generation) : undefined;
+    const selectedAgent = state?.mode === "single" && state.agent
+      ? assets?.agents.find(({ name }) => name === state.agent)
+      : undefined;
+    const runtimeAgentName = (name: string) => assets?.agents.find((agent) => agent.name === name)?.runtimeName ?? "";
+    return WORKFLOW_PROMPT
+      .replaceAll("$WORKFLOW_SCRIPT_PATH", JSON.stringify(WORKFLOW_SCRIPT_PATH))
+      .replaceAll("$SELECTED_CHECKLIST_ID", selectedAgent?.name ?? FULL_REVIEW_SELECTION)
+      .replaceAll("$SELECTED_RUNTIME_AGENT", selectedAgent?.runtimeName ?? FULL_REVIEW_SELECTION)
+      .replaceAll("$RUNTIME_CODE_REVIEWER", runtimeAgentName("code-reviewer"))
+      .replaceAll("$RUNTIME_CODE_SIMPLIFIER", runtimeAgentName("code-simplifier"))
+      .replaceAll("$RUNTIME_COMMENT_ANALYZER", runtimeAgentName("comment-analyzer"))
+      .replaceAll("$RUNTIME_PR_TEST_ANALYZER", runtimeAgentName("pr-test-analyzer"))
+      .replaceAll("$RUNTIME_SILENT_FAILURE_HUNTER", runtimeAgentName("silent-failure-hunter"))
+      .replaceAll("$RUNTIME_TYPE_DESIGN_ANALYZER", runtimeAgentName("type-design-analyzer"));
+  };
+
+  const captureReviewScope = (
+    scope: Pick<ReviewScope, "repoRoot" | "branch" | "mergeBase" | "mainSha" | "headSha" | "changedFiles">,
+  ): ReviewDiffScope => {
+    activeReviewScope = Object.freeze({
+      repoRoot: scope.repoRoot,
+      branch: scope.branch,
+      mergeBase: scope.mergeBase,
+      mainSha: scope.mainSha,
+      headSha: scope.headSha,
+      changedFiles: Object.freeze([...scope.changedFiles]),
+    });
+    return activeReviewScope;
+  };
+
+  const prepareReview = (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName) => {
+    const repoRoot = resolveRepoRoot(ctx.cwd);
+    const scope = resolveReviewScope(repoRoot);
+    if (!scope.branch) {
+      throw new Error("Cannot review a detached HEAD; check out a topic branch first.");
+    }
+    if (scope.branch === "main") {
+      throw new Error("Cannot review the local main branch; check out a topic branch first.");
+    }
+    if (scope.changedFiles.length === 0) {
+      throw new Error("Cannot start code review because the committed main...HEAD diff is empty.");
+    }
+    const reviewScope = captureReviewScope(scope);
+    const state = mode === "single"
+      ? createReviewTodoState("single", agent!, reviewScope)
+      : createReviewTodoState("full", undefined, reviewScope);
+    const generation = reviewGenerationForState(state);
+    if (!generation) throw new Error("Cannot prepare a review without a generation identity.");
+
+    const { agents } = reviewGenerationAssets(generation);
+    const selectedAgent = agent ? agents.find((candidate) => candidate.name === agent) : undefined;
+    if (mode === "single" && !selectedAgent) {
+      throw new Error(`Cannot prepare an unknown review agent: ${agent ?? "(missing)"}.`);
+    }
+    const details = mode === "single"
+      ? `Single-agent: ${selectedAgent!.runtimeName}. Stable checklist ID: ${agent}. Run exactly this generated reviewer and no other reviewer.`
+      : `Review mode: full. Use these exact runtime subagent names when available (runtime name -> stable checklist item): ${agents.map(({ name, runtimeName }) => `${runtimeName} -> ${name}`).join(", ")}. Review the current branch against local main.`;
+    const { agentDir, settings } = ensureProjectReviewAgents(ctx, reviewScope, generation, pi.getThinkingLevel());
     return {
-      systemPrompt: `${event.systemPrompt}\n\n${WORKFLOW_PROMPT}`,
+      message: buildReviewMessage(agentDir, details, scope, generation),
+      state: { ...state, reviewAgentSettings: settings },
+    };
+  };
+
+  registerReviewGitScopeGuard(pi, () => reviewScopeGuardActive, () => activeReviewScope);
+
+  const persistReviewTodo = (state: ReviewTodoState | undefined = reviewTodoState) => {
+    if (state) pi.appendEntry(REVIEW_TODO_ENTRY, state);
+  };
+
+  const reviewPersistenceErrorMessage = (error: unknown) =>
+    error instanceof Error ? error.message : String(error);
+
+  const notifyReviewTodoPersistenceFailure = (ctx: ExtensionContext, operation: string, error: unknown) => {
+    ctx.ui.notify(
+      `Unable to persist code review ${operation}: ${reviewPersistenceErrorMessage(error)}`,
+      "error",
+    );
+  };
+
+  const updateReviewTodoStateInMemory = (ctx: ExtensionContext, state: ReviewTodoState) => {
+    reviewTodoState = state;
+    renderReviewTodo(ctx, state);
+  };
+
+  const setReviewTodoState = (
+    ctx: ExtensionContext,
+    state: ReviewTodoState,
+    options: {
+      operation?: string;
+      retainOnFailure?: boolean;
+      finalize?: boolean;
+      notifyOnFailure?: boolean;
+    } = {},
+  ) => {
+    const operation = options.operation ?? "the checklist state";
+    try {
+      persistReviewTodo(state);
+    } catch (error) {
+      if (!options.retainOnFailure && !options.finalize) throw error;
+
+      pendingReviewTodoPersistence = {
+        context: ctx,
+        state,
+        operation,
+        finalize: options.finalize === true,
+      };
+      if (!options.finalize) updateReviewTodoStateInMemory(ctx, state);
+      const diagnostic = reviewPersistenceErrorMessage(error);
+      if (options.notifyOnFailure !== false) notifyReviewTodoPersistenceFailure(ctx, operation, error);
+      return { persisted: false, error: diagnostic };
+    }
+
+    pendingReviewTodoPersistence = undefined;
+    updateReviewTodoStateInMemory(ctx, state);
+    return { persisted: true };
+  };
+
+  const retryPendingReviewTodoPersistence = (ctx?: ExtensionContext) => {
+    const pending = pendingReviewTodoPersistence;
+    if (!pending) return true;
+
+    const retryContext = ctx ?? pending.context;
+    try {
+      persistReviewTodo(pending.state);
+    } catch (error) {
+      notifyReviewTodoPersistenceFailure(retryContext, `${pending.operation} retry`, error);
+      if (pending.finalize) {
+        // Durable terminal state is uncertain after a failed retry; keep the
+        // TUI visibly incomplete while never letting the runtime-only review
+        // guard or tools survive into an unrelated turn.
+        const fallbackState = markReviewIncomplete(
+          pending.state,
+          `Checklist persistence failed during ${pending.operation} retry: ${reviewPersistenceErrorMessage(error)}`,
+        );
+        updateReviewTodoStateInMemory(retryContext, fallbackState);
+        releaseReviewTodo();
+      } else {
+        const diagnostic = `Checklist persistence failed during ${pending.operation} retry: ${reviewPersistenceErrorMessage(error)}`;
+        const terminalState = markReviewIncomplete(pending.state, diagnostic);
+        pendingReviewTodoPersistence = {
+          ...pending,
+          state: terminalState,
+          operation: "the incomplete review state",
+          finalize: true,
+        };
+        // Keep the in-memory review active until the terminal append succeeds,
+        // while ensuring releaseReviewTodo() can safely clear the runtime.
+        updateReviewTodoStateInMemory(retryContext, {
+          ...terminalState,
+          active: true,
+          outcome: undefined,
+          completedAt: undefined,
+        });
+        releaseReviewTodo();
+      }
+      return false;
+    }
+
+    pendingReviewTodoPersistence = undefined;
+    updateReviewTodoStateInMemory(retryContext, pending.state);
+    if (pending.finalize) releaseReviewTodo();
+    return true;
+  };
+
+  const removeReviewOnlyTools = (tools: readonly string[]) =>
+    tools.filter((name) => !REVIEW_ONLY_TOOL_NAMES.has(name));
+
+  const activateReviewTools = () => {
+    if (reviewToolsBefore === undefined) {
+      reviewToolsBefore = removeReviewOnlyTools(pi.getActiveTools());
+    }
+    const activeTools = removeReviewOnlyTools(pi.getActiveTools());
+    pi.setActiveTools([...activeTools, ...REVIEW_ONLY_TOOL_NAMES]);
+  };
+
+  const restoreReviewTools = () => {
+    if (reviewToolsBefore !== undefined) {
+      pi.setActiveTools(reviewToolsBefore);
+      reviewToolsBefore = undefined;
+      return;
+    }
+    pi.setActiveTools(removeReviewOnlyTools(pi.getActiveTools()));
+  };
+
+  const clearReviewPromptDispatchTimer = () => {
+    if (reviewPromptDispatchTimer !== undefined) {
+      clearTimeout(reviewPromptDispatchTimer);
+      reviewPromptDispatchTimer = undefined;
+    }
+  };
+
+  const releaseReviewTodo = () => {
+    clearReviewPromptDispatchTimer();
+    if (reviewAgentEndSettlementTimer !== undefined) {
+      clearTimeout(reviewAgentEndSettlementTimer);
+      reviewAgentEndSettlementTimer = undefined;
+    }
+    pendingReviewPrompt = undefined;
+    reviewAgentEndFailed = false;
+    reviewAgentEndFailureDiagnostic = undefined;
+    reviewAgentEndLastAssistantMessage = undefined;
+    reviewUnsupportedAsyncDiagnostic = undefined;
+    reviewToolFailureDiagnostic = undefined;
+    reviewSubagentResultDiagnostic = undefined;
+    reviewFailedSubagentResults = [];
+    reviewConcurrentSubagentDiagnostic = undefined;
+    reviewValidatedForegroundFanout = false;
+    reviewWorkflowRetryCount = 0;
+    reviewWorkflowRetryEligible = false;
+    reviewTurnActive = false;
+    reviewScopeGuardActive = false;
+    activeReviewScope = undefined;
+    restoreReviewTools();
+  };
+
+  const reviewIsInProgress = () => reviewTodoState?.active === true || pendingReviewTodoPersistence?.finalize === true;
+
+  const notifyIfReviewIsInProgress = (ctx: ExtensionContext) => {
+    // A failed terminal append must be retried before deciding whether a new
+    // command can start. Otherwise a durable finalization failure looks like
+    // an unrelated active review forever.
+    if (pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return true;
+    if (!reviewIsInProgress()) return false;
+    ctx.ui.notify("A code review is already in progress. Wait until it finishes before starting another review.", "warning");
+    return true;
+  };
+
+  const beginReviewTodo = (ctx: ExtensionContext, state: ReviewTodoState) => {
+    if (reviewIsInProgress()) throw new Error("Cannot start a review while another review is in progress.");
+    if (!activeReviewScope) throw new Error("Cannot start a review without a resolved scope.");
+    reviewWorkflowRetryCount = 0;
+    setReviewTodoState(ctx, state);
+    try {
+      activateReviewTools();
+    } catch (error) {
+      reviewTodoState = undefined;
+      renderReviewTodo(ctx, undefined);
+      restoreReviewTools();
+      throw error;
+    }
+  };
+
+  const reviewCoverageDiagnostics = () => {
+    const diagnostics = [
+      reviewUnsupportedAsyncDiagnostic,
+      reviewToolFailureDiagnostic,
+      reviewSubagentResultDiagnostic,
+      !reviewValidatedForegroundFanout ? reviewConcurrentSubagentDiagnostic : undefined,
+    ].filter((diagnostic): diagnostic is string => typeof diagnostic === "string" && diagnostic.length > 0);
+    if (!reviewValidatedForegroundFanout && diagnostics.length === 0) {
+      diagnostics.push("No validated foreground reviewer fan-out result; use the documented fallback.");
+    }
+    return [...new Set(diagnostics)];
+  };
+
+  const applyReviewCoverageFailures = (
+    state: ReviewTodoState,
+    diagnostics: readonly string[],
+  ): ReviewTodoState => {
+    let nextState = state;
+    const expectedReviewerKeys = new Set(expectedReviewReviewerKeys(state));
+    const unmappedFailureKeys: string[] = [];
+    for (const failedResult of reviewFailedSubagentResults) {
+      const reviewerId = typeof failedResult.key === "string" ? failedResult.key : undefined;
+      if (!reviewerId || !expectedReviewerKeys.has(reviewerId)) {
+        unmappedFailureKeys.push(reviewerId ?? "(missing reviewer key)");
+        continue;
+      }
+      const reason = reviewSubagentReceiptDiagnostic(failedResult)
+        ?? NO_REVIEW_FAILURE_REASON;
+      nextState = recordReviewTodoFailure(
+        nextState,
+        reviewerId,
+        `Reviewer pass failed: ${reason}`,
+      ).state;
+    }
+
+    if (unmappedFailureKeys.length > 0) {
+      nextState = recordReviewTodoFailure(
+        nextState,
+        "validate",
+        `Reviewer coverage failed for unmapped receipt(s): ${unmappedFailureKeys.join(", ")}.`,
+      ).state;
+    }
+
+    // A result without a validated workflow envelope is an aggregate coverage
+    // problem, not evidence that every reviewer failed. This branch records only
+    // the aggregate diagnostic on the validation row; mapped failed receipts are
+    // handled above and may block their individual reviewer rows, while other
+    // reviewer rows remain untouched.
+    if (!reviewValidatedForegroundFanout && reviewTurnActive && diagnostics.length > 0) {
+      nextState = recordReviewTodoFailure(
+        nextState,
+        "validate",
+        `Reviewer coverage incomplete: ${diagnostics.join("; ")}`,
+      ).state;
+    }
+
+    return nextState;
+  };
+
+  const markReviewIncomplete = (state: ReviewTodoState, diagnostic: string) => {
+    const failedReviewerState = applyReviewCoverageFailures(state, reviewCoverageDiagnostics());
+
+    // This path is reserved for terminal parent-turn failures. Coverage-only
+    // failures are handled by finishReviewTodo without a terminal diagnostic,
+    // so a published report can survive with an incomplete reviewer row.
+    const reportItem = failedReviewerState.items.find((item) =>
+      item.id === "report"
+      && item.status !== "blocked",
+    );
+    const result = reportItem
+      ? recordReviewTodoFailure(failedReviewerState, reportItem.id, diagnostic)
+      : { state: failedReviewerState, changed: false };
+    return finalizeReviewTodoState(result.state);
+  };
+
+  const finishReviewTodo = (ctx: ExtensionContext, diagnostic?: string) => {
+    if (!reviewTodoState?.active) return true;
+    if (pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return false;
+    if (!reviewTodoState?.active) return true;
+
+    let state = reviewTodoState;
+    if (diagnostic) {
+      state = markReviewIncomplete(state, diagnostic);
+      // Keep the active in-memory state until the terminal append succeeds.
+      updateReviewTodoStateInMemory(ctx, { ...state, active: true, outcome: undefined, completedAt: undefined });
+      ctx.ui.notify(diagnostic, "error");
+    }
+
+    if (!diagnostic) {
+      const coverageDiagnostics = reviewCoverageDiagnostics();
+      const coverageOnly = coverageDiagnostics.length > 0;
+      state = applyReviewCoverageFailures(state, coverageDiagnostics);
+      if (!coverageOnly) state = completeSuccessfulReviewTodoState(state);
+      const reportItem = state.items.find((item) => item.id === "report");
+      if (reportItem && reportItem.status !== "completed") {
+        const reportDiagnostic = coverageDiagnostics.length > 0
+          ? `Review stopped without a published structured report. Reviewer coverage note: ${coverageDiagnostics.join("; ")}`
+          : "Review stopped without a published structured report.";
+        state = recordReviewTodoFailure(
+          state,
+          reportItem.id,
+          reportDiagnostic,
+        ).state;
+      }
+      if (coverageDiagnostics.length > 0) {
+        ctx.ui.notify(`Reviewer coverage note: ${coverageDiagnostics.join("; ")}`, "warning");
+      }
+    }
+    const finalState = diagnostic
+      ? state
+      : finalizeReviewTodoState(state);
+    const persistence = setReviewTodoState(ctx, finalState, {
+      operation: "the final review state",
+      finalize: true,
+    });
+    if (!persistence.persisted) {
+      const fallbackState = markReviewIncomplete(
+        finalState,
+        `Checklist persistence failed during the final review state: ${persistence.error ?? "unknown error"}`,
+      );
+      // Keep pendingReviewTodoPersistence.state as the intended durable
+      // terminal result, but show a terminal incomplete fallback until it can
+      // be persisted successfully.
+      updateReviewTodoStateInMemory(ctx, fallbackState);
+      releaseReviewTodo();
+      return false;
+    }
+
+    releaseReviewTodo();
+    return true;
+  };
+
+  const finishReviewAfterTerminalFailure = (ctx: ExtensionContext, explicitDiagnostic?: string) => {
+    if (!reviewTodoState?.active) return;
+    const diagnostics = [
+      reviewAgentEndFailureDiagnostic,
+      ...reviewCoverageDiagnostics(),
+    ].filter((diagnostic): diagnostic is string => typeof diagnostic === "string" && diagnostic.length > 0);
+    const diagnostic = explicitDiagnostic
+      ? explicitDiagnostic.startsWith("Review turn failed:")
+        ? explicitDiagnostic
+        : `Review turn failed: ${explicitDiagnostic}`
+      : diagnostics.length > 0
+        ? `Review turn failed: ${diagnostics.join("; ")}`
+        : "Review turn failed with a terminal agent error.";
+    finishReviewTodo(ctx, diagnostic);
+  };
+
+  const restoreReviewSession = (ctx: ExtensionContext) => {
+    if (pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return;
+    reviewTurnActive = false;
+    reviewScopeGuardActive = false;
+    activeReviewScope = undefined;
+    pendingReviewPrompt = undefined;
+    clearReviewPromptDispatchTimer();
+    if (reviewAgentEndSettlementTimer !== undefined) {
+      clearTimeout(reviewAgentEndSettlementTimer);
+      reviewAgentEndSettlementTimer = undefined;
+    }
+    reviewAgentEndFailed = false;
+    reviewAgentEndFailureDiagnostic = undefined;
+    reviewAgentEndLastAssistantMessage = undefined;
+    reviewUnsupportedAsyncDiagnostic = undefined;
+    reviewToolFailureDiagnostic = undefined;
+    reviewSubagentResultDiagnostic = undefined;
+    reviewFailedSubagentResults = [];
+    reviewConcurrentSubagentDiagnostic = undefined;
+    reviewValidatedForegroundFanout = false;
+    reviewWorkflowRetryCount = 0;
+    reviewWorkflowRetryEligible = false;
+    restoreReviewTools();
+
+    const restored = restoreReviewTodoStateResult(ctx);
+    if (restored.kind === "missing") {
+      reviewTodoState = undefined;
+      renderReviewTodo(ctx, undefined);
+      return;
+    }
+
+    const corruptionDiagnostic = restored.kind === "corrupt" ? restored.diagnostic : undefined;
+    let state = restored.state;
+    if (!state) {
+      state = createReviewTodoState("full", undefined, Date.now());
+    }
+    const wasActive = state.active;
+    const interruptionDiagnostic = wasActive
+      ? "This code review was interrupted by session restoration or navigation; rerun /code-review."
+      : undefined;
+
+    if (interruptionDiagnostic) {
+      state = markReviewIncomplete(state, interruptionDiagnostic);
+    }
+    if (corruptionDiagnostic) state = markReviewIncomplete(state, corruptionDiagnostic);
+
+    updateReviewTodoStateInMemory(ctx, state);
+
+    const needsPersistence = wasActive
+      || corruptionDiagnostic !== undefined
+      || reviewTodoStateNeedsPersistence(state)
+      || restored.kind !== "restored";
+    if (needsPersistence) {
+      const persistence = setReviewTodoState(ctx, state, {
+        operation: "the restored terminal review state",
+        finalize: true,
+        retainOnFailure: true,
+      });
+      if (persistence.persisted) releaseReviewTodo();
+      else restoreReviewTools();
+    }
+    if (interruptionDiagnostic) ctx.ui.notify(interruptionDiagnostic, "warning");
+    if (corruptionDiagnostic) ctx.ui.notify(corruptionDiagnostic, "error");
+    renderReviewTodo(ctx, reviewTodoState);
+  };
+
+  const settleReviewPromptDispatch = (
+    ctx: ExtensionContext,
+    generation: string,
+    diagnostic?: string,
+  ) => {
+    const pending = pendingReviewPrompt;
+    if (
+      !pending
+      || pending.generation !== generation
+      || reviewTurnActive
+      || reviewTodoState?.active !== true
+    ) return;
+
+    clearReviewPromptDispatchTimer();
+    pendingReviewPrompt = undefined;
+    finishReviewAfterTerminalFailure(
+      ctx,
+      diagnostic ?? "review prompt dispatch completed without starting a review turn",
+    );
+  };
+
+  const observeReviewPromptDispatch = (
+    ctx: ExtensionContext,
+    generation: string,
+    dispatch: Promise<void>,
+  ) => {
+    void dispatch.then(
+      () => settleReviewPromptDispatch(ctx, generation),
+      (error) => settleReviewPromptDispatch(
+        ctx,
+        generation,
+        `review prompt dispatch failed: ${error instanceof Error ? error.message : String(error)}`,
+      ),
+    );
+  };
+
+  const scheduleReviewPromptDispatchTimeout = (ctx: ExtensionContext, generation: string) => {
+    clearReviewPromptDispatchTimer();
+    if (!pendingReviewPrompt || pendingReviewPrompt.generation !== generation) return;
+    reviewPromptDispatchTimer = setTimeout(() => {
+      reviewPromptDispatchTimer = undefined;
+      const pending = pendingReviewPrompt;
+      // A correlated input has been accepted, but before_agent_start may still
+      // be delayed by another extension. Give that hook one additional bounded
+      // grace period, then fail closed if it never claims the review turn.
+      if (pending?.generation === generation && pending.inputObserved) {
+        reviewPromptDispatchTimer = setTimeout(() => {
+          reviewPromptDispatchTimer = undefined;
+          settleReviewPromptDispatch(
+            ctx,
+            generation,
+            "review prompt dispatch timed out after input was observed without starting a review turn",
+          );
+        }, REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS);
+        return;
+      }
+      settleReviewPromptDispatch(ctx, generation, "review prompt dispatch timed out before starting a review turn");
+    }, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS);
+  };
+
+  const scheduleReviewAgentEndSettlement = (ctx: ExtensionContext) => {
+    if (reviewAgentEndSettlementTimer !== undefined) return;
+
+    const deadline = Date.now() + REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS;
+    const check = () => {
+      reviewAgentEndSettlementTimer = undefined;
+      if (!reviewAgentEndFailed || !reviewTurnActive) return;
+
+      const idle = typeof ctx.isIdle !== "function" || ctx.isIdle();
+      if (!idle) {
+        const remaining = deadline - Date.now();
+        // The deadline is only a polling grace period. A busy agent may still be
+        // in an automatic retry, so never release review state while it is busy.
+        reviewAgentEndSettlementTimer = setTimeout(check, remaining > 0 ? Math.min(25, remaining) : 25);
+        return;
+      }
+
+      reviewAgentEndFailed = false;
+      reviewTurnActive = false;
+      finishReviewAfterTerminalFailure(ctx);
+    };
+
+    reviewAgentEndSettlementTimer = setTimeout(check, 0);
+  };
+
+  const retryReviewWorkflow = (ctx: ExtensionContext) => {
+    if (
+      reviewValidatedForegroundFanout
+      || !reviewWorkflowRetryEligible
+      || reviewSubagentResultDiagnostic === undefined
+      || reviewWorkflowRetryCount >= MAX_FOREGROUND_WORKFLOW_RETRIES
+    ) return false;
+
+    const state = reviewTodoState;
+    const generation = reviewGenerationForState(state);
+    if (!state || !generation) return false;
+
+    const retryTodo = applyReviewTodoAction(state, {
+      action: "start",
+      id: "validate",
+      detail: `Retrying the foreground reviewer workflow (${reviewWorkflowRetryCount + 1}/${MAX_FOREGROUND_WORKFLOW_RETRIES})`,
+    });
+    if (retryTodo.state === state) return false;
+    const persistence = setReviewTodoState(ctx, retryTodo.state, {
+      operation: "the reviewer workflow retry state",
+      retainOnFailure: true,
+    });
+    if (!persistence.persisted) {
+      finishReviewAfterTerminalFailure(
+        ctx,
+        `Unable to persist the reviewer workflow retry state: ${persistence.error ?? "unknown error"}`,
+      );
+      return false;
+    }
+
+    reviewWorkflowRetryCount += 1;
+    reviewTurnActive = false;
+    reviewScopeGuardActive = false;
+    reviewAgentEndFailed = false;
+    reviewAgentEndFailureDiagnostic = undefined;
+    reviewAgentEndLastAssistantMessage = undefined;
+    pendingReviewPrompt = {
+      generation,
+      inputObserved: false,
+      candidateInvalidated: false,
+    };
+
+    const retryMessage = [
+      reviewCorrelationMarker(generation),
+      reviewDispatchMarker(generation),
+      "The previous reviewer result was not recognized as the package-owned foreground workflow.",
+      "Retry the exact file-backed workflow once with async: false. Do not call individual reviewers directly.",
+      "If the retry still fails, preserve any mapped reviewer results, mark only the unavailable reviewer or validation step, and publish a partial report.",
+    ].join("\n");
+
+    try {
+      const dispatch = pi.sendUserMessage(retryMessage);
+      scheduleReviewPromptDispatchTimeout(ctx, generation);
+      if (dispatch && typeof dispatch.then === "function") {
+        observeReviewPromptDispatch(ctx, generation, dispatch);
+      }
+    } catch (error) {
+      pendingReviewPrompt = undefined;
+      finishReviewAfterTerminalFailure(
+        ctx,
+        `review workflow retry dispatch failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return true;
+  };
+
+  pi.registerTool({
+    name: REVIEW_TODO_TOOL_NAME,
+    label: "Review todo",
+    defaultActive: false,
+    description: "Update the persistent code-review checklist. Use { action: \"list\" } to show it; use start, complete, or skip with one checklist id; use block with an id and diagnostic detail.",
+    parameters: REVIEW_TODO_PARAMS,
+    executionMode: "sequential",
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const state = reviewTodoState;
+      if (!state || !state.active) {
+        return {
+          content: [{ type: "text", text: "No code review checklist is active." }],
+          details: { error: "review checklist is not active" },
+        };
+      }
+
+      const result = applyReviewTodoAction(state, params);
+      if (result.error) {
+        return {
+          content: [{ type: "text", text: result.message }],
+          details: { state: result.state, error: result.error },
+        };
+      }
+      if (params.action === "list") {
+        return {
+          content: [{ type: "text", text: result.message }],
+          details: result.state,
+        };
+      }
+
+      const todoLabel = params.id;
+      const persistence = setReviewTodoState(ctx, result.state, {
+        operation: `todo '${todoLabel}'`,
+        retainOnFailure: true,
+      });
+      if (!persistence.persisted) {
+        throw new Error(`Unable to persist review todo '${todoLabel}': ${persistence.error}`);
+      }
+      return {
+        content: [{ type: "text", text: result.message }],
+        details: result.state,
+      };
+    },
+  });
+
+  pi.on("session_start", async (_event, ctx) => {
+    restoreReviewSession(ctx);
+  });
+
+  pi.on("session_before_tree", async (_event, ctx) => {
+    reviewTurnActive = false;
+    // Resolve any failed append before the session leaf changes. Restoration
+    // can leave a terminal state inactive in memory while its append is still
+    // pending, so the active flag alone is not a navigation barrier.
+    if (pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) {
+      return { cancel: true };
+    }
+    if (!reviewTodoState?.active) return;
+    if (!finishReviewTodo(ctx, "Review was interrupted by session-tree navigation; rerun /code-review.")) {
+      return { cancel: true };
+    }
+  });
+
+  pi.on("session_tree", async (_event, ctx) => {
+    restoreReviewSession(ctx);
+  });
+
+  pi.on("input", (event) => {
+    const dispatchedReview = pendingReviewPrompt;
+    if (!dispatchedReview) return;
+
+    if (event.source !== "extension") {
+      dispatchedReview.candidateInvalidated = true;
+      return;
+    }
+
+    const hasDispatchMarker = event.text.includes(reviewDispatchMarker(dispatchedReview.generation));
+    const hasCorrelationMarker = hasDispatchMarker
+      || event.text.includes(reviewCorrelationMarker(dispatchedReview.generation));
+    if (dispatchedReview.inputObserved) {
+      if (!hasCorrelationMarker) dispatchedReview.candidateInvalidated = true;
+      return;
+    }
+
+    // Require the first extension input to carry a generation-specific review
+    // marker so a delayed input from an older dispatch cannot claim this lease.
+    // The correlation marker intentionally retains the stable command prefix,
+    // allowing a transformed prompt to be matched without exposing the UUID.
+    if (!hasCorrelationMarker) {
+      dispatchedReview.candidateInvalidated = true;
+      return;
+    }
+    dispatchedReview.inputObserved = true;
+  });
+
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (!retryPendingReviewTodoPersistence(ctx)) return {};
+
+    const dispatchedReview = pendingReviewPrompt;
+    const dispatchMarker = dispatchedReview ? reviewDispatchMarker(dispatchedReview.generation) : undefined;
+    const correlationMarker = dispatchedReview ? reviewCorrelationMarker(dispatchedReview.generation) : undefined;
+    const hasDispatchMarker = dispatchMarker !== undefined && event.prompt.includes(dispatchMarker);
+    const hasCorrelationMarker = correlationMarker !== undefined && event.prompt.includes(correlationMarker);
+    const hasForeignReviewMarker = dispatchedReview !== undefined
+      && ((event.prompt.includes("Dispatch marker: ") && !hasDispatchMarker)
+        || (event.prompt.includes(COMMAND_MARKER) && !hasCorrelationMarker));
+    const isActiveReviewPrompt = dispatchedReview !== undefined
+      && dispatchedReview.inputObserved
+      && !hasForeignReviewMarker
+      && (!dispatchedReview.candidateInvalidated || hasDispatchMarker)
+      && reviewTodoState?.active === true
+      && activeReviewScope !== undefined
+      && reviewGenerationForState(reviewTodoState) === dispatchedReview.generation;
+
+    if (!isActiveReviewPrompt) {
+      // A one-shot input lease correlates transformed prompts after a matching
+      // generation-specific input. Explicitly different review markers cannot
+      // reclaim the lease for a newer review.
+      return {};
+    }
+
+    clearReviewPromptDispatchTimer();
+    pendingReviewPrompt = undefined;
+    if (reviewAgentEndSettlementTimer !== undefined) {
+      clearTimeout(reviewAgentEndSettlementTimer);
+      reviewAgentEndSettlementTimer = undefined;
+    }
+    reviewAgentEndFailed = false;
+    reviewAgentEndFailureDiagnostic = undefined;
+    reviewAgentEndLastAssistantMessage = undefined;
+    reviewUnsupportedAsyncDiagnostic = undefined;
+    reviewToolFailureDiagnostic = undefined;
+    reviewSubagentResultDiagnostic = undefined;
+    reviewConcurrentSubagentDiagnostic = undefined;
+    reviewValidatedForegroundFanout = false;
+    reviewWorkflowRetryEligible = false;
+    reviewTurnActive = true;
+    reviewScopeGuardActive = true;
+    return {
+      systemPrompt: `${event.systemPrompt}\n\n${reviewWorkflowPromptForState(reviewTodoState)}`,
     };
   });
 
-  pi.registerCommand("code-review", {
-    description: "Review the current branch against local main",
-    handler: async (args, ctx) => {
-      if (args.trim()) {
-        ctx.ui.notify("/code-review does not accept arguments; it reviews the current branch against local main.", "warning");
+  pi.on("tool_result", (event) => {
+    if (!reviewTurnActive || event.toolName !== "subagent") return;
+    const input = isRecord(event.input) ? event.input : {};
+    const details = isRecord(event.details) ? event.details : {};
+    const hasExplicitAsyncMode = input.async === true
+      || typeof details.asyncId === "string"
+      || typeof details.asyncDir === "string"
+      || details.mode === "async";
+    const failedSubagentResults = reviewSubagentResultFailures(details);
+    const hasWorkflowResults = details.mode === "workflow" && Array.isArray(details.results);
+    if (!reviewValidatedForegroundFanout && hasWorkflowResults && failedSubagentResults.length > 0) {
+      reviewFailedSubagentResults = mergeReviewSubagentResultFailures(
+        reviewFailedSubagentResults,
+        failedSubagentResults,
+      );
+    }
+    if (hasExplicitAsyncMode) {
+      reviewUnsupportedAsyncDiagnostic = "Detached reviewer runs are unsupported; rerun the review with foreground reviewer calls (async: false).";
+    }
+    if (!event.isError) {
+      if (hasExplicitAsyncMode) return;
+
+      const validation = validateReviewSubagentFanout(
+        input,
+        details,
+        reviewTodoState,
+        activeReviewScope,
+        reviewGenerationRuntimeAgents(reviewGenerationForState(reviewTodoState)),
+      );
+      if (!validation.valid) {
+        reviewSubagentResultDiagnostic = validation.diagnostic;
+        reviewWorkflowRetryEligible = true;
         return;
       }
 
-      if (!ctx.isIdle()) {
-        ctx.ui.notify("Agent is busy. Wait until it is idle before starting /code-review.", "warning");
-        return;
-      }
+      reviewFailedSubagentResults = failedSubagentResults;
+      // A later valid workflow result supersedes a transient malformed result
+      // from an earlier retry. Do not leave the old diagnostic sticky.
+      reviewSubagentResultDiagnostic = formatReviewSubagentResultFailureDiagnostic(details);
+      reviewWorkflowRetryEligible = false;
+      // A validated foreground workflow may finish after another top-level
+      // call was rejected by the one-call-per-turn guard. Keep the active
+      // result; the rejected call must not abort its settlement.
+      reviewValidatedForegroundFanout = true;
+      reviewConcurrentSubagentDiagnostic = undefined;
+      reviewToolFailureDiagnostic = undefined;
+      return;
+    }
 
-      const { agentDir } = ensureProjectReviewAgents(ctx.cwd);
-      const availableAgents = REVIEW_AGENT_SPECS.map(({ name }) => name).join(", ");
-      const message = `${COMMAND_MARKER}\nVersion: ${REVIEW_WORKFLOW_VERSION}\nNamed review agents are bootstrapped one file per agent in ${agentDir}. Use these exact subagent names when available: ${availableAgents}. Review the current branch against local main.`;
-      pi.sendUserMessage(message);
-      await ctx.waitForIdle();
-    },
+    const diagnostic = formatReviewToolFailureDiagnostic(event.content, event.details);
+    if (diagnostic.includes(SUBAGENT_CALL_IN_PROGRESS_DIAGNOSTIC)) {
+      reviewConcurrentSubagentDiagnostic = diagnostic;
+      return;
+    }
+    reviewToolFailureDiagnostic = diagnostic;
   });
 
-  pi.registerCommand("code-review-one", {
-    description: "Run one named review agent against the current branch and local main",
-    handler: async (args, ctx) => {
-      if (!ctx.isIdle()) {
-        ctx.ui.notify("Agent is busy. Wait until it is idle before starting /code-review-one.", "warning");
-        return;
-      }
+  pi.on("agent_end", async (event, ctx) => {
+    if (!reviewTurnActive) return;
 
-      const agentName = args.trim();
-      const availableAgents = REVIEW_AGENT_SPECS.map(({ name }) => name);
+    const messages: unknown[] = Array.isArray(event.messages) ? [...event.messages] : [];
+    const lastAssistantMessage = [...messages].reverse().find((message) => isRecord(message) && message.role === "assistant");
+    const endDiagnostic = isRecord(lastAssistantMessage)
+      ? [lastAssistantMessage.errorMessage, lastAssistantMessage.error, lastAssistantMessage.reason, lastAssistantMessage.message]
+        .find((value): value is string => typeof value === "string" && value.trim().length > 0)
+      : undefined;
+    const stopReason = isRecord(lastAssistantMessage) ? lastAssistantMessage.stopReason : undefined;
+    const terminalFailureDiagnostic = !lastAssistantMessage
+      ? "agent turn ended without an assistant message"
+      : typeof stopReason !== "string" || stopReason.trim().length === 0
+        ? "agent turn ended without a recognized stop reason"
+        : stopReason === "length"
+          ? "agent turn was truncated by the response length limit"
+          : stopReason === "toolUse"
+            ? "agent turn ended after tool use without a final response"
+            : stopReason === "aborted"
+              ? "agent turn was aborted"
+              : stopReason === "error"
+                ? "agent turn failed"
+                : `agent turn ended with unexpected stop reason '${stopReason}'`;
+    reviewAgentEndFailureDiagnostic = stopReason === "stop"
+      ? undefined
+      : (endDiagnostic ?? terminalFailureDiagnostic)?.replace(/\s+/g, " ").trim();
+    reviewAgentEndFailed = stopReason !== "stop";
+    reviewAgentEndLastAssistantMessage = isRecord(lastAssistantMessage) ? lastAssistantMessage : undefined;
+    if (reviewAgentEndFailed) {
+      scheduleReviewAgentEndSettlement(ctx);
+      return;
+    }
 
-      if (!agentName) {
-        ctx.ui.notify(
-          `Specify an agent name. Available agents: ${availableAgents.join(", ")}`,
-          "warning"
-        );
-        return;
-      }
-
-      if (!availableAgents.includes(agentName as (typeof availableAgents)[number])) {
-        ctx.ui.notify(
-          `Unknown agent "${agentName}". Available agents: ${availableAgents.join(", ")}`,
-          "warning"
-        );
-        return;
-      }
-
-      const { agentDir } = ensureProjectReviewAgents(ctx.cwd);
-      const message = `${COMMAND_MARKER}\nVersion: ${REVIEW_WORKFLOW_VERSION}\nSingle-agent: ${agentName}\nNamed review agents are bootstrapped in ${agentDir}. Run the code review workflow for the current repository using only the "${agentName}" review agent.`;
-      pi.sendUserMessage(message);
-      await ctx.waitForIdle();
-    },
+    if (reviewAgentEndSettlementTimer !== undefined) {
+      clearTimeout(reviewAgentEndSettlementTimer);
+      reviewAgentEndSettlementTimer = undefined;
+    }
+    reviewAgentEndFailureDiagnostic = undefined;
   });
+
+  pi.on("agent_settled", async (_event, ctx) => {
+    if (!reviewTurnActive) return;
+
+    if (reviewAgentEndFailed) {
+      if (reviewAgentEndSettlementTimer !== undefined) {
+        clearTimeout(reviewAgentEndSettlementTimer);
+        reviewAgentEndSettlementTimer = undefined;
+      }
+      reviewAgentEndFailed = false;
+      reviewTurnActive = false;
+      finishReviewAfterTerminalFailure(ctx);
+      return;
+    }
+
+    if (!reviewAgentEndLastAssistantMessage) return;
+
+    const lastAssistantMessage = reviewAgentEndLastAssistantMessage;
+    reviewAgentEndFailureDiagnostic = undefined;
+    if (retryReviewWorkflow(ctx)) return;
+
+    // Reviewer coverage failures are represented by individual checklist rows
+    // and a warning note. They must not turn a cleanly stopped parent turn
+    // into a global terminal error.
+    const finished = finishReviewTodo(ctx);
+    if (!finished && lastAssistantMessage.role === "assistant") {
+      lastAssistantMessage.stopReason = "error";
+      lastAssistantMessage.errorMessage = "Review checklist persistence failed; review completion was not recorded.";
+    }
+  });
+
+  pi.on("session_shutdown", async (_event, ctx) => {
+    if (reviewTodoState?.active) {
+      reviewTurnActive = false;
+      const finished = finishReviewTodo(ctx, "Review was interrupted by session shutdown; rerun /code-review.");
+      // Shutdown is the last chance to flush a terminal checklist state;
+      // retry once before the extension runtime is disposed.
+      if (!finished) retryPendingReviewTodoPersistence(ctx);
+      return;
+    }
+    retryPendingReviewTodoPersistence(ctx);
+  });
+
+  const registerReviewCommand = (name: "code-review" | "code-review-one") => {
+    pi.registerCommand(name, {
+      description: name === "code-review"
+        ? "Review the current branch against local main"
+        : "Run one named review agent against the current branch and local main",
+      handler: async (args, ctx) => {
+        if (name === "code-review" && args.trim()) {
+          ctx.ui.notify("/code-review does not accept arguments; it reviews the current branch against local main.", "warning");
+          return;
+        }
+        if (!ctx.isIdle()) {
+          ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
+          return;
+        }
+        if (notifyIfReviewIsInProgress(ctx)) return;
+
+        let mode: ReviewTodoMode = "full";
+        let agent: ReviewAgentName | undefined;
+        if (name === "code-review-one") {
+          agent = args.trim() as ReviewAgentName;
+          const availableAgents: readonly ReviewAgentName[] = REVIEW_AGENT_SPECS.map(({ name: agentName }) => agentName);
+          if (!agent) {
+            ctx.ui.notify(`Specify an agent name. Available agents: ${availableAgents.join(", ")}`, "warning");
+            return;
+          }
+          if (!availableAgents.includes(agent)) {
+            ctx.ui.notify(`Unknown agent "${agent}". Available agents: ${availableAgents.join(", ")}`, "warning");
+            return;
+          }
+          mode = "single";
+        }
+
+        let preparedReview: ReturnType<typeof prepareReview>;
+        try {
+          preparedReview = prepareReview(ctx, mode, agent);
+        } catch (error) {
+          reviewScopeGuardActive = false;
+          activeReviewScope = undefined;
+          ctx.ui.notify(
+            `Unable to prepare code review: ${error instanceof Error ? error.message : String(error)}`,
+            "error",
+          );
+          return;
+        }
+
+        try {
+          beginReviewTodo(ctx, preparedReview.state);
+        } catch (error) {
+          reviewScopeGuardActive = false;
+          activeReviewScope = undefined;
+          restoreReviewTools();
+          ctx.ui.notify(
+            `Unable to start code review: ${error instanceof Error ? error.message : String(error)}`,
+            "error",
+          );
+          return;
+        }
+
+        const generation = reviewGenerationForState(preparedReview.state);
+        if (!generation) {
+          finishReviewAfterTerminalFailure(ctx, "review generation identity was unavailable");
+          return;
+        }
+        pendingReviewPrompt = {
+          generation,
+          inputObserved: false,
+          candidateInvalidated: false,
+        };
+        try {
+          // Reviewer fan-out is intentionally foreground-only. The review
+          // prompt is claimed by the matching before_agent_start event.
+          const dispatch = pi.sendUserMessage(preparedReview.message);
+          // Pi 1.0.2 can discard this dispatch promise in both its
+          // ExtensionAPI wrapper and bound runtime action. That runtime has no
+          // extension-visible error lifecycle, so the original asynchronous
+          // failure cannot be preserved here. Observe a returned promise when
+          // available, but always retain the intentional bounded cleanup fallback.
+          scheduleReviewPromptDispatchTimeout(ctx, generation);
+          if (dispatch && typeof dispatch.then === "function") {
+            observeReviewPromptDispatch(ctx, generation, dispatch);
+          }
+        } catch (error) {
+          pendingReviewPrompt = undefined;
+          reviewTurnActive = false;
+          finishReviewAfterTerminalFailure(ctx, `review prompt dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      },
+    });
+  };
+
+  registerReviewCommand("code-review");
+  registerReviewCommand("code-review-one");
 }

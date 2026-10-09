@@ -1,0 +1,368 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, test } from "bun:test";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  registerReviewGitScopeGuard,
+  reviewGitScopeViolation,
+  reviewSubagentArtifactViolation,
+  type ReviewDiffScope,
+} from "../internal/review-git-scope-guard.ts";
+
+const DYNAMIC_EXECUTABLE_REASON = "Blocked unresolved shell executable";
+const OPAQUE_SHELL_REASON = "Blocked opaque shell wrapper or command substitution";
+
+describe("review Git scope guard", () => {
+  test("matches internal subagent artifact path components", () => {
+    for (const path of [
+      "subagent-artifacts/file",
+      "subagent-artifacts\\file",
+      ".pi/agent/sessions/file",
+      ".pi\\agent\\sessions\\file",
+    ]) {
+      expect(reviewSubagentArtifactViolation(path)).toEqual(expect.stringContaining("internal subagent artifacts"));
+    }
+
+    for (const path of ["docs/subagent-artifacts.md", "docs\\subagent-artifacts.md"]) {
+      expect(reviewSubagentArtifactViolation(path)).toBeUndefined();
+    }
+  });
+
+  test("blocks variable-based executable commands", () => {
+    for (const command of [
+      "G=git; $G diff main...HEAD",
+      "G=git; ${G} status",
+      "DIR=/usr/bin; $DIR/git log main..HEAD",
+      "env G=git $G diff main...HEAD",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toEqual(expect.stringContaining(DYNAMIC_EXECUTABLE_REASON));
+    }
+  });
+
+  test("blocks shell wrappers and command substitutions", () => {
+    for (const command of [
+      'sh -c "git status"',
+      'X=$(git status)',
+      'python -c "git status"',
+      'bun -e "git status"',
+      'nodejs -e "git status"',
+      'git log main..HEAD -- "$(git status)"',
+      "sudo git status",
+      "time git log main..HEAD",
+      "nice git diff main...HEAD",
+      "source ./review.sh",
+      "env -S 'git status'",
+      "env -S'git status'",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toEqual(expect.stringContaining(OPAQUE_SHELL_REASON));
+    }
+  });
+
+  test("allows ordinary runtime validation commands", () => {
+    for (const command of [
+      "bun test",
+      "bun run typecheck",
+      "node scripts/check.mjs",
+      "python -m pytest",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toBeUndefined();
+    }
+  });
+
+  test("blocks multiple shell commands in one Bash call", () => {
+    for (const command of [
+      "bun test && bun run typecheck",
+      "git log main..HEAD | head",
+      "bun test; bun run typecheck",
+      "bun test\nbun run typecheck",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toEqual(expect.stringContaining("multiple shell commands"));
+    }
+  });
+
+  test("blocks revision-set expansion options in bounded history commands", () => {
+    for (const command of [
+      "git log --tags main..HEAD -- file.ts",
+      "git log --tags=release-* main..HEAD -- file.ts",
+      "git log --glob=refs/remotes/* main..HEAD",
+      "git log --glob refs/remotes/* main..HEAD",
+      "git log main..HEAD --exclude=refs/remotes/*",
+      "git log main..HEAD --stdin",
+      "git log main..HEAD --not other",
+      "git log main..HEAD --exclude-hidden=fetch -- file.ts",
+    ]) {
+      expect(reviewGitScopeViolation(command)).not.toBeUndefined();
+    }
+  });
+
+  test("blocks history output destinations", () => {
+    for (const command of [
+      "git log main..HEAD --output review.log",
+      "git log main..HEAD --output=review.log",
+      "git log --output review.log main..HEAD",
+      "git log --output=review.log main..HEAD",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toEqual(expect.stringContaining("history output"));
+    }
+  });
+
+  test("allows bounded history filters", () => {
+    for (const command of [
+      "git log main..HEAD --oneline -S'term' -- file.ts",
+      "git log --format=%H main..HEAD -- file.ts",
+      "git log --grep=term --max-count=5 main..HEAD -- file.ts",
+      "git log main..HEAD --boundary -- file.ts",
+      "git log main..HEAD --ancestry-path=HEAD -- file.ts",
+      "git log main..HEAD -- --stdin",
+      "git log --decorate-refs refs/heads/* main..HEAD -- file.ts",
+      "exec -a --chdir git log main..HEAD",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toBeUndefined();
+    }
+  });
+
+  test("treats option-like pathspecs as pathspecs after -- only", () => {
+    for (const command of [
+      "git log main..HEAD -- --all",
+      "git log main..HEAD -- --git-dir=/tmp",
+      "git log main..HEAD -- --work-tree=/tmp",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toBeUndefined();
+    }
+
+    for (const command of [
+      "git log main..HEAD --all",
+      "git log main..HEAD --all -- file.ts",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toEqual(expect.stringContaining("scope expansion"));
+    }
+
+    for (const command of [
+      "git log main..HEAD --git-dir=/tmp",
+      "git log main..HEAD --git-dir=/tmp -- file.ts",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toEqual(expect.stringContaining("alternate Git repository"));
+    }
+  });
+
+  test("blocks CLI Git namespace selectors", () => {
+    for (const command of [
+      "git --namespace review log main..HEAD --oneline",
+      "git --namespace=review log main..HEAD --oneline",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toEqual(expect.stringContaining("alternate Git repository"));
+    }
+  });
+
+  test("allows safe bounded history option forms", () => {
+    for (const command of [
+      "git log main..HEAD -p -- file.ts",
+      "git log main..HEAD -s -- file.ts",
+      "git log main..HEAD --stat -- file.ts",
+      "git log main..HEAD -1 -- file.ts",
+      "git log main..HEAD -S term -- file.ts",
+      "git shortlog -sne main..HEAD",
+      "git log main..HEAD --name-only -- file.ts",
+      "git log main..HEAD --name-status -- file.ts",
+      "git log main..HEAD --diff-filter=AM -- file.ts",
+      "git log main..HEAD --diff-filter AM -- file.ts",
+      "git log main..HEAD --decorate --no-patch -- file.ts",
+      "git log main..HEAD --no-decorate -- file.ts",
+      "git log main..HEAD --decorate=short -- file.ts",
+      "git log main..HEAD --no-walk --oneline -- file.ts",
+      "git log main..HEAD --no-walk=sorted -- file.ts",
+      "git log main..HEAD --no-walk=unsorted -- file.ts",
+      "git log main..HEAD --ancestry-path --oneline -- file.ts",
+      "git log main..HEAD --ancestry-path --no-walk -- file.ts",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toBeUndefined();
+    }
+  });
+
+  test("does not treat history option values or pathspecs as remote refs", () => {
+    for (const command of [
+      "git log main..HEAD --grep origin/main -- file.ts",
+      "git log main..HEAD -- file.ts",
+      "git log main..HEAD -- origin/main",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toBeUndefined();
+    }
+  });
+
+  test("consumes shell-wrapper option operands before classifying Git", () => {
+    for (const command of [
+      "env -u GIT_DIR git status",
+      "env --unset GIT_DIR git status",
+      "env -uGIT_DIR git status",
+      "env --unset=GIT_DIR git status",
+      "exec -a reviewer git status",
+      "exec -areviewer git status",
+      "exec -a=reviewer git status",
+      "exec -a reviewer env -u GIT_DIR git status",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toEqual(expect.stringContaining("working-tree inspection"));
+    }
+
+    for (const command of [
+      "env -C /tmp git log main..HEAD",
+      "env --chdir /tmp git log main..HEAD",
+      "env -C/tmp git log main..HEAD",
+      "env --chdir=/tmp git log main..HEAD",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toEqual(expect.stringContaining("alternate Git repository"));
+    }
+  });
+
+  test("keeps high-confidence Git scope checks active without allowlisting every read command", () => {
+    for (const command of [
+      "git status",
+      "git diff -- file.ts",
+      "git show HEAD",
+      "git reset --hard",
+    ]) {
+      expect(reviewGitScopeViolation(command)).not.toBeUndefined();
+    }
+
+    for (const command of [
+      "git diff main...HEAD -- file.ts",
+      "git rev-parse HEAD",
+      "git branch --show-current",
+    ]) {
+      expect(reviewGitScopeViolation(command)).toBeUndefined();
+    }
+  });
+
+  test("allows unambiguous pathspecs after a scoped diff range", () => {
+    const reviewScope: Pick<ReviewDiffScope, "changedFiles"> = {
+      changedFiles: ["path/to/file.ts", "other.ts"],
+    };
+
+    for (const command of [
+      "git diff main...HEAD path/to/file.ts",
+      "git diff main...HEAD path/to/file.ts other.ts",
+      "git diff main...HEAD -- path/to/file.ts",
+    ]) {
+      expect(reviewGitScopeViolation(command, reviewScope)).toBeUndefined();
+    }
+
+    for (const command of [
+      "git diff main...HEAD HEAD",
+      "git diff main...HEAD main",
+      "git diff main...HEAD main...HEAD",
+    ]) {
+      expect(reviewGitScopeViolation(command, reviewScope)).toEqual(expect.stringContaining("unscoped Git diff"));
+    }
+  });
+
+  test("rejects review_diff execution outside an active review", async () => {
+    let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+    const pi = {
+      registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+        if (tool.name === "review_diff") reviewDiff = tool;
+      },
+      on() {},
+    } as unknown as ExtensionAPI;
+    const scope: ReviewDiffScope = {
+      repoRoot: process.cwd(),
+      mainSha: "main-sha",
+      headSha: "head-sha",
+      changedFiles: ["allowed.txt"],
+    };
+    registerReviewGitScopeGuard(pi, () => false, () => scope);
+    if (!reviewDiff) throw new Error("review_diff was not registered");
+
+    let error: unknown;
+    try {
+      await reviewDiff.execute("tool-call", { path: "allowed.txt" }, undefined, undefined, { cwd: process.cwd() });
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toContain("review_diff is available only during an active code review.");
+  });
+
+  test("rejects review_diff paths outside the resolved changed-file allowlist", async () => {
+    let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+    const pi = {
+      registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+        if (tool.name === "review_diff") reviewDiff = tool;
+      },
+      on() {},
+    } as unknown as ExtensionAPI;
+    const scope: ReviewDiffScope = {
+      repoRoot: process.cwd(),
+      mainSha: "main-sha",
+      headSha: "head-sha",
+      changedFiles: ["allowed.txt"],
+    };
+    registerReviewGitScopeGuard(pi, () => true, () => scope);
+    if (!reviewDiff) throw new Error("review_diff was not registered");
+
+    let error: unknown;
+    try {
+      await reviewDiff.execute("tool-call", { path: "missing.txt" }, undefined, undefined, { cwd: process.cwd() });
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toContain("Path is not part of the resolved review scope: missing.txt");
+  });
+
+  test("runs review_diff from the retained repository root", async () => {
+    const repository = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+    const changedPath = "nested/changed.txt";
+
+    try {
+      runGit(["init", "-b", "main"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test User"]);
+      mkdirSync(join(repository, "nested"));
+      writeFileSync(join(repository, changedPath), "main\n");
+      runGit(["add", changedPath]);
+      runGit(["commit", "-m", "main"]);
+      const mainSha = runGit(["rev-parse", "HEAD"]);
+      runGit(["checkout", "-b", "feature"]);
+      writeFileSync(join(repository, changedPath), "feature\n");
+      runGit(["commit", "-am", "feature"]);
+      const headSha = runGit(["rev-parse", "HEAD"]);
+
+      let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+      const pi = {
+        registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+          if (tool.name === "review_diff") reviewDiff = tool;
+        },
+        on() {},
+      } as unknown as ExtensionAPI;
+      const scope: ReviewDiffScope = {
+        repoRoot: repository,
+        mainSha,
+        headSha,
+        changedFiles: [changedPath],
+      };
+      registerReviewGitScopeGuard(pi, () => true, () => scope);
+      if (!reviewDiff) throw new Error("review_diff was not registered");
+
+      writeFileSync(join(repository, changedPath), "post-capture\n");
+      runGit(["commit", "-am", "post-capture"]);
+      expect(runGit(["rev-parse", "HEAD"])).not.toBe(headSha);
+
+      const result = await reviewDiff.execute(
+        "tool-call",
+        { path: changedPath },
+        undefined,
+        undefined,
+        { cwd: join(repository, "nested") },
+      ) as { content: Array<{ text: string }> };
+      expect(result.content[0]?.text).toContain("-main");
+      expect(result.content[0]?.text).toContain("+feature");
+      expect(result.content[0]?.text).not.toContain("post-capture");
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+});
