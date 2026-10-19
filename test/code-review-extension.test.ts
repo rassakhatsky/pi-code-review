@@ -1,7 +1,21 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  constants as fsConstants,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +24,7 @@ import codeReviewExtension, {
   REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
   REVIEW_PROMPT_DISPATCH_TIMEOUT_MS,
   REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS,
+  writeReviewAgentAssetIfChanged,
 } from "../extensions/code-review/index.ts";
 import {
   createReviewTodoState,
@@ -758,6 +773,97 @@ describe("code review extension foreground lifecycle", () => {
       else process.env.PI_REVIEW_MODEL = previousModel;
       if (previousThinking === undefined) delete process.env.PI_REVIEW_THINKING;
       else process.env.PI_REVIEW_THINKING = previousThinking;
+    }
+  });
+
+  test("refuses symlinked generated reviewer directories", async () => {
+    const { repoRoot } = createReviewRepository();
+    const outsideDir = mkdtempSync(join(testRoot, "outside-review-assets-"));
+    const agentParent = join(repoRoot, ".pi/agents");
+    mkdirSync(agentParent, { recursive: true });
+    symlinkSync(outsideDir, join(agentParent, "pi-code-review"), "dir");
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.at(-1)?.message).toContain("symlinked");
+    expect(readdirSync(outsideDir)).toEqual([]);
+  });
+
+  test("refuses symlinked reviewer asset files without overwriting their targets", () => {
+    const outsideDir = mkdtempSync(join(testRoot, "outside-review-asset-file-"));
+    const assetDir = mkdtempSync(join(testRoot, "generated-review-assets-"));
+    const outsideFile = join(outsideDir, "outside.md");
+    const assetPath = join(assetDir, "reviewer.md");
+    writeFileSync(outsideFile, "leave this file alone\n");
+    symlinkSync(outsideFile, assetPath, "file");
+
+    const assetDirectoryFd = openSync(assetDir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
+    try {
+      expect(() => writeReviewAgentAssetIfChanged(assetDirectoryFd, "reviewer.md", "generated asset")).toThrow("symlinked");
+      expect(readFileSync(outsideFile, "utf8")).toBe("leave this file alone\n");
+    } finally {
+      closeSync(assetDirectoryFd);
+    }
+  });
+
+  test("refuses to update hard-linked reviewer assets without overwriting their targets", () => {
+    const root = mkdtempSync(join(testRoot, "hard-linked-review-assets-"));
+    const assetDir = join(root, "assets");
+    const outsideFile = join(root, "outside.md");
+    const assetPath = join(assetDir, "reviewer.md");
+    const content = "leave this file alone\n";
+    mkdirSync(assetDir);
+    writeFileSync(outsideFile, content);
+    linkSync(outsideFile, assetPath);
+
+    const assetDirectoryFd = openSync(assetDir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
+    try {
+      expect(() => writeReviewAgentAssetIfChanged(assetDirectoryFd, "reviewer.md", "generated asset")).toThrow("hard-linked");
+      expect(readFileSync(outsideFile, "utf8")).toBe(content);
+      expect(readFileSync(assetPath, "utf8")).toBe(content);
+    } finally {
+      closeSync(assetDirectoryFd);
+    }
+  });
+
+  test("leaves an unchanged read-only reviewer asset alone", () => {
+    const assetDir = mkdtempSync(join(testRoot, "generated-review-assets-readonly-"));
+    const assetPath = join(assetDir, "reviewer.md");
+    const content = "leave this file alone\n";
+    writeFileSync(assetPath, content);
+    chmodSync(assetPath, 0o444);
+
+    const assetDirectoryFd = openSync(assetDir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
+    try {
+      writeReviewAgentAssetIfChanged(assetDirectoryFd, "reviewer.md", content);
+      expect(readFileSync(assetPath, "utf8")).toBe(content);
+    } finally {
+      closeSync(assetDirectoryFd);
+    }
+  });
+
+  test("keeps asset writes anchored when the generated directory path becomes a symlink", () => {
+    const outsideDir = mkdtempSync(join(testRoot, "outside-review-asset-race-"));
+    const assetDir = mkdtempSync(join(testRoot, "generated-review-assets-race-"));
+    const movedDir = join(testRoot, "generated-review-assets-renamed");
+    const outsideFile = join(outsideDir, "reviewer.md");
+    writeFileSync(outsideFile, "leave this file alone\n");
+
+    const assetDirectoryFd = openSync(assetDir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
+    try {
+      renameSync(assetDir, movedDir);
+      symlinkSync(outsideDir, assetDir, "dir");
+      writeReviewAgentAssetIfChanged(assetDirectoryFd, "reviewer.md", "generated asset");
+
+      expect(readFileSync(outsideFile, "utf8")).toBe("leave this file alone\n");
+      expect(readFileSync(join(movedDir, "reviewer.md"), "utf8")).toBe("generated asset");
+    } finally {
+      closeSync(assetDirectoryFd);
     }
   });
 

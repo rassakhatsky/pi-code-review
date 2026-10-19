@@ -21,6 +21,7 @@ bun run pack-check
 
 - **TypeScript**: The project uses TypeScript. Ensure changes pass `bun run typecheck` before committing.
 - **Runtime / Package Manager**: The project uses Bun. Ensure you use `bun` instead of `npm`. Node.js >= 22.19.0 is supported by the package, matching the required Pi peer, but Bun is preferred for development.
+- **Windows**: Windows support and Windows-only test portability are out of scope. Do not add platform-specific branches or workarounds solely for Windows; prefer the simplest solution for supported environments.
 - **Testing**: Manual testing is done by installing this package in a Pi instance or testing the extension locally.
 
 ## Gotchas & Quirks
