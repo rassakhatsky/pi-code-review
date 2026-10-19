@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   closeSync,
+  constants as fsConstants,
   existsSync,
+  fstatSync,
+  ftruncateSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -10,9 +13,11 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
+import koffi from "koffi";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
@@ -55,6 +60,14 @@ const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
 const GENERATED_AGENT_EXCLUDE_PATTERN = ".pi/agents/pi-code-review/";
 const REVIEW_SCOPE_GUARD_BRIDGE_FILENAME = "review-git-scope-guard.ts";
 const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("../../internal/review-git-scope-guard.ts", import.meta.url));
+// Node's fs API has no openat; use libc calls to keep asset operations tied to checked directory handles.
+const REVIEW_AGENT_LIBC = koffi.load(null);
+const REVIEW_AGENT_OPENAT = REVIEW_AGENT_LIBC.func(
+  "int openat(int dirfd, const char *pathname, int flags, ...)",
+);
+const REVIEW_AGENT_MKDIRAT = REVIEW_AGENT_LIBC.func(
+  "int mkdirat(int dirfd, const char *pathname, unsigned int mode)",
+);
 const WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../../internal/code-review-workflow.js", import.meta.url));
 const WORKFLOW_PROMPT = readFileSync(new URL("../../internal/code-review-workflow.md", import.meta.url), "utf8").trim();
 const FULL_REVIEW_SELECTION = "full";
@@ -542,6 +555,135 @@ function ensureGitExclude(repoRoot: string) {
   }
 }
 
+function reviewAgentFsError(syscall: string, path: string, errno = koffi.errno()) {
+  const code = Object.keys(koffi.os.errno).find((name) => koffi.os.errno[name] === errno) ?? `ERRNO_${errno}`;
+  const error = new Error(`${syscall} ${path}: ${code}`) as NodeJS.ErrnoException;
+  error.code = code;
+  error.errno = errno;
+  error.syscall = syscall;
+  error.path = path;
+  return error;
+}
+
+function openReviewAgentAt(directoryFd: number, path: string, flags: number, mode = 0) {
+  const fd = REVIEW_AGENT_OPENAT(directoryFd, path, flags, "unsigned int", mode);
+  if (fd < 0) throw reviewAgentFsError("openat", path);
+  return fd;
+}
+
+function ensureReviewAgentDirectory(repoRoot: string, agentDir: string) {
+  const relativePath = relative(repoRoot, agentDir);
+  const segments = relativePath.split(sep);
+  if (!relativePath || segments.some((segment) => !segment || segment === "." || segment === "..")) {
+    throw new Error(`Invalid review agent directory: ${agentDir}`);
+  }
+
+  let directoryFd = openSync(
+    repoRoot,
+    fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+  );
+  let current = repoRoot;
+  try {
+    for (const segment of segments) {
+      current = join(current, segment);
+      if (REVIEW_AGENT_MKDIRAT(directoryFd, segment, 0o777) < 0) {
+        const errno = koffi.errno();
+        if (errno !== koffi.os.errno.EEXIST) throw reviewAgentFsError("mkdirat", current, errno);
+      }
+
+      let nextDirectoryFd: number;
+      try {
+        nextDirectoryFd = openReviewAgentAt(
+          directoryFd,
+          segment,
+          fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+        );
+      } catch (error) {
+        if (["ELOOP", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+          throw new Error(`Refusing to use symlinked or non-directory review agent path: ${current}`);
+        }
+        throw error;
+      }
+      const previousDirectoryFd = directoryFd;
+      directoryFd = nextDirectoryFd;
+      closeSync(previousDirectoryFd);
+    }
+    return directoryFd;
+  } catch (error) {
+    closeSync(directoryFd);
+    throw error;
+  }
+}
+
+function readReviewAgentAsset(directoryFd: number, filename: string): string | null {
+  let fd: number;
+  try {
+    fd = openReviewAgentAt(
+      directoryFd,
+      filename,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+  } catch (error) {
+    const errnoError = error as NodeJS.ErrnoException;
+    if (errnoError.code === "ENOENT") return null;
+    if (errnoError.code === "ELOOP") {
+      throw new Error(`Refusing to use symlinked review agent asset: ${filename}`);
+    }
+    throw error;
+  }
+
+  try {
+    if (!fstatSync(fd).isFile()) {
+      throw new Error(`Refusing to use non-file review agent asset: ${filename}`);
+    }
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function writeReviewAgentAssetIfChanged(directoryFd: number, filename: string, content: string) {
+  let fd: number;
+  try {
+    fd = openReviewAgentAt(
+      directoryFd,
+      filename,
+      fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+      0o666,
+    );
+  } catch (error) {
+    const errnoError = error as NodeJS.ErrnoException;
+    if (errnoError.code === "ELOOP") {
+      throw new Error(`Refusing to use symlinked review agent asset: ${filename}`);
+    }
+    if (["EACCES", "EPERM", "EROFS"].includes(errnoError.code ?? "") && readReviewAgentAsset(directoryFd, filename) === content) {
+      return;
+    }
+    throw error;
+  }
+
+  try {
+    if (!fstatSync(fd).isFile()) {
+      throw new Error(`Refusing to use non-file review agent asset: ${filename}`);
+    }
+    if (readFileSync(fd, "utf8") === content) return;
+    // shortcut: link count can race; use atomic replacement if concurrent directory writers need protection.
+    if (fstatSync(fd).nlink > 1) {
+      throw new Error(`Refusing to update hard-linked review agent asset: ${filename}`);
+    }
+
+    const bytes = Buffer.from(content);
+    ftruncateSync(fd, 0);
+    for (let offset = 0; offset < bytes.length;) {
+      const written = writeSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (written === 0) throw new Error(`Unable to finish writing review agent asset: ${filename}`);
+      offset += written;
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function renderReviewScopeGuardBridge(scopeGuardPath: string, scope: ReviewDiffScope) {
   const scopeGuardModuleUrl = pathToFileURL(scopeGuardPath).href;
   return [
@@ -566,13 +708,12 @@ function renderReviewScopeGuardBridge(scopeGuardPath: string, scope: ReviewDiffS
 }
 
 function readExistingReviewAgentSettings(
-  agentDir: string,
+  agentDirectoryFd: number,
   agents: readonly { runtimeName: string }[],
 ): ReviewAgentSettings | undefined {
   for (const agent of agents) {
-    const destination = join(agentDir, `${agent.runtimeName}.md`);
-    if (!existsSync(destination)) continue;
-    const content = readFileSync(destination, "utf8");
+    const content = readReviewAgentAsset(agentDirectoryFd, `${agent.runtimeName}.md`);
+    if (content === null) continue;
     const modelValue = content.match(/^model: (.+)$/m)?.[1];
     const thinkingValue = content.match(/^thinking: (.+)$/m)?.[1];
     if (!modelValue || !thinkingValue) continue;
@@ -598,27 +739,27 @@ function ensureProjectReviewAgents(
   const repoRoot = reviewScope.repoRoot;
   const { generationKey, agents } = reviewGenerationAssets(generation);
   const agentDir = join(repoRoot, GENERATED_AGENT_DIR, generationKey);
-  const settings = persistedSettings ?? readExistingReviewAgentSettings(agentDir, agents) ?? resolveReviewAgentSettings(
-    process.env,
-    currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking),
-  );
-  const scopeGuardBridgePath = join(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME);
-  mkdirSync(agentDir, { recursive: true });
+  const agentDirectoryFd = ensureReviewAgentDirectory(repoRoot, agentDir);
+  try {
+    const settings = persistedSettings ?? readExistingReviewAgentSettings(agentDirectoryFd, agents) ?? resolveReviewAgentSettings(
+      process.env,
+      currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking),
+    );
+    const scopeGuardBridgePath = join(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME);
+    const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
+    writeReviewAgentAssetIfChanged(agentDirectoryFd, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME, scopeGuardBridge);
 
-  const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
-  const currentScopeGuardBridge = existsSync(scopeGuardBridgePath) ? readFileSync(scopeGuardBridgePath, "utf8") : null;
-  if (currentScopeGuardBridge !== scopeGuardBridge) writeFileSync(scopeGuardBridgePath, scopeGuardBridge);
+    for (const agent of agents) {
+      const body = readFileSync(new URL(agent.sourcePath, import.meta.url), "utf8");
+      const content = renderReviewAgentMarkdown(agent.runtimeName, agent.description, body, settings, scopeGuardBridgePath);
+      writeReviewAgentAssetIfChanged(agentDirectoryFd, `${agent.runtimeName}.md`, content);
+    }
 
-  for (const agent of agents) {
-    const body = readFileSync(new URL(agent.sourcePath, import.meta.url), "utf8");
-    const content = renderReviewAgentMarkdown(agent.runtimeName, agent.description, body, settings, scopeGuardBridgePath);
-    const destination = join(agentDir, `${agent.runtimeName}.md`);
-    const current = existsSync(destination) ? readFileSync(destination, "utf8") : null;
-    if (current !== content) writeFileSync(destination, content);
+    ensureGitExclude(repoRoot);
+    return { repoRoot, agentDir, settings };
+  } finally {
+    closeSync(agentDirectoryFd);
   }
-
-  ensureGitExclude(repoRoot);
-  return { repoRoot, agentDir, settings };
 }
 
 export default function codeReviewExtension(pi: ExtensionAPI) {

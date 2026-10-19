@@ -31,5 +31,8 @@
   },
   "pi": {
     "extensions": ["./extensions"]
+  },
+  "dependencies": {
+    "koffi": "3.3.3"
   }
 }
