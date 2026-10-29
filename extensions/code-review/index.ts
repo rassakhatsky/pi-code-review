@@ -785,6 +785,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (!repoRoot || !generation) return;
     const keepKey = reviewGenerationAssets(generation).generationKey;
     const root = join(repoRoot, GENERATED_AGENT_DIR);
+    // Single-session assumption: no concurrent review owns another
+    // generation directory under this shared repo root.
     try {
       const entries = readdirSync(root, { withFileTypes: true });
       for (const entry of entries) {
