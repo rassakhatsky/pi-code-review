@@ -2676,6 +2676,24 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.activeTools()).toEqual(["bash"]);
   });
 
+  test("does not fabricate a review when the newest checklist is malformed with no valid predecessor", async () => {
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = {
+      ...createReviewContext(process.cwd(), harness),
+      sessionManager: {
+        getBranch: () => [
+          { type: "custom", customType: REVIEW_TODO_ENTRY, data: { version: 999, active: true } },
+        ],
+      },
+    } as unknown as ExtensionContext;
+
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    expect(harness.appendedStates).toEqual([]);
+    expect(harness.notifications.some(({ message }) => message.includes("malformed"))).toBe(true);
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
   test("persists a canonical terminal state when repairing a malformed checklist", async () => {
     const malformed = {
       ...createReviewTodoState("full", undefined, scope, 123),
