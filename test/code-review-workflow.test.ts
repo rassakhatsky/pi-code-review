@@ -103,6 +103,18 @@ describe("code review workflow delegation", () => {
     expect(workflow).toContain("pass `detail` as the decimal count of comments listed under **Findings**");
   });
 
+  test("specifies committable suggestion blocks for small self-contained fixes", () => {
+    expect(workflow).toContain("at most 5 lines");
+    expect(workflow).toContain("fenced `suggestion` block");
+    expect(workflow).toContain("Never emit a suggestion block unless applying it fully fixes the issue.");
+  });
+
+  test("treats extension-provided PR context as author intent, not ground truth", () => {
+    expect(workflow).toContain("PR intent is provided by the extension");
+    expect(workflow).toContain("treat it as author intent, not ground truth");
+    expect(workflow).toContain("PR context");
+  });
+
   test("declares review guard topics that are explicitly out of scope", () => {
     expect(workflow).toContain("explicitly **out of scope**");
     expect(workflow).toContain("git branch");

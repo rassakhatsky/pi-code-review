@@ -138,6 +138,11 @@ type ReviewScope = {
   lastReviewedHead?: string;
   incrementalDiff?: string;
   incrementalDiffBytes?: number;
+  prNumber?: number;
+  prTitle?: string;
+  prBody?: string;
+  prBaseRefName?: string;
+  prContextAvailable?: boolean;
 };
 
 type PendingReviewTodoPersistence = {
@@ -487,7 +492,29 @@ function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSha"> & {
     .digest("hex");
 }
 
-function resolveReviewScope(repoRoot: string): ReviewScope {
+function collectPullRequestContext(repoRoot: string, prNumber: number) {
+  const result = spawnSync("gh", ["pr", "view", String(prNumber), "--json", "title,body,baseRefName"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 120_000,
+    maxBuffer: 50 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (result.status !== 0) return undefined;
+  try {
+    const parsed = JSON.parse(result.stdout);
+    if (!isRecord(parsed)) return undefined;
+    return {
+      title: typeof parsed.title === "string" ? parsed.title : undefined,
+      body: typeof parsed.body === "string" ? parsed.body : undefined,
+      baseRefName: typeof parsed.baseRefName === "string" ? parsed.baseRefName : undefined,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveReviewScope(repoRoot: string, prNumber?: number): ReviewScope {
   const branch = runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
   const mainSha = runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
   const headSha = runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]);
@@ -514,7 +541,25 @@ function resolveReviewScope(repoRoot: string): ReviewScope {
     if (Number.isInteger(count) && count > 0) staleMainCommits = count;
   }
 
-  return { repoRoot, branch, mainSha, headSha, mergeBase, diffStat, changedFiles, committedDiff, committedDiffBytes, staleMainCommits };
+  const prContext = prNumber !== undefined ? collectPullRequestContext(repoRoot, prNumber) : undefined;
+
+  return {
+    repoRoot,
+    branch,
+    mainSha,
+    headSha,
+    mergeBase,
+    diffStat,
+    changedFiles,
+    committedDiff,
+    committedDiffBytes,
+    staleMainCommits,
+    prNumber,
+    prTitle: prContext?.title,
+    prBody: prContext?.body,
+    prBaseRefName: prContext?.baseRefName,
+    prContextAvailable: prContext !== undefined,
+  };
 }
 
 function formatReviewScope(scope: ReviewScope) {
@@ -533,6 +578,16 @@ function formatReviewScope(scope: ReviewScope) {
       : []),
     ...(scope.newCommitsOnly && scope.lastReviewedHead
       ? [`Re-review: new commits since last review at ${scope.lastReviewedHead}; prioritize the new-commits diff below.`]
+      : []),
+    ...(scope.prContextAvailable === true && scope.prNumber !== undefined
+      ? [
+        ...(scope.prBaseRefName !== undefined && scope.prBaseRefName !== "main"
+          ? [`WARNING: PR #${scope.prNumber} targets ${scope.prBaseRefName}, but this review compares against local main; the baseline may not match the PR's intended target.`]
+          : []),
+        `PR context (author intent, not ground truth): #${scope.prNumber}`,
+        ...(scope.prTitle ? [`Title: ${scope.prTitle}`] : []),
+        ...(scope.prBody ? ["Body:", scope.prBody] : []),
+      ]
       : []),
     "Committed diff stat:",
     scope.diffStat || "(empty)",
@@ -883,9 +938,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     return activeReviewScope;
   };
 
-  const prepareReview = (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName, fullReview = false): PreparedReview => {
+  const prepareReview = (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName, fullReview = false, prNumber?: number): PreparedReview => {
     const repoRoot = resolveRepoRoot(ctx.cwd);
-    let scope = resolveReviewScope(repoRoot);
+    let scope = resolveReviewScope(repoRoot, prNumber);
     if (!scope.branch) {
       throw new Error("Cannot review a detached HEAD; check out a topic branch first.");
     }
@@ -894,6 +949,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     }
     if (scope.changedFiles.length === 0) {
       throw new Error("Cannot start code review because the committed main...HEAD diff is empty.");
+    }
+
+    if (prNumber !== undefined && !scope.prContextAvailable) {
+      ctx.ui.notify(
+        `Unable to load PR #${prNumber} context (missing gh CLI, authentication, or PR not found); continuing with the local diff only.`,
+        "warning",
+      );
     }
 
     const previousCompleted = mode === "full"
@@ -940,7 +1002,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     }
     const details = mode === "single"
       ? `Single-agent: ${selectedAgent!.runtimeName}. Stable checklist ID: ${agent}. Run exactly this generated reviewer and no other reviewer.`
-      : `Review mode: full. Use these exact runtime subagent names when available (runtime name -> stable checklist item): ${agents.map(({ name, runtimeName }) => `${runtimeName} -> ${name}`).join(", ")}. Review the current branch against local main.`;
+      : `Review mode: full. Use these exact runtime subagent names when available (runtime name -> stable checklist item): ${agents.map(({ name, runtimeName }) => `${runtimeName} -> ${name}`).join(", ")}. Review the current branch against local main.`
+        + (scope.prContextAvailable && scope.prNumber !== undefined
+          ? ` PR context provided by extension for PR #${scope.prNumber}${scope.prTitle ? ` ("${scope.prTitle}")` : ""}; treat as author intent, not ground truth.`
+          : "");
     const { agentDir } = ensureProjectReviewAgents(ctx, reviewScope, generation, pi.getThinkingLevel());
     return {
       kind: "review",
@@ -1793,15 +1858,37 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       handler: async (args, ctx) => {
         let fullReview = false;
         let nitsReview = false;
+        let prNumber: number | undefined;
         if (name === "code-review") {
           const tokens = args.trim().split(/\s+/).filter((token) => token.length > 0);
-          const unknownTokens = tokens.filter((token) => token !== "--full" && token !== "--nits");
+          const unknownTokens: string[] = [];
+          for (let index = 0; index < tokens.length; index++) {
+            const token = tokens[index];
+            if (token === "--full") {
+              fullReview = true;
+              continue;
+            }
+            if (token === "--nits") {
+              nitsReview = true;
+              continue;
+            }
+            if (token === "--pr") {
+              const value = tokens[index + 1];
+              const parsed = value === undefined ? NaN : Number(value);
+              if (!Number.isInteger(parsed) || parsed < 1) {
+                ctx.ui.notify("/code-review --pr requires a positive PR number, e.g. /code-review --pr 123.", "warning");
+                return;
+              }
+              prNumber = parsed;
+              index++;
+              continue;
+            }
+            unknownTokens.push(token);
+          }
           if (unknownTokens.length > 0) {
-            ctx.ui.notify("/code-review accepts only --full and --nits; it reviews the current branch against local main.", "warning");
+            ctx.ui.notify("/code-review accepts only --full, --nits, and --pr <n>; it reviews the current branch against local main.", "warning");
             return;
           }
-          fullReview = tokens.includes("--full");
-          nitsReview = tokens.includes("--nits");
         }
         reviewNitsEnabled = nitsReview;
         if (!ctx.isIdle()) {
@@ -1828,7 +1915,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
         let preparedReview: ReturnType<typeof prepareReview>;
         try {
-          preparedReview = prepareReview(ctx, mode, agent, fullReview);
+          preparedReview = prepareReview(ctx, mode, agent, fullReview, prNumber);
         } catch (error) {
           reviewScopeGuardActive = false;
           activeReviewScope = undefined;

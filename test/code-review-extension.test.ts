@@ -515,6 +515,53 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.at(-1)?.message).toContain("--full");
   });
 
+  test("/code-review --pr injects PR title/body and warns on base mismatch", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const binDir = mkdtempSync(join(tmpdir(), "pi-code-review-gh-"));
+    const ghPath = join(binDir, "gh");
+    writeFileSync(
+      ghPath,
+      "#!/bin/sh\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"view\" ] && [ \"$3\" = \"7\" ]; then echo '{\"title\":\"Add PR title\",\"body\":\"PR body text\",\"baseRefName\":\"develop\"}'; exit 0; fi\nexit 1\n",
+    );
+    chmodSync(ghPath, 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${previousPath ?? ""}`;
+    try {
+      const prompt = await startReviewTurn(harness, "code-review", "--pr 7", context, false);
+      expect(prompt).toContain("WARNING: PR #7 targets develop");
+      expect(prompt).toContain("PR context (author intent, not ground truth): #7");
+      expect(prompt).toContain("Title: Add PR title");
+      expect(prompt).toContain("Body:");
+      expect(prompt).toContain("PR body text");
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+    }
+  });
+
+  test("/code-review --pr warns and continues local-only when gh is unavailable", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const binDir = mkdtempSync(join(tmpdir(), "pi-code-review-no-gh-"));
+    writeFileSync(join(binDir, "gh"), "#!/bin/sh\nexit 127\n");
+    chmodSync(join(binDir, "gh"), 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${previousPath ?? ""}`;
+    try {
+      const prompt = await startReviewTurn(harness, "code-review", "--pr 7", context, false);
+      expect(prompt).not.toContain("PR context");
+      expect(harness.notifications.some((notification) => notification.message.includes("Unable to load PR #7 context"))).toBe(true);
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+    }
+  });
+
   test("/code-review --nits enables the nitpick lane in the workflow prompt", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));

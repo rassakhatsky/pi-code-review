@@ -50,13 +50,15 @@ The review is intentionally local and compares the current branch with local `ma
 - load the review scope guard as a child-only extension so foreground reviewers retain ambient provider extensions and can resolve the configured model
 - validate findings and keep only high-confidence issues
 - format review feedback using [Conventional Comments](https://conventionalcomments.org/), for example `issue (blocking): ...` or `nitpick (non-blocking): ...`
+- wrap small self-contained fixes (at most 5 lines) in fenced `suggestion` blocks so they can be committed or copy-pasted directly; larger fixes stay as prose
 - separate blocking findings from optional non-blocking feedback so review intent is immediately clear
 - drop `nitpick` feedback by default; `/code-review --nits` re-enables it
 - expose a persistent review status in the TUI and keep it synchronized with the workflow
 - retry a failed reviewer pass once, retain successful passes, and record only the unavailable reviewer (or aggregate validation step) as incomplete
 - record the exact foreground reviewer failure reason on blocked checklist items instead of showing only a generic failed state
 - report a code overview, pass-by-pass checks performed, checklist completion, and findings summary in chat
-- do not use GitHub, `gh`, web requests, PR metadata, or external services
+- do not use GitHub, `gh`, web requests, or external services during the review itself (local-only by default)
+- optionally enrich the review with PR title and body via `/code-review --pr <n>`, fetched with the `gh` CLI; a missing/failing `gh` warns and the review continues local-only, and the PR base is cross-checked against local `main`
 
 ## Tooling notes
 
@@ -107,7 +109,10 @@ pi install npm:pi-code-review
 /code-review
 /code-review --full
 /code-review --nits
+/code-review --pr 123
 ```
+
+`--pr <n>` fetches the pull request's title, body, and base ref with `gh pr view` and injects them as author-intent context (not ground truth). If `gh` is missing, unauthenticated, or the PR is not found, the command warns and continues with the local diff only. The PR base ref is cross-checked against local `main`, and a mismatch is flagged in the review scope.
 
 `--nits` re-enables the `nitpick` feedback lane, which is dropped from reports by default (nitpicks on an agent-authored commit mostly cost the author a round). `--full` and `--nits` can be combined in either order.
 

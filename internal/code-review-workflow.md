@@ -95,6 +95,7 @@ Create a concise summary of the local changes covering:
 - risky areas
 - changed subsystems
 - that the scope is the committed `main...HEAD` diff
+- if the resolved scope contains a `PR context` block, the PR title and body; PR intent is provided by the extension, so treat it as author intent, not ground truth
 
 Include the current branch, local `main`, merge-base, and `HEAD` SHA. Reuse this summary in later reviewer prompts.
 
@@ -201,6 +202,8 @@ Put blocking comments before non-blocking comments. Present each comment in this
    The changed branch treats an empty-but-valid value as missing, so ...
    Suggested fix: ...
 ```
+
+For a self-contained fix that is at most 5 lines and fully resolves the issue once applied, replace the prose `Suggested fix:` line with a fenced `suggestion` block containing the exact replacement (GitHub-compatible and copy-pasteable locally). Larger fixes stay prose. Never emit a suggestion block unless applying it fully fixes the issue.
 
 The first line must be exactly `<label> (<blocking|non-blocking>): <subject>`. Keep the subject concise and actionable. Put the local location, category, and confidence on the next line. Use the discussion for the concrete evidence, impact or reproduction, and fix direction. Do not repeat the label in the discussion.
 
