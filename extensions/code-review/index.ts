@@ -1399,9 +1399,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     ].join("\n");
 
     try {
-      const dispatch = pi.sendUserMessage(retryMessage);
+      // Declared return type is void; the runtime may still hand back a promise.
+      const dispatch = pi.sendUserMessage(retryMessage) as unknown as Promise<void> | undefined;
       scheduleReviewPromptDispatchTimeout(ctx, generation);
-      if (dispatch && typeof dispatch.then === "function") {
+      if (typeof dispatch?.then === "function") {
         observeReviewPromptDispatch(ctx, generation, dispatch);
       }
     } catch (error) {
@@ -1767,14 +1768,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         try {
           // Reviewer fan-out is intentionally foreground-only. The review
           // prompt is claimed by the matching before_agent_start event.
-          const dispatch = pi.sendUserMessage(preparedReview.message);
+          const dispatch = pi.sendUserMessage(preparedReview.message) as unknown as Promise<void> | undefined;
           // Pi 1.0.2 can discard this dispatch promise in both its
           // ExtensionAPI wrapper and bound runtime action. That runtime has no
           // extension-visible error lifecycle, so the original asynchronous
           // failure cannot be preserved here. Observe a returned promise when
           // available, but always retain the intentional bounded cleanup fallback.
           scheduleReviewPromptDispatchTimeout(ctx, generation);
-          if (dispatch && typeof dispatch.then === "function") {
+          if (typeof dispatch?.then === "function") {
             observeReviewPromptDispatch(ctx, generation, dispatch);
           }
         } catch (error) {
