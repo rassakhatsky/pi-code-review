@@ -39,10 +39,8 @@ import {
 } from "../../internal/review-todos.js";
 import {
   currentReviewThinking,
-  normalizeReviewThinking,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
-  type ReviewAgentSettings,
 } from "../../internal/review-agent-settings.js";
 
 const COMMAND_MARKER = "[pi-code-review]";
@@ -707,41 +705,18 @@ function renderReviewScopeGuardBridge(scopeGuardPath: string, scope: ReviewDiffS
   ].join("\n");
 }
 
-function readExistingReviewAgentSettings(
-  agentDirectoryFd: number,
-  agents: readonly { runtimeName: string }[],
-): ReviewAgentSettings | undefined {
-  for (const agent of agents) {
-    const content = readReviewAgentAsset(agentDirectoryFd, `${agent.runtimeName}.md`);
-    if (content === null) continue;
-    const modelValue = content.match(/^model: (.+)$/m)?.[1];
-    const thinkingValue = content.match(/^thinking: (.+)$/m)?.[1];
-    if (!modelValue || !thinkingValue) continue;
-    try {
-      const model = JSON.parse(modelValue);
-      const thinking = JSON.parse(thinkingValue);
-      const normalizedThinking = typeof thinking === "string" ? normalizeReviewThinking(thinking) : undefined;
-      if (typeof model === "string" && normalizedThinking) return { model, thinking: normalizedThinking };
-    } catch {
-      // Regenerate malformed frontmatter with current settings.
-    }
-  }
-  return undefined;
-}
-
 function ensureProjectReviewAgents(
   ctx: ExtensionContext,
   reviewScope: ReviewDiffScope,
   generation: string,
   liveThinking?: string,
-  persistedSettings?: ReviewAgentSettings,
 ) {
   const repoRoot = reviewScope.repoRoot;
   const { generationKey, agents } = reviewGenerationAssets(generation);
   const agentDir = join(repoRoot, GENERATED_AGENT_DIR, generationKey);
   const agentDirectoryFd = ensureReviewAgentDirectory(repoRoot, agentDir);
   try {
-    const settings = persistedSettings ?? readExistingReviewAgentSettings(agentDirectoryFd, agents) ?? resolveReviewAgentSettings(
+    const settings = resolveReviewAgentSettings(
       process.env,
       currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking),
     );
@@ -756,7 +731,7 @@ function ensureProjectReviewAgents(
     }
 
     ensureGitExclude(repoRoot);
-    return { repoRoot, agentDir, settings };
+    return { repoRoot, agentDir };
   } finally {
     closeSync(agentDirectoryFd);
   }
@@ -863,10 +838,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const details = mode === "single"
       ? `Single-agent: ${selectedAgent!.runtimeName}. Stable checklist ID: ${agent}. Run exactly this generated reviewer and no other reviewer.`
       : `Review mode: full. Use these exact runtime subagent names when available (runtime name -> stable checklist item): ${agents.map(({ name, runtimeName }) => `${runtimeName} -> ${name}`).join(", ")}. Review the current branch against local main.`;
-    const { agentDir, settings } = ensureProjectReviewAgents(ctx, reviewScope, generation, pi.getThinkingLevel());
+    const { agentDir } = ensureProjectReviewAgents(ctx, reviewScope, generation, pi.getThinkingLevel());
     return {
       message: buildReviewMessage(agentDir, details, scope, generation),
-      state: { ...state, reviewAgentSettings: settings },
+      state,
     };
   };
 
@@ -1231,7 +1206,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const corruptionDiagnostic = restored.kind === "corrupt" ? restored.diagnostic : undefined;
     let state = restored.state;
     if (!state) {
-      state = createReviewTodoState("full", undefined, Date.now());
+      reviewTodoState = undefined;
+      renderReviewTodo(ctx, undefined);
+      if (corruptionDiagnostic) ctx.ui.notify(corruptionDiagnostic, "error");
+      return;
     }
     const wasActive = state.active;
     const interruptionDiagnostic = wasActive

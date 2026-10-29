@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { normalizeReviewThinking, type ReviewAgentSettings } from "./review-agent-settings.js";
 import { Type, type Static } from "typebox";
 
 export const REVIEW_TODO_TOOL_NAME = "review_todo";
@@ -40,8 +39,6 @@ export interface ReviewTodoState {
   generation?: string;
   scope?: ReviewTodoScope;
   agent?: string;
-  /** Resolved reviewer runtime settings retained across session restoration. */
-  reviewAgentSettings?: ReviewAgentSettings;
   items: ReviewTodoItem[];
   startedAt: number;
   updatedAt: number;
@@ -601,23 +598,6 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
     if (typeof value.generation !== "string" || value.generation.trim().length === 0) return undefined;
     generation = value.generation.trim();
   }
-  let reviewAgentSettings: ReviewAgentSettings | undefined;
-  if ("reviewAgentSettings" in value) {
-    const thinking = isRecord(value.reviewAgentSettings)
-      && typeof value.reviewAgentSettings.thinking === "string"
-      ? normalizeReviewThinking(value.reviewAgentSettings.thinking)
-      : undefined;
-    if (
-      !isRecord(value.reviewAgentSettings)
-      || typeof value.reviewAgentSettings.model !== "string"
-      || value.reviewAgentSettings.model.trim().length === 0
-      || !thinking
-    ) return undefined;
-    reviewAgentSettings = {
-      model: value.reviewAgentSettings.model,
-      thinking,
-    };
-  }
   const hasOutcome = Object.prototype.hasOwnProperty.call(value, "outcome");
   if (hasOutcome && !isReviewTodoOutcome(value.outcome)) return undefined;
   const hasCompletedAt = Object.prototype.hasOwnProperty.call(value, "completedAt");
@@ -648,7 +628,6 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
     ...(generation ? { generation } : {}),
     ...(scope ? { scope } : {}),
     ...(hasAgent ? { agent: value.agent as string } : {}),
-    ...(reviewAgentSettings ? { reviewAgentSettings } : {}),
     items,
     startedAt: value.startedAt,
     updatedAt: value.updatedAt,
