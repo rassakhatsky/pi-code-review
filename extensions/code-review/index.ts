@@ -855,6 +855,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   let reviewToolsBefore: string[] | undefined;
   let reviewTurnActive = false;
   let reviewNitsEnabled = false;
+  let reviewDeepEnabled = false;
   let pendingReviewPrompt: {
     generation: string;
     inputObserved: boolean;
@@ -928,7 +929,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       .replaceAll("$RUNTIME_TYPE_DESIGN_ANALYZER", runtimeAgentName("type-design-analyzer"))
       .replaceAll("$NITS_MODE_DIRECTIVE", reviewNitsEnabled
         ? "Nitpicks are enabled for this review (--nits): a precise, local style preference may appear as `nitpick (non-blocking)` under Optional feedback."
-        : "Nitpicks are disabled for this review: do not emit any `nitpick (non-blocking)` comment. If a style preference is unusually useful, precise, and local, report it as `suggestion (non-blocking)` instead, or drop it.");
+        : "Nitpicks are disabled for this review: do not emit any `nitpick (non-blocking)` comment. If a style preference is unusually useful, precise, and local, report it as `suggestion (non-blocking)` instead, or drop it.")
+      .replaceAll("$DEEP_MODE_DIRECTIVE", reviewDeepEnabled
+        ? "Deep mode is enabled for this review (--deep): for each candidate finding, run a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it."
+        : "Deep mode is disabled for this review: run a bounded history lookup only when a candidate finding's origin in the committed diff is genuinely ambiguous.");
   };
 
   const captureReviewScope = (
@@ -1865,6 +1869,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       handler: async (args, ctx) => {
         let fullReview = false;
         let nitsReview = false;
+        let quickReview = false;
+        let deepReview = false;
         let prNumber: number | undefined;
         if (name === "code-review") {
           const tokens = args.trim().split(/\s+/).filter((token) => token.length > 0);
@@ -1877,6 +1883,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             }
             if (token === "--nits") {
               nitsReview = true;
+              continue;
+            }
+            if (token === "--quick") {
+              quickReview = true;
+              continue;
+            }
+            if (token === "--deep") {
+              deepReview = true;
               continue;
             }
             if (token === "--pr") {
@@ -1893,11 +1907,16 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             unknownTokens.push(token);
           }
           if (unknownTokens.length > 0) {
-            ctx.ui.notify("/code-review accepts only --full, --nits, and --pr <n>; it reviews the current branch against local main.", "warning");
+            ctx.ui.notify("/code-review accepts only --quick, --deep, --full, --nits, and --pr <n>; it reviews the current branch against local main.", "warning");
+            return;
+          }
+          if (quickReview && deepReview) {
+            ctx.ui.notify("/code-review --quick and --deep are mutually exclusive; --quick runs only the code-reviewer lens, --deep runs the full reviewer set with per-finding history lookups.", "warning");
             return;
           }
         }
         reviewNitsEnabled = nitsReview;
+        reviewDeepEnabled = deepReview;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1918,6 +1937,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             return;
           }
           mode = "single";
+        } else if (quickReview) {
+          mode = "single";
+          agent = "code-reviewer";
         }
 
         let preparedReview: ReturnType<typeof prepareReview>;

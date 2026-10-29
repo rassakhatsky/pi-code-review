@@ -574,6 +574,42 @@ describe("code review extension foreground lifecycle", () => {
     expect(reviewSystemPrompt).not.toContain("$NITS_MODE_DIRECTIVE");
   });
 
+  test("/code-review --quick runs only the code-reviewer lens", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "--quick", context, false);
+    expect(prompt).toContain("Single-agent:");
+    expect(prompt).toContain("Stable checklist ID: code-reviewer");
+    expect(prompt).not.toContain("Review mode: full");
+  });
+
+  test("/code-review --deep enables per-finding history lookups in the workflow prompt", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "--deep", context, false);
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({ prompt, systemPrompt: "base system" }, context);
+    const reviewSystemPrompt = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
+    expect(reviewSystemPrompt).toContain("Deep mode is enabled for this review");
+    expect(reviewSystemPrompt).not.toContain("$DEEP_MODE_DIRECTIVE");
+  });
+
+  test("rejects /code-review --quick and --deep together", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+
+    await command.handler("--quick --deep", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.at(-1)?.message).toContain("mutually exclusive");
+  });
+
   test("runs the review in the foreground and finalizes after the matching prompt turn", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
@@ -594,6 +630,8 @@ describe("code review extension foreground lifecycle", () => {
     expect(reviewSystemPrompt).not.toContain("$SELECTED_");
     expect(reviewSystemPrompt).toContain("Nitpicks are disabled for this review");
     expect(reviewSystemPrompt).not.toContain("$NITS_MODE_DIRECTIVE");
+    expect(reviewSystemPrompt).toContain("Deep mode is disabled for this review");
+    expect(reviewSystemPrompt).not.toContain("$DEEP_MODE_DIRECTIVE");
     expect(reviewSystemPrompt).toContain('non-empty sentinel `"full"`');
     expect(reviewSystemPrompt).not.toContain("empty strings in full mode");
     expect(reviewSystemPrompt).not.toContain("```js workflow");

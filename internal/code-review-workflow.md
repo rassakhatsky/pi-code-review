@@ -132,6 +132,8 @@ In the assistant reply, invoke `subagent` with the file path, `context: "fresh"`
 
 ### 6. Validation pass for each unique issue
 
+$DEEP_MODE_DIRECTIVE
+
 Deduplicate overlapping findings across the specialized passes.
 
 For each remaining unique issue, run a focused validation pass. Prefer parallel subagents when available. When relevant, prefer the generation-specific runtime agent mapped to the issue's stable checklist ID (for example, use the runtime name mapped to `type-design-analyzer` for typing/design issues or to `silent-failure-hunter` for hidden-failure claims). Never invoke a stable checklist ID as the `agent` name or substitute another agent for the mapped runtime name.

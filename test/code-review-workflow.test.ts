@@ -96,6 +96,11 @@ describe("code review workflow delegation", () => {
     expect(workflow).toContain("When nitpicks are enabled");
   });
 
+  test("supports --deep bounded-history lookup per finding", () => {
+    expect(workflow).toContain("$DEEP_MODE_DIRECTIVE");
+    expect(workflow).toContain("Validation pass for each unique issue");
+  });
+
   test("instructs incremental re-review and reports the findings count", () => {
     expect(workflow).toContain("BEGIN NEW COMMITS DIFF");
     expect(workflow).toContain("prioritize that new-commits diff");

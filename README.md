@@ -107,10 +107,14 @@ pi install npm:pi-code-review
 
 ```text
 /code-review
+/code-review --quick
+/code-review --deep
 /code-review --full
 /code-review --nits
 /code-review --pr 123
 ```
+
+`--quick` runs only the `code-reviewer` lens (the same path as `/code-review-one code-reviewer`). `--deep` runs the full six-lens set and, for each candidate finding, requires a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it. `--quick` and `--deep` are mutually exclusive.
 
 `--pr <n>` fetches the pull request's title, body, and base ref with `gh pr view` and injects them as author-intent context (not ground truth). If `gh` is missing, unauthenticated, or the PR is not found, the command warns and continues with the local diff only. The PR base ref is cross-checked against local `main`, and a mismatch is flagged in the review scope.
 
