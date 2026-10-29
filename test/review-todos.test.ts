@@ -65,6 +65,21 @@ describe("review todo persistence", () => {
     expect(restored?.scope).not.toBe(state.scope);
   });
 
+  test("stores and restores the reported findings count", () => {
+    const state = createReviewTodoState("full", undefined, scope, 123);
+    const counted = { ...state, findingsCount: 3 };
+
+    expect(restoreReviewTodoState(contextWithState(counted))).toEqual(counted);
+  });
+
+  test("rejects malformed findings counts", () => {
+    const state = createReviewTodoState("full", undefined, scope, 123);
+    for (const findingsCount of [-1, 1.5, "3", null]) {
+      const result = restoreReviewTodoStateResult(contextWithState({ ...state, findingsCount }));
+      expect(result.kind).toBe("corrupt");
+    }
+  });
+
   test("reports malformed persisted scopes instead of treating them as missing", () => {
     const state = createReviewTodoState("full", undefined, scope, 123);
     for (const changedFiles of [[], [""], ["  "]]) {

@@ -104,7 +104,10 @@ pi install npm:pi-code-review
 
 ```text
 /code-review
+/code-review --full
 ```
+
+Re-runs on an unchanged committed diff are skipped: if a completed review already covers the same `main`/`HEAD`/changed-file set, the command reports `No changes since last review at <headSha>; N findings stand.` instead of re-running. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review.
 
 Reviewer model routing can be configured before starting Pi:
 

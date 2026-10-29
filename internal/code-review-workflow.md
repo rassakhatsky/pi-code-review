@@ -9,6 +9,7 @@ The appended user message may contain `Single-agent: <name>`. In that mode, run 
 ## Core behavior
 
 - Review only the committed branch diff from `main...HEAD`.
+- If the resolved scope contains a `BEGIN NEW COMMITS DIFF` block, this is a re-review: prioritize that new-commits diff; re-report earlier findings only if still present in the changed files.
 - Do not include staged, unstaged, or untracked working-tree changes.
 - Require the local `main` branch; do not discover or substitute another baseline.
 - Do not switch branches, rewrite history, fetch, or modify the repository.
@@ -175,6 +176,8 @@ Explicitly filter out these false positives:
 ### 8. Report results in chat
 
 Always report the review in this structure. Keep the visible checklist and the report synchronized; do not claim a clean or complete review while a required checklist item remains pending or blocked.
+
+When completing the `report` checklist row, pass `detail` as the decimal count of comments listed under **Findings** (both blocking and non-blocking `issue`/`todo` comments; `0` when none). The extension persists that count so an unchanged re-review can report how many findings stand.
 
 1. **Code overview**
    - short summary of what changed

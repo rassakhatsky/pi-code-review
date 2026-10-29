@@ -43,6 +43,8 @@ export interface ReviewTodoState {
   updatedAt: number;
   completedAt?: number;
   outcome?: ReviewTodoOutcome;
+  /** Findings reported by the last completed review, used by the unchanged-diff skip. */
+  findingsCount?: number;
 }
 
 const MAX_TUI_DETAIL_CHARS = 500;
@@ -582,6 +584,11 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
     hasCompletedAt
     && (typeof value.completedAt !== "number" || !Number.isFinite(value.completedAt))
   ) return undefined;
+  const hasFindingsCount = Object.prototype.hasOwnProperty.call(value, "findingsCount");
+  if (
+    hasFindingsCount
+    && (!Number.isSafeInteger(value.findingsCount) || (value.findingsCount as number) < 0)
+  ) return undefined;
 
   const items: ReviewTodoItem[] = [];
   for (const item of value.items) {
@@ -610,7 +617,17 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
     updatedAt: value.updatedAt,
     ...(hasCompletedAt ? { completedAt: value.completedAt as number } : {}),
     ...(hasOutcome ? { outcome: value.outcome as ReviewTodoOutcome } : {}),
+    ...(hasFindingsCount ? { findingsCount: value.findingsCount as number } : {}),
   };
+}
+
+export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): number | undefined {
+  const detail = state.items.find((item) => item.id === "report")?.detail;
+  if (detail === undefined) return undefined;
+  const trimmed = detail.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const count = Number(trimmed);
+  return Number.isSafeInteger(count) ? count : undefined;
 }
 
 function reviewTodoIcon(status: ReviewTodoStatus): string {

@@ -30,6 +30,7 @@ import {
   recordReviewTodoFailure,
   renderReviewTodo,
   restoreReviewTodoStateResult,
+  reviewFindingsCount,
   reviewTodoStateNeedsPersistence,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
@@ -133,6 +134,10 @@ type ReviewScope = {
   committedDiff: string | undefined;
   committedDiffBytes: number;
   staleMainCommits?: number;
+  newCommitsOnly?: boolean;
+  lastReviewedHead?: string;
+  incrementalDiff?: string;
+  incrementalDiffBytes?: number;
 };
 
 type PendingReviewTodoPersistence = {
@@ -141,6 +146,10 @@ type PendingReviewTodoPersistence = {
   operation: string;
   finalize: boolean;
 };
+
+type PreparedReview =
+  | { kind: "skip"; message: string }
+  | { kind: "review"; message: string; state: ReviewTodoState };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -468,6 +477,16 @@ function collectCommittedDiff(cwd: string, args: string[]) {
   }
 }
 
+function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSha"> & { changedFiles: readonly string[] }): string {
+  return createHash("sha256")
+    .update(scope.mainSha)
+    .update("\0")
+    .update(scope.headSha)
+    .update("\0")
+    .update(scope.changedFiles.join("\0"))
+    .digest("hex");
+}
+
 function resolveReviewScope(repoRoot: string): ReviewScope {
   const branch = runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
   const mainSha = runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
@@ -512,6 +531,9 @@ function formatReviewScope(scope: ReviewScope) {
     ...(scope.staleMainCommits !== undefined && scope.staleMainCommits > 0
       ? [`WARNING: local main is ${scope.staleMainCommits} commits behind origin/main; baseline may be stale. Run git fetch && git rebase origin/main first, or pass --pr.`]
       : []),
+    ...(scope.newCommitsOnly && scope.lastReviewedHead
+      ? [`Re-review: new commits since last review at ${scope.lastReviewedHead}; prioritize the new-commits diff below.`]
+      : []),
     "Committed diff stat:",
     scope.diffStat || "(empty)",
     "Changed files:",
@@ -522,6 +544,15 @@ function formatReviewScope(scope: ReviewScope) {
       ? "The diff is intentionally not inlined. Use the review_diff tool once per changed file; do not invoke git diff through Bash."
       : scope.committedDiff || "(empty)",
     "END COMMITTED DIFF",
+    ...(scope.newCommitsOnly
+      ? [
+        "BEGIN NEW COMMITS DIFF (computed by the extension; inspect this directly and do not rerun it through Bash):",
+        scope.incrementalDiff === undefined
+          ? `The new-commits diff is intentionally not inlined (${scope.incrementalDiffBytes ?? 0} bytes total); review the main...HEAD diff and prioritize files changed by the new commits.`
+          : scope.incrementalDiff || "(empty)",
+        "END NEW COMMITS DIFF",
+      ]
+      : []),
   ].join("\n");
 }
 
@@ -848,9 +879,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     return activeReviewScope;
   };
 
-  const prepareReview = (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName) => {
+  const prepareReview = (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName, fullReview = false): PreparedReview => {
     const repoRoot = resolveRepoRoot(ctx.cwd);
-    const scope = resolveReviewScope(repoRoot);
+    let scope = resolveReviewScope(repoRoot);
     if (!scope.branch) {
       throw new Error("Cannot review a detached HEAD; check out a topic branch first.");
     }
@@ -860,6 +891,37 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (scope.changedFiles.length === 0) {
       throw new Error("Cannot start code review because the committed main...HEAD diff is empty.");
     }
+
+    const previousCompleted = mode === "full"
+      && reviewTodoState
+      && !reviewTodoState.active
+      && reviewTodoState.outcome === "complete"
+      && reviewTodoState.scope
+      ? reviewTodoState
+      : undefined;
+
+    if (mode === "full" && !fullReview && previousCompleted?.scope) {
+      const previousScope = previousCompleted.scope;
+      if (reviewScopeIdentity(previousScope) === reviewScopeIdentity(scope)) {
+        const findingsCount = previousCompleted.findingsCount ?? 0;
+        return { kind: "skip", message: `No changes since last review at ${scope.headSha}; ${findingsCount} findings stand.` };
+      }
+      if (
+        previousScope.mergeBase !== undefined
+        && previousScope.mergeBase === scope.mergeBase
+        && previousScope.headSha !== scope.headSha
+      ) {
+        const incremental = collectCommittedDiff(repoRoot, ["diff", `${previousScope.headSha}...${scope.headSha}`]);
+        scope = {
+          ...scope,
+          newCommitsOnly: true,
+          lastReviewedHead: previousScope.headSha,
+          incrementalDiff: incremental.committedDiff,
+          incrementalDiffBytes: incremental.committedDiffBytes,
+        };
+      }
+    }
+
     const reviewScope = captureReviewScope(scope);
     const state = mode === "single"
       ? createReviewTodoState("single", agent!, reviewScope)
@@ -877,6 +939,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       : `Review mode: full. Use these exact runtime subagent names when available (runtime name -> stable checklist item): ${agents.map(({ name, runtimeName }) => `${runtimeName} -> ${name}`).join(", ")}. Review the current branch against local main.`;
     const { agentDir } = ensureProjectReviewAgents(ctx, reviewScope, generation, pi.getThinkingLevel());
     return {
+      kind: "review",
       message: buildReviewMessage(agentDir, details, scope, generation),
       state,
     };
@@ -1170,9 +1233,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         ctx.ui.notify(`Reviewer coverage note: ${coverageDiagnostics.join("; ")}`, "warning");
       }
     }
+    const findingsCount = diagnostic ? undefined : reviewFindingsCount(state);
     const finalState = diagnostic
       ? state
-      : finalizeReviewTodoState(state);
+      : {
+        ...finalizeReviewTodoState(state),
+        ...(findingsCount !== undefined ? { findingsCount } : {}),
+      };
     const persistence = setReviewTodoState(ctx, finalState, {
       operation: "the final review state",
       finalize: true,
@@ -1719,9 +1786,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         ? "Review the current branch against local main"
         : "Run one named review agent against the current branch and local main",
       handler: async (args, ctx) => {
-        if (name === "code-review" && args.trim()) {
-          ctx.ui.notify("/code-review does not accept arguments; it reviews the current branch against local main.", "warning");
-          return;
+        let fullReview = false;
+        if (name === "code-review") {
+          const trimmed = args.trim();
+          if (trimmed) {
+            if (trimmed === "--full") {
+              fullReview = true;
+            } else {
+              ctx.ui.notify("/code-review accepts only --full; it reviews the current branch against local main.", "warning");
+              return;
+            }
+          }
         }
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
@@ -1747,7 +1822,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
         let preparedReview: ReturnType<typeof prepareReview>;
         try {
-          preparedReview = prepareReview(ctx, mode, agent);
+          preparedReview = prepareReview(ctx, mode, agent, fullReview);
         } catch (error) {
           reviewScopeGuardActive = false;
           activeReviewScope = undefined;
@@ -1755,6 +1830,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             `Unable to prepare code review: ${error instanceof Error ? error.message : String(error)}`,
             "error",
           );
+          return;
+        }
+
+        if (preparedReview.kind === "skip") {
+          ctx.ui.notify(preparedReview.message, "info");
           return;
         }
 

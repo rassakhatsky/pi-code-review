@@ -90,6 +90,13 @@ describe("code review workflow delegation", () => {
     expect(() => new AsyncFunction(workflowScript)).not.toThrow();
   });
 
+  test("instructs incremental re-review and reports the findings count", () => {
+    expect(workflow).toContain("BEGIN NEW COMMITS DIFF");
+    expect(workflow).toContain("prioritize that new-commits diff");
+    expect(workflow).toContain("re-report earlier findings only if still present");
+    expect(workflow).toContain("pass `detail` as the decimal count of comments listed under **Findings**");
+  });
+
   test("declares review guard topics that are explicitly out of scope", () => {
     expect(workflow).toContain("explicitly **out of scope**");
     expect(workflow).toContain("git branch");
