@@ -184,7 +184,7 @@ Always report the review in this structure. Keep the visible checklist and the r
    - the extension-resolved `main...HEAD` scope and diff delivery (`inline` or `review_diff` per-file); list any additional Git history commands actually used, rather than rerunning the full diff just to populate this checklist
    - a row for each specialized pass by name (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`), with delegation status and outcome: issues found, no issues, not applicable, or manual fallback
    - any unavailable or failed reviewer, including its terminal state, exact reason returned by the foreground result, and the manual fallback used; if no reason was exposed, say so explicitly
-   - targeted commands or tests run, if any
+   - targeted commands or tests actually run, plus one sentence stating what those checks would *not* catch; if none ran, say what would have been worth running
    - the final checklist state: all required items completed, or the exact blocked/incomplete items and their diagnostic details
 3. **Findings**
 4. **Optional feedback** — include only when validated non-blocking comments remain
