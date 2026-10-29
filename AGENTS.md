@@ -8,6 +8,9 @@ This is a Pi package that provides `/code-review` and `/code-review-one` command
 # Typecheck the project
 bun run typecheck
 
+# Run tests
+bun test
+
 # Check what gets packed
 bun run pack-check
 ```

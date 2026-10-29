@@ -31,7 +31,6 @@ import {
   finalizeReviewTodoState,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_STATUS_KEY,
-  REVIEW_TODO_WIDGET_KEY,
   type ReviewTodoScope,
   type ReviewTodoState,
 } from "../internal/review-todos.ts";
@@ -472,7 +471,10 @@ describe("code review extension foreground lifecycle", () => {
     const context = createReviewContext(repoRoot, harness, initialState);
 
     await harness.lifecycle.get("session_start")?.(undefined, context);
-    expect(harness.widgetUpdates.at(-1)?.content?.[0]).toBe("Code review incomplete 0/12");
+    expect(harness.statusUpdates.at(-1)).toEqual({
+      key: REVIEW_TODO_STATUS_KEY,
+      text: "review ! 0/12",
+    });
 
     await startReviewTurn(harness, "code-review", "", context);
     await emitSuccessfulReviewerFanout(harness, context);
@@ -480,11 +482,6 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
       text: "review 0/12",
-    });
-    expect(harness.widgetUpdates.at(-1)).toMatchObject({
-      key: REVIEW_TODO_WIDGET_KEY,
-      content: expect.arrayContaining(["Code review 0/12"]),
-      placement: "aboveEditor",
     });
 
     const reviewTodo = harness.tools.get("review_todo");
@@ -495,15 +492,10 @@ describe("code review extension foreground lifecycle", () => {
       key: REVIEW_TODO_STATUS_KEY,
       text: "review 1/12",
     });
-    expect(harness.widgetUpdates.at(-1)?.content?.[0]).toBe("Code review 1/12");
-    expect(harness.widgetUpdates.at(-1)?.content?.find((line) => line.includes("Freeze the extension-provided")))
-      .toContain("✓");
 
     await reviewTodo.execute("tool-call", { action: "start", id: "guidance" }, undefined, undefined, context);
 
     expect(harness.statusUpdates.at(-1)?.text).toBe("review 1/12");
-    expect(harness.widgetUpdates.at(-1)?.content?.find((line) => line.includes("Read applicable AGENTS.md")))
-      .toContain("▶");
 
     await reviewTodo.execute("tool-call", { action: "complete", id: "guidance" }, undefined, undefined, context);
 
@@ -511,17 +503,12 @@ describe("code review extension foreground lifecycle", () => {
       key: REVIEW_TODO_STATUS_KEY,
       text: "review 2/12",
     });
-    expect(harness.widgetUpdates.at(-1)?.content?.[0]).toBe("Code review 2/12");
 
     await finishReviewTurn(harness, context);
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
       text: "review ! 11/12",
-    });
-    expect(harness.widgetUpdates.at(-1)).toMatchObject({
-      key: REVIEW_TODO_WIDGET_KEY,
-      content: expect.arrayContaining(["Code review incomplete 11/12"]),
     });
   });
 
@@ -774,6 +761,29 @@ describe("code review extension foreground lifecycle", () => {
       if (previousThinking === undefined) delete process.env.PI_REVIEW_THINKING;
       else process.env.PI_REVIEW_THINKING = previousThinking;
     }
+  });
+
+  test("prunes stale reviewer generation directories when a review settles", async () => {
+    const { repoRoot } = createReviewRepository();
+    const agentRoot = join(repoRoot, ".pi/agents/pi-code-review");
+    mkdirSync(join(agentRoot, "stale-generation"), { recursive: true });
+    writeFileSync(join(agentRoot, "stale-generation", "stale.md"), "stale");
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+
+    const state = harness.appendedStates.at(-1);
+    if (!state?.generation || !state.scope) throw new Error("The review state did not retain its generation and scope.");
+    const generationKey = createHash("sha256").update(state.generation).digest("hex");
+
+    expect(readdirSync(agentRoot)).toContain("stale-generation");
+    expect(readdirSync(agentRoot)).toContain(generationKey);
+
+    await finishReviewTurn(harness, context);
+
+    expect(readdirSync(agentRoot)).not.toContain("stale-generation");
+    expect(readdirSync(agentRoot)).toContain(generationKey);
   });
 
   test("refuses symlinked generated reviewer directories", async () => {
@@ -2563,10 +2573,6 @@ describe("code review extension foreground lifecycle", () => {
       key: REVIEW_TODO_STATUS_KEY,
       text: "review ! 11/12",
     });
-    expect(harness.widgetUpdates.at(-1)).toMatchObject({
-      key: REVIEW_TODO_WIDGET_KEY,
-      content: expect.arrayContaining(["Code review incomplete 11/12"]),
-    });
     expect(harness.activeTools()).toEqual(["bash"]);
 
     const command = harness.commands.get("code-review");
@@ -2576,10 +2582,6 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
       text: "review ! 11/12",
-    });
-    expect(harness.widgetUpdates.at(-1)).toMatchObject({
-      key: REVIEW_TODO_WIDGET_KEY,
-      content: expect.arrayContaining(["Code review incomplete 11/12"]),
     });
   });
 
@@ -2672,6 +2674,24 @@ describe("code review extension foreground lifecycle", () => {
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.notifications.some(({ message }) => message.includes("malformed"))).toBe(true);
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("does not fabricate a review when the newest checklist is malformed with no valid predecessor", async () => {
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = {
+      ...createReviewContext(process.cwd(), harness),
+      sessionManager: {
+        getBranch: () => [
+          { type: "custom", customType: REVIEW_TODO_ENTRY, data: { version: 999, active: true } },
+        ],
+      },
+    } as unknown as ExtensionContext;
+
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    expect(harness.appendedStates).toEqual([]);
     expect(harness.notifications.some(({ message }) => message.includes("malformed"))).toBe(true);
     expect(harness.activeTools()).toEqual(["bash"]);
   });

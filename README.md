@@ -51,7 +51,7 @@ The review is intentionally local and compares the current branch with local `ma
 - validate findings and keep only high-confidence issues
 - format review feedback using [Conventional Comments](https://conventionalcomments.org/), for example `issue (blocking): ...` or `nitpick (non-blocking): ...`
 - separate blocking findings from optional non-blocking feedback so review intent is immediately clear
-- expose a persistent review checklist/status in the TUI and keep it synchronized with the workflow
+- expose a persistent review status in the TUI and keep it synchronized with the workflow
 - retry a failed reviewer pass once, retain successful passes, and record only the unavailable reviewer (or aggregate validation step) as incomplete
 - record the exact foreground reviewer failure reason on blocked checklist items instead of showing only a generic failed state
 - report a code overview, pass-by-pass checks performed, checklist completion, and findings summary in chat

@@ -20,7 +20,7 @@ The appended user message may contain `Single-agent: <name>`. In that mode, run 
 - Immediately call `review_todo` with `block` for the affected reviewer and a short `detail` containing that diagnostic before using a manual fallback. The persistent checklist is the user-visible failure report.
 - If subagents are unavailable, perform the same specialized lenses directly in the main session.
 
-Create a todo list before starting, then work through this flow. The extension exposes the checklist through the `review_todo` tool and a persistent TUI widget above the editor. Keep that widget current throughout the review; it is the user-visible progress record, not just an internal plan.
+Create a todo list before starting, then work through this flow. The extension exposes the checklist through the `review_todo` tool and a persistent TUI status. Keep the checklist current throughout the review; it is the user-visible progress record, not just an internal plan.
 
 Use these checklist IDs:
 

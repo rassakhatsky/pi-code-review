@@ -15,7 +15,7 @@ One Pi package. `package.json` (`pi.extensions`) loads a single extension, `exte
 | Part | Owns | Spec |
 |---|---|---|
 | `extensions/code-review` | commands, scope resolution, agent bootstrap, dispatch, fan-out validation, settlement | `ext-code-review` |
-| `internal/review-todos.ts` | checklist state machine, TUI widget, session persistence | `mod-review-todos` |
+| `internal/review-todos.ts` | checklist state machine, TUI status, session persistence | `mod-review-todos` |
 | `internal/review-git-scope-guard.ts` | `review_diff` tool, advisory Bash boundary, child-extension bridge | `mod-review-git-scope-guard` |
 | `internal/code-review-workflow.{md,js}` | review rules prompt, file-backed fan-out script | `mod-code-review-workflow` |
 | `internal/review-agents/*.md`, `internal/review-agent-settings.ts` | the six lenses, rendered into per-generation Pi agents | `mod-reviewer-agents` |
