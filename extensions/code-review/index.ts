@@ -132,6 +132,7 @@ type ReviewScope = {
   changedFiles: string[];
   committedDiff: string | undefined;
   committedDiffBytes: number;
+  staleMainCommits?: number;
 };
 
 type PendingReviewTodoPersistence = {
@@ -481,7 +482,20 @@ function resolveReviewScope(repoRoot: string): ReviewScope {
     ? collectCommittedDiff(repoRoot, ["diff", baseline])
     : { committedDiff: "", committedDiffBytes: 0 };
 
-  return { repoRoot, branch, mainSha, headSha, mergeBase, diffStat, changedFiles, committedDiff, committedDiffBytes };
+  let staleMainCommits: number | undefined;
+  const staleMainCount = spawnSync("git", ["rev-list", "--count", "main..origin/main"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 120_000,
+    maxBuffer: 50 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (staleMainCount.status === 0) {
+    const count = Number(staleMainCount.stdout.trim());
+    if (Number.isInteger(count) && count > 0) staleMainCommits = count;
+  }
+
+  return { repoRoot, branch, mainSha, headSha, mergeBase, diffStat, changedFiles, committedDiff, committedDiffBytes, staleMainCommits };
 }
 
 function formatReviewScope(scope: ReviewScope) {
@@ -495,6 +509,9 @@ function formatReviewScope(scope: ReviewScope) {
     `Local main SHA: ${scope.mainSha}`,
     `HEAD SHA: ${scope.headSha}`,
     `Merge-base SHA: ${scope.mergeBase}`,
+    ...(scope.staleMainCommits !== undefined && scope.staleMainCommits > 0
+      ? [`WARNING: local main is ${scope.staleMainCommits} commits behind origin/main; baseline may be stale. Run git fetch && git rebase origin/main first, or pass --pr.`]
+      : []),
     "Committed diff stat:",
     scope.diffStat || "(empty)",
     "Changed files:",

@@ -397,6 +397,27 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.activeTools()).toEqual(["bash"]);
   });
 
+  test("warns when local main is behind origin/main", async () => {
+    const { repoRoot } = createReviewRepository();
+    runGit(repoRoot, "switch", "main");
+    runGit(repoRoot, "switch", "-c", "remote-tip");
+    writeFileSync(join(repoRoot, "remote-1.txt"), "remote one\n");
+    runGit(repoRoot, "add", "remote-1.txt");
+    runGit(repoRoot, "commit", "-m", "remote one");
+    writeFileSync(join(repoRoot, "remote-2.txt"), "remote two\n");
+    runGit(repoRoot, "add", "remote-2.txt");
+    runGit(repoRoot, "commit", "-m", "remote two");
+    const originMainSha = runGit(repoRoot, "rev-parse", "HEAD");
+    runGit(repoRoot, "update-ref", "refs/remotes/origin/main", originMainSha);
+    runGit(repoRoot, "switch", "review-b");
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+    expect(prompt).toContain("WARNING: local main is 2 commits behind origin/main");
+  });
+
   test("runs the review in the foreground and finalizes after the matching prompt turn", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
