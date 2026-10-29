@@ -10,7 +10,7 @@ parent: architecture
 
 ## Responsibility
 
-Own the review checklist: the canonical item set per mode, the start/complete/skip/block transitions, finalization, failure recording, the `review_todo` tool schema, the TUI widget, and persistence with restoration.
+Own the review checklist: the canonical item set per mode, the start/complete/skip/block transitions, finalization, failure recording, the `review_todo` tool schema, the TUI status, and persistence with restoration.
 
 ## Boundary
 

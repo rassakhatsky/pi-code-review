@@ -25,7 +25,7 @@ Pi users reviewing a local topic branch before pushing: they want the six Claude
 - `/code-review-one <agent>` — one named pass, same scope and report shape.
 - Scope: the committed `main...HEAD` diff against the local `main` branch; refuses a detached HEAD, `main` itself, and an empty committed diff.
 - Diff delivery: inlined when small, otherwise per-file through the `review_diff` tool.
-- A persistent, session-stored checklist (model-facing `review_todo` tool plus a TUI widget) that records real coverage, including blocked reviewers with their exact diagnostics.
+- A persistent, session-stored checklist (model-facing `review_todo` tool plus a TUI status) that records real coverage, including blocked reviewers with their exact diagnostics.
 - Bounded recovery: one retry of the foreground fan-out, one retry per failed reviewer, then partial coverage reported instead of an aborted review.
 - Conventional Comments output with blocking findings separated from at most three optional comments, filtered to confidence ≥ 80.
 - Reviewer model and thinking level configurable via `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, defaulting to the session's.

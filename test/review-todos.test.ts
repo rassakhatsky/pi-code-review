@@ -361,23 +361,6 @@ describe("review todo persistence", () => {
     expect(result.kind === "corrupt" && result.state && reviewTodoStateNeedsPersistence(result.state)).toBe(true);
   });
 
-  test("keeps absent reviewer settings valid and surfaces malformed settings", () => {
-    const state = createReviewTodoState("full", undefined, scope, 123);
-
-    expect(restoreReviewTodoState(contextWithState(state))).toEqual(state);
-    for (const reviewAgentSettings of [
-      null,
-      {},
-      { model: 123, thinking: "high" },
-      { model: "inherit", thinking: 456 },
-      { model: "", thinking: "high" },
-      { model: "inherit", thinking: " " },
-    ]) {
-      const result = restoreReviewTodoStateResult(contextWithState({ ...state, reviewAgentSettings }));
-      expect(result.kind).toBe("corrupt");
-    }
-  });
-
   test("marks a malformed newest checklist with an explicit terminal state", () => {
     const state = createReviewTodoState("full", undefined, scope, 123);
     const malformed = {

@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -39,10 +40,8 @@ import {
 } from "../../internal/review-todos.js";
 import {
   currentReviewThinking,
-  normalizeReviewThinking,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
-  type ReviewAgentSettings,
 } from "../../internal/review-agent-settings.js";
 
 const COMMAND_MARKER = "[pi-code-review]";
@@ -707,41 +706,18 @@ function renderReviewScopeGuardBridge(scopeGuardPath: string, scope: ReviewDiffS
   ].join("\n");
 }
 
-function readExistingReviewAgentSettings(
-  agentDirectoryFd: number,
-  agents: readonly { runtimeName: string }[],
-): ReviewAgentSettings | undefined {
-  for (const agent of agents) {
-    const content = readReviewAgentAsset(agentDirectoryFd, `${agent.runtimeName}.md`);
-    if (content === null) continue;
-    const modelValue = content.match(/^model: (.+)$/m)?.[1];
-    const thinkingValue = content.match(/^thinking: (.+)$/m)?.[1];
-    if (!modelValue || !thinkingValue) continue;
-    try {
-      const model = JSON.parse(modelValue);
-      const thinking = JSON.parse(thinkingValue);
-      const normalizedThinking = typeof thinking === "string" ? normalizeReviewThinking(thinking) : undefined;
-      if (typeof model === "string" && normalizedThinking) return { model, thinking: normalizedThinking };
-    } catch {
-      // Regenerate malformed frontmatter with current settings.
-    }
-  }
-  return undefined;
-}
-
 function ensureProjectReviewAgents(
   ctx: ExtensionContext,
   reviewScope: ReviewDiffScope,
   generation: string,
   liveThinking?: string,
-  persistedSettings?: ReviewAgentSettings,
 ) {
   const repoRoot = reviewScope.repoRoot;
   const { generationKey, agents } = reviewGenerationAssets(generation);
   const agentDir = join(repoRoot, GENERATED_AGENT_DIR, generationKey);
   const agentDirectoryFd = ensureReviewAgentDirectory(repoRoot, agentDir);
   try {
-    const settings = persistedSettings ?? readExistingReviewAgentSettings(agentDirectoryFd, agents) ?? resolveReviewAgentSettings(
+    const settings = resolveReviewAgentSettings(
       process.env,
       currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking),
     );
@@ -756,7 +732,7 @@ function ensureProjectReviewAgents(
     }
 
     ensureGitExclude(repoRoot);
-    return { repoRoot, agentDir, settings };
+    return { repoRoot, agentDir };
   } finally {
     closeSync(agentDirectoryFd);
   }
@@ -801,6 +777,25 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       scope?.headSha ?? "",
       ...(scope?.changedFiles ?? []),
     ].join("\u0000");
+  };
+
+  const pruneStaleReviewAgentDirectories = (state: ReviewTodoState | undefined) => {
+    const repoRoot = state?.scope?.repoRoot;
+    const generation = state ? reviewGenerationForState(state) : undefined;
+    if (!repoRoot || !generation) return;
+    const keepKey = reviewGenerationAssets(generation).generationKey;
+    const root = join(repoRoot, GENERATED_AGENT_DIR);
+    // Single-session assumption: no concurrent review owns another
+    // generation directory under this shared repo root.
+    try {
+      const entries = readdirSync(root, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name === keepKey) continue;
+        rmSync(join(root, entry.name), { recursive: true, force: true });
+      }
+    } catch {
+      // Best-effort: never let stale-directory cleanup break review teardown.
+    }
   };
 
   const reviewWorkflowPromptForState = (state: ReviewTodoState | undefined) => {
@@ -863,10 +858,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const details = mode === "single"
       ? `Single-agent: ${selectedAgent!.runtimeName}. Stable checklist ID: ${agent}. Run exactly this generated reviewer and no other reviewer.`
       : `Review mode: full. Use these exact runtime subagent names when available (runtime name -> stable checklist item): ${agents.map(({ name, runtimeName }) => `${runtimeName} -> ${name}`).join(", ")}. Review the current branch against local main.`;
-    const { agentDir, settings } = ensureProjectReviewAgents(ctx, reviewScope, generation, pi.getThinkingLevel());
+    const { agentDir } = ensureProjectReviewAgents(ctx, reviewScope, generation, pi.getThinkingLevel());
     return {
       message: buildReviewMessage(agentDir, details, scope, generation),
-      state: { ...state, reviewAgentSettings: settings },
+      state,
     };
   };
 
@@ -999,6 +994,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const releaseReviewTodo = () => {
+    pruneStaleReviewAgentDirectories(reviewTodoState);
     clearReviewPromptDispatchTimer();
     if (reviewAgentEndSettlementTimer !== undefined) {
       clearTimeout(reviewAgentEndSettlementTimer);
@@ -1231,7 +1227,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const corruptionDiagnostic = restored.kind === "corrupt" ? restored.diagnostic : undefined;
     let state = restored.state;
     if (!state) {
-      state = createReviewTodoState("full", undefined, Date.now());
+      reviewTodoState = undefined;
+      renderReviewTodo(ctx, undefined);
+      if (corruptionDiagnostic) ctx.ui.notify(corruptionDiagnostic, "error");
+      return;
     }
     const wasActive = state.active;
     const interruptionDiagnostic = wasActive
@@ -1399,9 +1398,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     ].join("\n");
 
     try {
-      const dispatch = pi.sendUserMessage(retryMessage);
+      // Declared return type is void; the runtime may still hand back a promise.
+      const dispatch = pi.sendUserMessage(retryMessage) as unknown as Promise<void> | undefined;
       scheduleReviewPromptDispatchTimeout(ctx, generation);
-      if (dispatch && typeof dispatch.then === "function") {
+      if (typeof dispatch?.then === "function") {
         observeReviewPromptDispatch(ctx, generation, dispatch);
       }
     } catch (error) {
@@ -1767,14 +1767,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         try {
           // Reviewer fan-out is intentionally foreground-only. The review
           // prompt is claimed by the matching before_agent_start event.
-          const dispatch = pi.sendUserMessage(preparedReview.message);
+          const dispatch = pi.sendUserMessage(preparedReview.message) as unknown as Promise<void> | undefined;
           // Pi 1.0.2 can discard this dispatch promise in both its
           // ExtensionAPI wrapper and bound runtime action. That runtime has no
           // extension-visible error lifecycle, so the original asynchronous
           // failure cannot be preserved here. Observe a returned promise when
           // available, but always retain the intentional bounded cleanup fallback.
           scheduleReviewPromptDispatchTimeout(ctx, generation);
-          if (dispatch && typeof dispatch.then === "function") {
+          if (typeof dispatch?.then === "function") {
             observeReviewPromptDispatch(ctx, generation, dispatch);
           }
         } catch (error) {
