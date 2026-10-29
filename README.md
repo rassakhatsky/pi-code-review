@@ -125,7 +125,7 @@ export PI_REVIEW_MODEL="github-copilot/gpt-5.6-luna"
 export PI_REVIEW_THINKING="xhigh"
 ```
 
-When either variable is unset, the review agents use the current session's model or thinking level. The values are read when `/code-review` or `/code-review-one` starts.
+Two optional tier overrides split the six lenses by role: `PI_REVIEW_MODEL_REVIEWER` / `PI_REVIEW_THINKING_REVIEWER` for the bug/validation lenses (`code-reviewer`, `silent-failure-hunter`, `type-design-analyzer`), and `PI_REVIEW_MODEL_LIGHT` / `PI_REVIEW_THINKING_LIGHT` for the guidance lenses (`code-simplifier`, `comment-analyzer`, `pr-test-analyzer`). Tier-specific values win; when unset they fall back to `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then to the current session's model or thinking level. The values are read when `/code-review` or `/code-review-one` starts.
 
 ### Run a single review agent
 

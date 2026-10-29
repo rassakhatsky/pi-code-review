@@ -8,8 +8,14 @@ export type ReviewAgentSettings = {
   thinking: ReviewThinkingLevel;
 };
 
+export type ReviewAgentTier = "reviewer" | "light";
+
 const REVIEW_MODEL_ENV = "PI_REVIEW_MODEL";
 const REVIEW_THINKING_ENV = "PI_REVIEW_THINKING";
+const REVIEWER_MODEL_ENV = "PI_REVIEW_MODEL_REVIEWER";
+const LIGHT_MODEL_ENV = "PI_REVIEW_MODEL_LIGHT";
+const REVIEWER_THINKING_ENV = "PI_REVIEW_THINKING_REVIEWER";
+const LIGHT_THINKING_ENV = "PI_REVIEW_THINKING_LIGHT";
 const DEFAULT_REVIEW_MODEL = "inherit";
 const DEFAULT_REVIEW_THINKING: ReviewThinkingLevel = "off";
 
@@ -42,10 +48,14 @@ export function normalizeReviewThinking(value: string | undefined): ReviewThinki
 export function resolveReviewAgentSettings(
   env: Readonly<Record<string, string | undefined>>,
   currentThinking: string | undefined,
+  tier: ReviewAgentTier = "reviewer",
 ): ReviewAgentSettings {
+  const modelEnv = tier === "light" ? LIGHT_MODEL_ENV : REVIEWER_MODEL_ENV;
+  const thinkingEnv = tier === "light" ? LIGHT_THINKING_ENV : REVIEWER_THINKING_ENV;
   return {
-    model: env[REVIEW_MODEL_ENV]?.trim() || DEFAULT_REVIEW_MODEL,
-    thinking: normalizeReviewThinking(env[REVIEW_THINKING_ENV])
+    model: env[modelEnv]?.trim() || env[REVIEW_MODEL_ENV]?.trim() || DEFAULT_REVIEW_MODEL,
+    thinking: normalizeReviewThinking(env[thinkingEnv])
+      ?? normalizeReviewThinking(env[REVIEW_THINKING_ENV])
       ?? normalizeReviewThinking(currentThinking)
       ?? DEFAULT_REVIEW_THINKING,
   };

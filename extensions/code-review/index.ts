@@ -75,31 +75,37 @@ const FULL_REVIEW_SELECTION = "full";
 const REVIEW_AGENT_SPECS = [
   {
     name: "code-reviewer",
+    tier: "reviewer",
     description: "Specialized reviewer for AGENTS.md adherence, correctness, regressions, and security issues in changed code.",
     sourcePath: "../../internal/review-agents/code-reviewer.md",
   },
   {
     name: "code-simplifier",
+    tier: "light",
     description: "Specialized reviewer for dangerous complexity and maintainability risks in changed code.",
     sourcePath: "../../internal/review-agents/code-simplifier.md",
   },
   {
     name: "comment-analyzer",
+    tier: "light",
     description: "Specialized reviewer for inaccurate, misleading, or stale changed comments and test descriptions.",
     sourcePath: "../../internal/review-agents/comment-analyzer.md",
   },
   {
     name: "pr-test-analyzer",
+    tier: "light",
     description: "Specialized reviewer for high-signal missing test coverage in changed behavior.",
     sourcePath: "../../internal/review-agents/pr-test-analyzer.md",
   },
   {
     name: "silent-failure-hunter",
+    tier: "reviewer",
     description: "Specialized reviewer for silent failures, swallowed errors, and misleading fallback behavior.",
     sourcePath: "../../internal/review-agents/silent-failure-hunter.md",
   },
   {
     name: "type-design-analyzer",
+    tier: "reviewer",
     description: "Specialized reviewer for typing, interface safety, and type-design issues introduced by the change.",
     sourcePath: "../../internal/review-agents/type-design-analyzer.md",
   },
@@ -820,17 +826,18 @@ function ensureProjectReviewAgents(
   const agentDir = join(repoRoot, GENERATED_AGENT_DIR, generationKey);
   const agentDirectoryFd = ensureReviewAgentDirectory(repoRoot, agentDir);
   try {
-    const settings = resolveReviewAgentSettings(
-      process.env,
-      currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking),
-    );
+    const currentThinking = currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking);
+    const settingsByTier = {
+      reviewer: resolveReviewAgentSettings(process.env, currentThinking, "reviewer"),
+      light: resolveReviewAgentSettings(process.env, currentThinking, "light"),
+    };
     const scopeGuardBridgePath = join(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME);
     const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
     writeReviewAgentAssetIfChanged(agentDirectoryFd, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME, scopeGuardBridge);
 
     for (const agent of agents) {
       const body = readFileSync(new URL(agent.sourcePath, import.meta.url), "utf8");
-      const content = renderReviewAgentMarkdown(agent.runtimeName, agent.description, body, settings, scopeGuardBridgePath);
+      const content = renderReviewAgentMarkdown(agent.runtimeName, agent.description, body, settingsByTier[agent.tier], scopeGuardBridgePath);
       writeReviewAgentAssetIfChanged(agentDirectoryFd, `${agent.runtimeName}.md`, content);
     }
 

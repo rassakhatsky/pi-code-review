@@ -103,4 +103,51 @@ describe("review agent settings", () => {
       thinking: "off",
     });
   });
+
+  test("uses tier-specific model and thinking overrides", () => {
+    const env = {
+      PI_REVIEW_MODEL: "legacy/model",
+      PI_REVIEW_THINKING: "low",
+      PI_REVIEW_MODEL_REVIEWER: " strong/model ",
+      PI_REVIEW_THINKING_REVIEWER: " xhigh ",
+      PI_REVIEW_MODEL_LIGHT: " cheap/model ",
+      PI_REVIEW_THINKING_LIGHT: " minimal ",
+    };
+
+    expect(resolveReviewAgentSettings(env, "high", "reviewer")).toEqual({
+      model: "strong/model",
+      thinking: "xhigh",
+    });
+    expect(resolveReviewAgentSettings(env, "high", "light")).toEqual({
+      model: "cheap/model",
+      thinking: "minimal",
+    });
+  });
+
+  test("falls back to legacy overrides when tier-specific values are unset", () => {
+    const env = {
+      PI_REVIEW_MODEL: " legacy/model ",
+      PI_REVIEW_THINKING: " high ",
+    };
+
+    expect(resolveReviewAgentSettings(env, "low", "reviewer")).toEqual({
+      model: "legacy/model",
+      thinking: "high",
+    });
+    expect(resolveReviewAgentSettings(env, "low", "light")).toEqual({
+      model: "legacy/model",
+      thinking: "high",
+    });
+  });
+
+  test("keeps legacy defaults when no tier override is set", () => {
+    expect(resolveReviewAgentSettings({}, "high", "reviewer")).toEqual({
+      model: "inherit",
+      thinking: "high",
+    });
+    expect(resolveReviewAgentSettings({}, undefined, "light")).toEqual({
+      model: "inherit",
+      thinking: "off",
+    });
+  });
 });
