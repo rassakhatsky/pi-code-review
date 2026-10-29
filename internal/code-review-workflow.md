@@ -1,5 +1,7 @@
 # Local code review workflow for Pi
 
+Assume all tools work. Do not test tools or make exploratory calls; every tool call needs a purpose. State this in every subagent task.
+
 Review the checked-out branch against the local `main` branch. Everything is local: use only the repository, local Git history, and available local Pi tools. Do not use GitHub, `gh`, pull-request metadata, web requests, or external issue trackers.
 
 The appended user message may contain `Single-agent: <name>`. In that mode, run only the named reviewer. Otherwise, run the full reviewer set. The `/code-review` command bootstraps generation-specific reviewer definitions under `.pi/agents/pi-code-review/`, gives them unique runtime names, and includes a runtime-name-to-checklist-ID mapping. Use those exact runtime names for subagent calls and the stable IDs below for `review_todo`.
