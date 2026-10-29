@@ -157,7 +157,7 @@ Use this focused Conventional Comments vocabulary:
 - `issue (blocking)`: a validated correctness, security, regression, or applicable-rule problem that should be resolved before acceptance.
 - `issue (non-blocking)`: a validated problem that is safe to defer. State why deferral is safe.
 - `suggestion (non-blocking)`: a concrete improvement with a clear benefit, but no current defect.
-- `nitpick (non-blocking)`: a trivial preference-based request. Never use `blocking` with `nitpick`.
+- `nitpick (non-blocking)`: a trivial preference-based request. Never use `blocking` with `nitpick`. Nitpicks are omitted by default; include them only when nitpicks mode is enabled for this review.
 - `todo (blocking)`: a small, necessary change required before acceptance.
 - `note (non-blocking)`: useful context that requires no action.
 
@@ -224,6 +224,8 @@ When the user message contains `Single-agent: <name>`, skip the full parallel fa
 
 ## High-signal standard
 
+$NITS_MODE_DIRECTIVE
+
 Flag findings only when one of these is true:
 
 - the code will fail to parse, compile, or type-check
@@ -238,4 +240,4 @@ Do **not** flag as issues:
 - vague maintainability suggestions
 - “possible” issues without proof
 
-A style preference may appear only as `nitpick (non-blocking)` when it is unusually useful, precise, local to changed code, and not something automated tooling already enforces. Never manufacture a nitpick to fill the optional section.
+When nitpicks are enabled, a style preference may appear only as `nitpick (non-blocking)` when it is unusually useful, precise, local to changed code, and not something automated tooling already enforces. Never manufacture a nitpick to fill the optional section.

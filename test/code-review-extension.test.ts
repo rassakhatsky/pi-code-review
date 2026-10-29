@@ -509,10 +509,22 @@ describe("code review extension foreground lifecycle", () => {
     const command = harness.commands.get("code-review");
     if (!command) throw new Error("code-review was not registered.");
 
-    await command.handler("--nits", context);
+    await command.handler("--bogus", context);
 
     expect(harness.sentMessages).toHaveLength(0);
     expect(harness.notifications.at(-1)?.message).toContain("--full");
+  });
+
+  test("/code-review --nits enables the nitpick lane in the workflow prompt", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "--nits", context, false);
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({ prompt, systemPrompt: "base system" }, context);
+    const reviewSystemPrompt = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
+    expect(reviewSystemPrompt).toContain("Nitpicks are enabled for this review");
+    expect(reviewSystemPrompt).not.toContain("$NITS_MODE_DIRECTIVE");
   });
 
   test("runs the review in the foreground and finalizes after the matching prompt turn", async () => {
@@ -533,6 +545,8 @@ describe("code review extension foreground lifecycle", () => {
     expect(reviewSystemPrompt).not.toContain("$WORKFLOW_SCRIPT_PATH");
     expect(reviewSystemPrompt).not.toContain("$RUNTIME_");
     expect(reviewSystemPrompt).not.toContain("$SELECTED_");
+    expect(reviewSystemPrompt).toContain("Nitpicks are disabled for this review");
+    expect(reviewSystemPrompt).not.toContain("$NITS_MODE_DIRECTIVE");
     expect(reviewSystemPrompt).toContain('non-empty sentinel `"full"`');
     expect(reviewSystemPrompt).not.toContain("empty strings in full mode");
     expect(reviewSystemPrompt).not.toContain("```js workflow");

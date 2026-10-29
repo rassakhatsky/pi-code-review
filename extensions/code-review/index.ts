@@ -792,6 +792,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   let reviewTodoState: ReviewTodoState | undefined;
   let reviewToolsBefore: string[] | undefined;
   let reviewTurnActive = false;
+  let reviewNitsEnabled = false;
   let pendingReviewPrompt: {
     generation: string;
     inputObserved: boolean;
@@ -862,7 +863,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       .replaceAll("$RUNTIME_COMMENT_ANALYZER", runtimeAgentName("comment-analyzer"))
       .replaceAll("$RUNTIME_PR_TEST_ANALYZER", runtimeAgentName("pr-test-analyzer"))
       .replaceAll("$RUNTIME_SILENT_FAILURE_HUNTER", runtimeAgentName("silent-failure-hunter"))
-      .replaceAll("$RUNTIME_TYPE_DESIGN_ANALYZER", runtimeAgentName("type-design-analyzer"));
+      .replaceAll("$RUNTIME_TYPE_DESIGN_ANALYZER", runtimeAgentName("type-design-analyzer"))
+      .replaceAll("$NITS_MODE_DIRECTIVE", reviewNitsEnabled
+        ? "Nitpicks are enabled for this review (--nits): a precise, local style preference may appear as `nitpick (non-blocking)` under Optional feedback."
+        : "Nitpicks are disabled for this review: do not emit any `nitpick (non-blocking)` comment. If a style preference is unusually useful, precise, and local, report it as `suggestion (non-blocking)` instead, or drop it.");
   };
 
   const captureReviewScope = (
@@ -1093,6 +1097,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     reviewWorkflowRetryCount = 0;
     reviewWorkflowRetryEligible = false;
     reviewTurnActive = false;
+    reviewNitsEnabled = false;
     reviewScopeGuardActive = false;
     activeReviewScope = undefined;
     restoreReviewTools();
@@ -1787,17 +1792,18 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         : "Run one named review agent against the current branch and local main",
       handler: async (args, ctx) => {
         let fullReview = false;
+        let nitsReview = false;
         if (name === "code-review") {
-          const trimmed = args.trim();
-          if (trimmed) {
-            if (trimmed === "--full") {
-              fullReview = true;
-            } else {
-              ctx.ui.notify("/code-review accepts only --full; it reviews the current branch against local main.", "warning");
-              return;
-            }
+          const tokens = args.trim().split(/\s+/).filter((token) => token.length > 0);
+          const unknownTokens = tokens.filter((token) => token !== "--full" && token !== "--nits");
+          if (unknownTokens.length > 0) {
+            ctx.ui.notify("/code-review accepts only --full and --nits; it reviews the current branch against local main.", "warning");
+            return;
           }
+          fullReview = tokens.includes("--full");
+          nitsReview = tokens.includes("--nits");
         }
+        reviewNitsEnabled = nitsReview;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;

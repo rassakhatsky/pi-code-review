@@ -90,6 +90,12 @@ describe("code review workflow delegation", () => {
     expect(() => new AsyncFunction(workflowScript)).not.toThrow();
   });
 
+  test("defaults to dropping nitpicks unless --nits is enabled", () => {
+    expect(workflow).toContain("$NITS_MODE_DIRECTIVE");
+    expect(workflow).toContain("Nitpicks are omitted by default");
+    expect(workflow).toContain("When nitpicks are enabled");
+  });
+
   test("instructs incremental re-review and reports the findings count", () => {
     expect(workflow).toContain("BEGIN NEW COMMITS DIFF");
     expect(workflow).toContain("prioritize that new-commits diff");

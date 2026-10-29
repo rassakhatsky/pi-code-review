@@ -51,6 +51,7 @@ The review is intentionally local and compares the current branch with local `ma
 - validate findings and keep only high-confidence issues
 - format review feedback using [Conventional Comments](https://conventionalcomments.org/), for example `issue (blocking): ...` or `nitpick (non-blocking): ...`
 - separate blocking findings from optional non-blocking feedback so review intent is immediately clear
+- drop `nitpick` feedback by default; `/code-review --nits` re-enables it
 - expose a persistent review status in the TUI and keep it synchronized with the workflow
 - retry a failed reviewer pass once, retain successful passes, and record only the unavailable reviewer (or aggregate validation step) as incomplete
 - record the exact foreground reviewer failure reason on blocked checklist items instead of showing only a generic failed state
@@ -105,7 +106,10 @@ pi install npm:pi-code-review
 ```text
 /code-review
 /code-review --full
+/code-review --nits
 ```
+
+`--nits` re-enables the `nitpick` feedback lane, which is dropped from reports by default (nitpicks on an agent-authored commit mostly cost the author a round). `--full` and `--nits` can be combined in either order.
 
 Re-runs on an unchanged committed diff are skipped: if a completed review already covers the same `main`/`HEAD`/changed-file set, the command reports `No changes since last review at <headSha>; N findings stand.` instead of re-running. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review.
 
