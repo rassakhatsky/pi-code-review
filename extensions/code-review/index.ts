@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -778,6 +779,23 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     ].join("\u0000");
   };
 
+  const pruneStaleReviewAgentDirectories = (state: ReviewTodoState | undefined) => {
+    const repoRoot = state?.scope?.repoRoot;
+    const generation = state ? reviewGenerationForState(state) : undefined;
+    if (!repoRoot || !generation) return;
+    const keepKey = reviewGenerationAssets(generation).generationKey;
+    const root = join(repoRoot, GENERATED_AGENT_DIR);
+    try {
+      const entries = readdirSync(root, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name === keepKey) continue;
+        rmSync(join(root, entry.name), { recursive: true, force: true });
+      }
+    } catch {
+      // Best-effort: never let stale-directory cleanup break review teardown.
+    }
+  };
+
   const reviewWorkflowPromptForState = (state: ReviewTodoState | undefined) => {
     const generation = reviewGenerationForState(state);
     const assets = generation ? reviewGenerationAssets(generation) : undefined;
@@ -974,6 +992,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const releaseReviewTodo = () => {
+    pruneStaleReviewAgentDirectories(reviewTodoState);
     clearReviewPromptDispatchTimer();
     if (reviewAgentEndSettlementTimer !== undefined) {
       clearTimeout(reviewAgentEndSettlementTimer);

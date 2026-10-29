@@ -5,7 +5,6 @@ import { Type, type Static } from "typebox";
 export const REVIEW_TODO_TOOL_NAME = "review_todo";
 export const REVIEW_TODO_ENTRY = "pi-code-review/todos";
 export const REVIEW_TODO_STATUS_KEY = "pi-code-review";
-export const REVIEW_TODO_WIDGET_KEY = "pi-code-review-todos";
 
 const REVIEW_TODO_STATUSES = ["pending", "in_progress", "completed", "blocked", "skipped"] as const;
 const REVIEW_TODO_OUTCOMES = ["complete", "incomplete"] as const;
@@ -430,12 +429,11 @@ export function formatReviewTodoState(state: ReviewTodoState): string {
 export function renderReviewTodo(ctx: ExtensionContext, state: ReviewTodoState | undefined): void {
   if (ctx.mode !== "tui") return;
 
-  // The checklist is useful while active, and an incomplete terminal state
-  // carries diagnostics. Once the report is complete, remove the transient
-  // TUI status/widget instead of leaving a finished checklist in the editor.
+  // The status is useful while active, and an incomplete terminal state
+  // carries a warning. Once the report is complete, remove the transient
+  // TUI status instead of leaving a finished review marker in the footer.
   if (!state || (!state.active && state.outcome === "complete")) {
     ctx.ui.setStatus(REVIEW_TODO_STATUS_KEY, undefined);
-    ctx.ui.setWidget(REVIEW_TODO_WIDGET_KEY, undefined);
     return;
   }
 
@@ -447,34 +445,13 @@ export function renderReviewTodo(ctx: ExtensionContext, state: ReviewTodoState |
     : state.outcome === "complete"
       ? `review ✓ ${progress}`
       : `review ! ${progress}`;
-  const theme = ctx.ui.theme;
-  const heading = state.active ? "Code review" : state.outcome === "complete" ? "Code review complete" : "Code review incomplete";
   const statusLine = state.outcome === "incomplete" || blocked > 0
-    ? theme.fg("warning", statusLabel)
+    ? ctx.ui.theme.fg("warning", statusLabel)
     : state.active
-      ? theme.fg("accent", statusLabel)
-      : theme.fg("success", statusLabel);
-  const headingLine = state.outcome === "incomplete" || blocked > 0
-    ? theme.fg("warning", heading)
-    : state.active
-      ? theme.fg("accent", heading)
-      : theme.fg("success", heading);
-  const lines = [
-    `${headingLine} ${theme.fg("muted", progress)}`,
-    ...state.items.map((item) => {
-      const icon = reviewTodoIcon(item.status, theme);
-      const label = item.status === "completed" || item.status === "skipped"
-        ? theme.fg("muted", item.label)
-        : theme.fg("text", item.label);
-      const detail = item.detail
-        ? theme.fg("dim", ` — ${truncateReviewTodoDetail(item.detail)}`)
-        : "";
-      return `${icon} ${label}${detail}`;
-    }),
-  ];
+      ? ctx.ui.theme.fg("accent", statusLabel)
+      : ctx.ui.theme.fg("success", statusLabel);
 
   ctx.ui.setStatus(REVIEW_TODO_STATUS_KEY, statusLine);
-  ctx.ui.setWidget(REVIEW_TODO_WIDGET_KEY, lines, { placement: "aboveEditor" });
 }
 
 export function reviewTodoStateNeedsPersistence(state: ReviewTodoState): boolean {
@@ -636,26 +613,12 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
   };
 }
 
-function reviewTodoIcon(status: ReviewTodoStatus, theme?: ExtensionContext["ui"]["theme"]): string {
-  const icon = {
+function reviewTodoIcon(status: ReviewTodoStatus): string {
+  return {
     pending: "○",
     in_progress: "▶",
     completed: "✓",
     blocked: "!",
     skipped: "–",
   }[status];
-
-  if (!theme) return icon;
-  switch (status) {
-    case "pending":
-      return theme.fg("dim", icon);
-    case "in_progress":
-      return theme.fg("accent", icon);
-    case "completed":
-      return theme.fg("success", icon);
-    case "blocked":
-      return theme.fg("error", icon);
-    case "skipped":
-      return theme.fg("muted", icon);
-  }
 }
