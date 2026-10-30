@@ -13,10 +13,12 @@ import {
   reviewFindingsCount,
   publishedReviewFindingsCount,
   reviewTodoStateNeedsPersistence,
+  REVIEW_AGENT_NAMES,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
   type ReviewTodoScope,
 } from "../internal/review-todos.ts";
+import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 
 const scope: ReviewTodoScope = {
   mainSha: "main-sha",
@@ -25,6 +27,10 @@ const scope: ReviewTodoScope = {
 };
 
 describe("review todo tool schema", () => {
+  test("keeps reviewer keys in sync with the shared reviewer config", () => {
+    expect([...REVIEW_AGENT_NAMES]).toEqual(reviewerConfig.reviewerKeys);
+  });
+
   test("requires fields based on the requested action", () => {
     expect(Value.Check(REVIEW_TODO_PARAMS, { action: "list" })).toBe(true);
     expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete" })).toBe(false);
@@ -116,6 +122,10 @@ describe("review todo persistence", () => {
 
     expect(publishedReviewFindingsCount(report("1. issue (blocking): a\n\n2. todo (non-blocking): b"))).toBe(2);
     expect(publishedReviewFindingsCount("**Findings**\n\n1. issue (blocking): a\n\n**Optional feedback**\n\n1. suggestion (non-blocking): b")).toBe(1);
+    expect(publishedReviewFindingsCount(report("- issue (blocking): a\n\n- todo (non-blocking): b"))).toBe(2);
+    expect(publishedReviewFindingsCount(report("* issue (blocking): a"))).toBe(1);
+    expect(publishedReviewFindingsCount(report("**1. issue (blocking):** a"))).toBe(1);
+    expect(publishedReviewFindingsCount(report("- **issue (blocking):** a"))).toBe(1);
     expect(publishedReviewFindingsCount(report("No issues found. Checked for bugs and AGENTS.md compliance."))).toBe(0);
     expect(publishedReviewFindingsCount("## Findings\n\nOnly prose.")).toBeUndefined();
     expect(publishedReviewFindingsCount("## Code overview\nnothing")).toBeUndefined();
@@ -270,7 +280,7 @@ describe("review todo persistence", () => {
     expect(result.kind === "restored" && reviewTodoStateNeedsPersistence(result.state)).toBe(false);
   });
 
-  test("completes unreported rows after a successful review without hiding blocked coverage", () => {
+  test("completes only setup rows after a successful review without hiding skipped coverage", () => {
     const state = createReviewTodoState("full", undefined, scope, 123);
     const partiallyBlocked = {
       ...state,
@@ -289,8 +299,12 @@ describe("review todo persistence", () => {
       detail: "reviewer unavailable",
     });
     expect(completed.items.find((item) => item.id === "checks")?.status).toBe("skipped");
-    expect(completed.items.find((item) => item.id === "report")?.status).toBe("pending");
-    expect(completed.items.filter((item) => item.status === "completed")).toHaveLength(9);
+    // Reviewer, validate, and report rows stay pending so the terminal state
+    // reports incomplete coverage for lenses the model never finished.
+    for (const id of ["code-simplifier", "comment-analyzer", "pr-test-analyzer", "silent-failure-hunter", "type-design-analyzer", "validate", "report"]) {
+      expect(completed.items.find((item) => item.id === id)?.status).toBe("pending");
+    }
+    expect(completed.items.filter((item) => item.status === "completed")).toHaveLength(3);
   });
 
   test("records a late failure on an already finalized checklist", () => {
