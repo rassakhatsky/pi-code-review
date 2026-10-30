@@ -1,24 +1,18 @@
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
-  closeSync,
-  constants as fsConstants,
   existsSync,
-  fstatSync,
-  ftruncateSync,
+  lstatSync,
   mkdirSync,
-  mkdtempSync,
-  openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
-import koffi from "koffi";
-import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import reviewerConfig from "../../internal/review-reviewer-config.json" with { type: "json" };
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
@@ -37,6 +31,7 @@ import {
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
   REVIEW_TODO_TOOL_NAME,
+  REVIEW_AGENT_NAMES,
   type ReviewAgentName,
   type ReviewTodoMode,
   type ReviewTodoState,
@@ -72,6 +67,16 @@ const REVIEW_WORKFLOW_VERSION = "2026-09-24T16:11:10Z";
 const SUBAGENT_CALL_IN_PROGRESS_DIAGNOSTIC = "Rejected: a subagent call is already in progress.";
 const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
 const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
+// Per-file review_diff calls cost one git spawn per file per lens; cap the
+// in-scope file list so very large branches cannot stall the review.
+const MAX_REVIEW_CHANGED_FILES = 50;
+// Fix mode embeds the last published report so a fresh or compacted session
+// does not guess fixes from the checklist alone.
+const MAX_FIX_REPORT_CHARS = 8_000;
+// Concurrent Pi sessions in one repo own different generation directories;
+// only prune directories idle longer than this so session B never deletes
+// session A's live review assets.
+const STALE_REVIEW_AGENT_DIR_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
 export const REVIEW_PROMPT_DISPATCH_TIMEOUT_MS = 6_000;
@@ -84,14 +89,10 @@ const REVIEW_SETTINGS_EXCLUDE_PATTERN = ".pi/code-review-settings.json";
 const REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN = ".pi/code-review-settings.bak.json";
 const REVIEW_SCOPE_GUARD_BRIDGE_FILENAME = "review-git-scope-guard.ts";
 const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("../../internal/review-git-scope-guard.ts", import.meta.url));
-// Node's fs API has no openat; use libc calls to keep asset operations tied to checked directory handles.
-const REVIEW_AGENT_LIBC = koffi.load(null);
-const REVIEW_AGENT_OPENAT = REVIEW_AGENT_LIBC.func(
-  "int openat(int dirfd, const char *pathname, int flags, ...)",
-);
-const REVIEW_AGENT_MKDIRAT = REVIEW_AGENT_LIBC.func(
-  "int mkdirat(int dirfd, const char *pathname, unsigned int mode)",
-);
+// Canonical reviewer keys and result states live in
+// internal/review-reviewer-config.json; the workflow script derives its
+// fan-out from the extension-resolved runtimeAgents mapping and accepts the
+// states via args so the two sides cannot disagree.
 const WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../../internal/code-review-workflow.js", import.meta.url));
 const WORKFLOW_PROMPT = readFileSync(new URL("../../internal/code-review-workflow.md", import.meta.url), "utf8").trim();
 const FULL_REVIEW_SELECTION = "full";
@@ -161,6 +162,7 @@ type ReviewScope = {
   mergeBase: string;
   diffStat: string;
   changedFiles: string[];
+  changedFilesTruncated?: number;
   committedDiff: string | undefined;
   committedDiffBytes: number;
   staleMainCommits?: number;
@@ -239,14 +241,8 @@ function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): 
 
 type ReviewSubagentResult = Record<string, unknown>;
 
-const REVIEW_SUBAGENT_FAILURE_STATES = new Set([
-  "failed",
-  "partial",
-  "error",
-  "rejected",
-  "stopped",
-  "cancelled",
-]);
+const REVIEW_SUBAGENT_FAILURE_STATES = new Set<string>(reviewerConfig.failureStates);
+const REVIEW_SUBAGENT_SUCCESS_STATES = new Set<string>(reviewerConfig.successStates);
 
 // Foreground workflow details expose flattened child execution receipts under
 // results, while the file-backed workflow's normalized return value is under
@@ -263,7 +259,7 @@ function inferredReviewSubagentSuccess(result: Record<string, unknown>): boolean
   if (typeof result.exitCode === "number" && Number.isInteger(result.exitCode)) {
     return result.exitCode === 0;
   }
-  if (state === "completed" || state === "complete" || state === "succeeded" || state === "success") return true;
+  if (state !== undefined && REVIEW_SUBAGENT_SUCCESS_STATES.has(state)) return true;
 
   return undefined;
 }
@@ -313,8 +309,13 @@ function normalizedReviewSubagentResults(details: unknown): ReviewSubagentResult
   return details.results.map(normalizeReviewSubagentResult);
 }
 
-function reviewSubagentResultFailures(details: unknown): ReviewSubagentResult[] {
+function reviewSubagentResultFailures(details: unknown, expectedKeys?: readonly string[]): ReviewSubagentResult[] {
+  // When the expected fan-out keys are known, ignore extra receipts (for
+  // example duplicate provider deliveries): only mapped reviewer failures
+  // may block coverage.
+  const expected = expectedKeys ? new Set(expectedKeys) : undefined;
   return normalizedReviewSubagentResults(details).filter((result) => {
+    if (expected !== undefined && (typeof result.key !== "string" || !expected.has(result.key))) return false;
     const state = diagnosticText(result.state)?.toLowerCase();
     return result.ok !== true || (state !== undefined && REVIEW_SUBAGENT_FAILURE_STATES.has(state));
   });
@@ -343,8 +344,8 @@ function reviewSubagentReceiptDiagnostic(result: ReviewSubagentResult): string |
     ?? diagnosticText(result.terminalOutcome);
 }
 
-function formatReviewSubagentResultFailureDiagnostic(details: unknown): string | undefined {
-  const failedResults = reviewSubagentResultFailures(details);
+function formatReviewSubagentResultFailureDiagnostic(details: unknown, expectedKeys?: readonly string[]): string | undefined {
+  const failedResults = reviewSubagentResultFailures(details, expectedKeys);
   if (failedResults.length === 0) return undefined;
 
   const detail = failedResults.map((result) => {
@@ -359,7 +360,7 @@ function formatReviewSubagentResultFailureDiagnostic(details: unknown): string |
 
 function expectedReviewReviewerKeys(state: ReviewTodoState | undefined): readonly string[] {
   if (state?.mode === "single" && state.agent) return [state.agent];
-  return REVIEW_AGENT_SPECS.map(({ name }) => name);
+  return REVIEW_AGENT_NAMES;
 }
 
 function reviewWorkflowScopeDiagnostic(
@@ -451,9 +452,9 @@ function validateReviewSubagentFanout(
   const resultKeys = normalizedReviewSubagentResults(details).map((result) =>
     typeof result.key === "string" ? result.key : undefined);
   const receivedKeys = resultKeys.map((key) => key ?? "(missing)").join(", ") || "(none)";
-  const hasExpectedKeys = resultKeys.length === expectedKeys.length
-    && new Set(resultKeys).size === expectedKeys.length
-    && expectedKeys.every((key) => resultKeys.includes(key));
+  // Accept a superset: one duplicate provider receipt must not invalidate an
+  // otherwise complete fan-out. Every expected key must still be present.
+  const hasExpectedKeys = expectedKeys.every((key) => resultKeys.includes(key));
   if (!hasExpectedKeys) {
     return {
       valid: false,
@@ -475,42 +476,24 @@ function runGitScopeCommand(cwd: string, args: string[], trimOutput = true) {
 }
 
 function collectCommittedDiff(cwd: string, args: string[]) {
-  const tempDir = mkdtempSync(join(tmpdir(), "pi-code-review-diff-"));
-  const diffPath = join(tempDir, "committed.diff");
-  let outputFd: number | undefined;
-
+  let output: Buffer;
   try {
-    outputFd = openSync(diffPath, "w");
-    const result = spawnSync("git", args, {
+    output = execFileSync("git", args, {
       cwd,
-      stdio: ["ignore", outputFd, "pipe"],
       timeout: 120_000,
       maxBuffer: 50 * 1024 * 1024,
     });
-    closeSync(outputFd);
-    outputFd = undefined;
-
-    if (result.error) throw result.error;
-    if (result.status !== 0) {
-      const stderr = (result as { stderr?: string | Buffer | null }).stderr;
-      const errorMessage = typeof stderr === "string" ? stderr.trim() : stderr?.toString("utf8").trim() ?? "";
-      throw new Error(errorMessage || `git ${args.join(" ")} exited with status ${result.status}`);
-    }
-
-    const committedDiffBytes = statSync(diffPath).size;
-    if (committedDiffBytes > MAX_INLINE_REVIEW_DIFF_BYTES) {
-      return { committedDiff: undefined, committedDiffBytes };
-    }
-
-    const committedDiff = readFileSync(diffPath, "utf8");
-    return {
-      committedDiff,
-      committedDiffBytes: Buffer.byteLength(committedDiff, "utf8"),
-    };
-  } finally {
-    if (outputFd !== undefined) closeSync(outputFd);
-    rmSync(tempDir, { recursive: true, force: true });
+  } catch (error) {
+    const stderr = error instanceof Error && "stderr" in error
+      ? String((error as { stderr?: unknown }).stderr ?? "").trim()
+      : "";
+    throw new Error(stderr || `git ${args.join(" ")} failed`);
   }
+  const committedDiffBytes = output.byteLength;
+  if (committedDiffBytes > MAX_INLINE_REVIEW_DIFF_BYTES) {
+    return { committedDiff: undefined, committedDiffBytes };
+  }
+  return { committedDiff: output.toString("utf8"), committedDiffBytes };
 }
 
 function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSha"> & { changedFiles: readonly string[] }): string {
@@ -571,7 +554,15 @@ function resolveReviewScope(repoRoot: string, prNumber?: number): ReviewScope {
   const changedFiles = runGitScopeCommand(repoRoot, ["diff", "--name-only", "-z", baseline], false)
     .split("\0")
     .filter((file) => file.length > 0);
-  const { committedDiff, committedDiffBytes } = changedFiles.length > 0
+  // Bound per-file review_diff fan-out: one git spawn per file per lens would
+  // stall very large branches, so review the first files and say so.
+  const changedFilesTruncated = changedFiles.length > MAX_REVIEW_CHANGED_FILES
+    ? changedFiles.length - MAX_REVIEW_CHANGED_FILES
+    : 0;
+  const scopedChangedFiles = changedFilesTruncated > 0
+    ? changedFiles.slice(0, MAX_REVIEW_CHANGED_FILES)
+    : changedFiles;
+  const { committedDiff, committedDiffBytes } = scopedChangedFiles.length > 0
     ? collectCommittedDiff(repoRoot, ["diff", baseline])
     : { committedDiff: "", committedDiffBytes: 0 };
 
@@ -598,7 +589,8 @@ function resolveReviewScope(repoRoot: string, prNumber?: number): ReviewScope {
     headSha,
     mergeBase,
     diffStat,
-    changedFiles,
+    changedFiles: scopedChangedFiles,
+    ...(changedFilesTruncated > 0 ? { changedFilesTruncated } : {}),
     committedDiff,
     committedDiffBytes,
     staleMainCommits,
@@ -614,6 +606,9 @@ function resolveReviewScope(repoRoot: string, prNumber?: number): ReviewScope {
 function formatReviewScope(scope: ReviewScope) {
   const changedFiles = scope.changedFiles.length > 0
     ? scope.changedFiles.map((file) => `- ${file}`).join("\n")
+      + (scope.changedFilesTruncated
+        ? `\n... and ${scope.changedFilesTruncated} more files (showing first ${scope.changedFiles.length}; prioritize these and the diff stat for the rest)`
+        : "")
     : "(none)";
 
   return [
@@ -709,132 +704,99 @@ function ensureGitExclude(repoRoot: string) {
   }
 }
 
-function reviewAgentFsError(syscall: string, path: string, errno = koffi.errno()) {
-  const code = Object.keys(koffi.os.errno).find((name) => koffi.os.errno[name] === errno) ?? `ERRNO_${errno}`;
-  const error = new Error(`${syscall} ${path}: ${code}`) as NodeJS.ErrnoException;
-  error.code = code;
-  error.errno = errno;
-  error.syscall = syscall;
-  error.path = path;
-  return error;
+function assertReviewAgentPath(agentDir: string, filename: string): string {
+  if (!filename || filename === "." || filename === ".." || filename.includes("/") || filename.includes("\\")) {
+    throw new Error(`Invalid review agent asset name: ${filename}`);
+  }
+  const full = join(agentDir, filename);
+  if (relative(agentDir, full).startsWith("..")) {
+    throw new Error(`Invalid review agent asset path: ${filename}`);
+  }
+  return full;
 }
 
-function openReviewAgentAt(directoryFd: number, path: string, flags: number, mode = 0) {
-  const fd = REVIEW_AGENT_OPENAT(directoryFd, path, flags, "unsigned int", mode);
-  if (fd < 0) throw reviewAgentFsError("openat", path);
-  return fd;
-}
-
-function ensureReviewAgentDirectory(repoRoot: string, agentDir: string) {
+function ensureReviewAgentDirectory(repoRoot: string, agentDir: string): void {
   const relativePath = relative(repoRoot, agentDir);
   const segments = relativePath.split(sep);
   if (!relativePath || segments.some((segment) => !segment || segment === "." || segment === "..")) {
     throw new Error(`Invalid review agent directory: ${agentDir}`);
   }
 
-  let directoryFd = openSync(
-    repoRoot,
-    fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
-  );
+  mkdirSync(dirname(agentDir), { recursive: true });
+  // Walk the segments one at a time, refusing symlinks before creating
+  // anything beneath them: nothing may be written through a symlinked path.
   let current = repoRoot;
-  try {
-    for (const segment of segments) {
-      current = join(current, segment);
-      if (REVIEW_AGENT_MKDIRAT(directoryFd, segment, 0o777) < 0) {
-        const errno = koffi.errno();
-        if (errno !== koffi.os.errno.EEXIST) throw reviewAgentFsError("mkdirat", current, errno);
-      }
-
-      let nextDirectoryFd: number;
-      try {
-        nextDirectoryFd = openReviewAgentAt(
-          directoryFd,
-          segment,
-          fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
-        );
-      } catch (error) {
-        if (["ELOOP", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) {
-          throw new Error(`Refusing to use symlinked or non-directory review agent path: ${current}`);
-        }
-        throw error;
-      }
-      const previousDirectoryFd = directoryFd;
-      directoryFd = nextDirectoryFd;
-      closeSync(previousDirectoryFd);
+  for (const segment of segments) {
+    current = join(current, segment);
+    let entry;
+    try {
+      entry = lstatSync(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      mkdirSync(current);
+      entry = lstatSync(current);
     }
-    return directoryFd;
-  } catch (error) {
-    closeSync(directoryFd);
-    throw error;
+    if (entry.isSymbolicLink() || !entry.isDirectory()) {
+      throw new Error(`Refusing to use symlinked or non-directory review agent path: ${current}`);
+    }
   }
 }
 
-function readReviewAgentAsset(directoryFd: number, filename: string): string | null {
-  let fd: number;
-  try {
-    fd = openReviewAgentAt(
-      directoryFd,
-      filename,
-      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
-    );
-  } catch (error) {
-    const errnoError = error as NodeJS.ErrnoException;
-    if (errnoError.code === "ENOENT") return null;
-    if (errnoError.code === "ELOOP") {
-      throw new Error(`Refusing to use symlinked review agent asset: ${filename}`);
-    }
-    throw error;
-  }
-
-  try {
-    if (!fstatSync(fd).isFile()) {
-      throw new Error(`Refusing to use non-file review agent asset: ${filename}`);
-    }
-    return readFileSync(fd, "utf8");
-  } finally {
-    closeSync(fd);
+function assertReviewAgentDir(agentDir: string): void {
+  const entry = lstatSync(agentDir);
+  if (entry.isSymbolicLink() || !entry.isDirectory()) {
+    throw new Error(`Refusing to use symlinked or non-directory review agent path: ${agentDir}`);
   }
 }
 
-export function writeReviewAgentAssetIfChanged(directoryFd: number, filename: string, content: string) {
-  let fd: number;
+function readReviewAgentAsset(agentDir: string, filename: string): string | null {
+  assertReviewAgentDir(agentDir);
+  const full = assertReviewAgentPath(agentDir, filename);
+  let entry;
   try {
-    fd = openReviewAgentAt(
-      directoryFd,
-      filename,
-      fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
-      0o666,
-    );
+    entry = lstatSync(full);
   } catch (error) {
-    const errnoError = error as NodeJS.ErrnoException;
-    if (errnoError.code === "ELOOP") {
-      throw new Error(`Refusing to use symlinked review agent asset: ${filename}`);
-    }
-    if (["EACCES", "EPERM", "EROFS"].includes(errnoError.code ?? "") && readReviewAgentAsset(directoryFd, filename) === content) {
-      return;
-    }
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
+  if (entry.isSymbolicLink()) {
+    throw new Error(`Refusing to use symlinked review agent asset: ${filename}`);
+  }
+  if (!entry.isFile()) {
+    throw new Error(`Refusing to use non-file review agent asset: ${filename}`);
+  }
+  return readFileSync(full, "utf8");
+}
 
+export function writeReviewAgentAssetIfChanged(agentDir: string, filename: string, content: string) {
+  assertReviewAgentDir(agentDir);
+  const full = assertReviewAgentPath(agentDir, filename);
+  let entry;
   try {
-    if (!fstatSync(fd).isFile()) {
+    entry = lstatSync(full);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (entry) {
+    if (entry.isSymbolicLink()) {
+      throw new Error(`Refusing to use symlinked review agent asset: ${filename}`);
+    }
+    if (!entry.isFile()) {
       throw new Error(`Refusing to use non-file review agent asset: ${filename}`);
     }
-    if (readFileSync(fd, "utf8") === content) return;
-    // shortcut: link count can race; use atomic replacement if concurrent directory writers need protection.
-    if (fstatSync(fd).nlink > 1) {
-      throw new Error(`Refusing to update hard-linked review agent asset: ${filename}`);
-    }
+    if (readFileSync(full, "utf8") === content) return;
+  }
 
-    const bytes = Buffer.from(content);
-    ftruncateSync(fd, 0);
-    for (let offset = 0; offset < bytes.length;) {
-      const written = writeSync(fd, bytes, offset, bytes.length - offset, offset);
-      if (written === 0) throw new Error(`Unable to finish writing review agent asset: ${filename}`);
-      offset += written;
-    }
-  } finally {
-    closeSync(fd);
+  // Atomic temp-file + rename: a crash between truncate and write must never
+  // leave an empty prompt behind. The rename replaces hard links instead of
+  // mutating through them, so linked outside files keep their content.
+  const tempPath = `${full}.tmp-${process.pid}`;
+  writeFileSync(tempPath, content, "utf8");
+  try {
+    renameSync(tempPath, full);
+  } catch (error) {
+    rmSync(tempPath, { force: true });
+    throw error;
   }
 }
 
@@ -1004,29 +966,25 @@ function ensureProjectReviewAgents(
   const repoRoot = reviewScope.repoRoot;
   const { generationKey, agents } = reviewGenerationAssets(generation);
   const agentDir = join(repoRoot, GENERATED_AGENT_DIR, generationKey);
-  const agentDirectoryFd = ensureReviewAgentDirectory(repoRoot, agentDir);
-  try {
-    const currentThinking = currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking);
-    const settingsFile = readReviewSettingsFile(repoRoot);
-    const settingsByTier = {
-      reviewer: resolveReviewAgentSettings(process.env, currentThinking, "reviewer", settingsFile),
-      light: resolveReviewAgentSettings(process.env, currentThinking, "light", settingsFile),
-    };
-    const scopeGuardBridgePath = join(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME);
-    const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
-    writeReviewAgentAssetIfChanged(agentDirectoryFd, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME, scopeGuardBridge);
+  ensureReviewAgentDirectory(repoRoot, agentDir);
+  const currentThinking = currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking);
+  const settingsFile = readReviewSettingsFile(repoRoot);
+  const settingsByTier = {
+    reviewer: resolveReviewAgentSettings(process.env, currentThinking, "reviewer", settingsFile),
+    light: resolveReviewAgentSettings(process.env, currentThinking, "light", settingsFile),
+  };
+  const scopeGuardBridgePath = join(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME);
+  const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
+  writeReviewAgentAssetIfChanged(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME, scopeGuardBridge);
 
-    for (const agent of agents) {
-      const body = readFileSync(new URL(agent.sourcePath, import.meta.url), "utf8");
-      const content = renderReviewAgentMarkdown(agent.runtimeName, agent.description, body, settingsByTier[agent.tier], scopeGuardBridgePath);
-      writeReviewAgentAssetIfChanged(agentDirectoryFd, `${agent.runtimeName}.md`, content);
-    }
-
-    ensureGitExclude(repoRoot);
-    return { repoRoot, agentDir };
-  } finally {
-    closeSync(agentDirectoryFd);
+  for (const agent of agents) {
+    const body = readFileSync(new URL(agent.sourcePath, import.meta.url), "utf8");
+    const content = renderReviewAgentMarkdown(agent.runtimeName, agent.description, body, settingsByTier[agent.tier], scopeGuardBridgePath);
+    writeReviewAgentAssetIfChanged(agentDir, `${agent.runtimeName}.md`, content);
   }
+
+  ensureGitExclude(repoRoot);
+  return { repoRoot, agentDir };
 }
 
 export default function codeReviewExtension(pi: ExtensionAPI) {
@@ -1078,12 +1036,21 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (!repoRoot || !generation) return;
     const keepKey = reviewGenerationAssets(generation).generationKey;
     const root = join(repoRoot, GENERATED_AGENT_DIR);
-    // Single-session assumption: no concurrent review owns another
-    // generation directory under this shared repo root.
+    // Never delete directories from concurrent sessions: only prune
+    // generation directories idle longer than STALE_REVIEW_AGENT_DIR_MS.
+    // The active generation is always kept regardless of age.
+    const now = Date.now();
     try {
       const entries = readdirSync(root, { withFileTypes: true });
       for (const entry of entries) {
         if (!entry.isDirectory() || entry.name === keepKey) continue;
+        let mtimeMs = 0;
+        try {
+          mtimeMs = statSync(join(root, entry.name)).mtimeMs;
+        } catch {
+          continue;
+        }
+        if (now - mtimeMs < STALE_REVIEW_AGENT_DIR_MS) continue;
         rmSync(join(root, entry.name), { recursive: true, force: true });
       }
     } catch {
@@ -1108,6 +1075,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       .replaceAll("$RUNTIME_PR_TEST_ANALYZER", runtimeAgentName("pr-test-analyzer"))
       .replaceAll("$RUNTIME_SILENT_FAILURE_HUNTER", runtimeAgentName("silent-failure-hunter"))
       .replaceAll("$RUNTIME_TYPE_DESIGN_ANALYZER", runtimeAgentName("type-design-analyzer"))
+      .replaceAll("$REVIEWER_STATES_JSON", JSON.stringify({ failure: reviewerConfig.failureStates, success: reviewerConfig.successStates }))
       .replaceAll("$NITS_MODE_DIRECTIVE", reviewNitsEnabled
         ? "Nitpicks are enabled for this review (--nits): a precise, local style preference may appear as `nitpick (non-blocking)` under Optional feedback."
         : "Nitpicks are disabled for this review: do not emit any `nitpick (non-blocking)` comment. If a style preference is unusually useful, precise, and local, report it as `suggestion (non-blocking)` instead, or drop it.")
@@ -1177,7 +1145,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         && previousScope.mainSha === scope.mainSha
         && previousScope.headSha !== scope.headSha
       ) {
-        const incremental = collectCommittedDiff(repoRoot, ["diff", `${previousScope.headSha}...${scope.headSha}`]);
+        const incremental = collectCommittedDiff(repoRoot, ["diff", `${previousScope.headSha}..${scope.headSha}`]);
         scope = {
           ...scope,
           newCommitsOnly: true,
@@ -1440,7 +1408,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       ).state;
     }
 
-    if (unmappedFailureKeys.length > 0) {
+    if (!reviewValidatedForegroundFanout && unmappedFailureKeys.length > 0) {
       nextState = recordReviewTodoFailure(
         nextState,
         "validate",
@@ -1570,7 +1538,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   // the session while blocking the row. Recover it so --fix is not lost.
   const PUBLISHED_REPORT_LEGACY_BLOCK_DETAIL = "Review stopped without a published structured report.";
 
-  const publishedReportBeforeLatestTodo = (ctx: ExtensionContext): number | undefined => {
+  const lastAssistantMessageBeforeLatestTodo = (ctx: ExtensionContext): string | undefined => {
     const entries = ctx.sessionManager.getBranch();
     let todoIndex = -1;
     for (let index = entries.length - 1; index >= 0; index -= 1) {
@@ -1584,9 +1552,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const entry = entries[index] as unknown as { type?: string; message?: unknown };
       if (entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "assistant") continue;
       const text = assistantMessageText(entry.message);
-      return text === undefined ? undefined : publishedReviewFindingsCount(text);
+      if (text !== undefined) return text;
     }
     return undefined;
+  };
+
+  const publishedReportBeforeLatestTodo = (ctx: ExtensionContext): number | undefined => {
+    const text = lastAssistantMessageBeforeLatestTodo(ctx);
+    return text === undefined ? undefined : publishedReviewFindingsCount(text);
   };
 
   const recoverPublishedReport = (ctx: ExtensionContext, state: ReviewTodoState): ReviewTodoState => {
@@ -1982,7 +1955,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       || typeof details.asyncId === "string"
       || typeof details.asyncDir === "string"
       || details.mode === "async";
-    const failedSubagentResults = reviewSubagentResultFailures(details);
+    const failedSubagentResults = reviewSubagentResultFailures(details, expectedReviewReviewerKeys(reviewTodoState));
     const hasWorkflowResults = details.mode === "workflow" && Array.isArray(details.results);
     if (!reviewValidatedForegroundFanout && hasWorkflowResults && failedSubagentResults.length > 0) {
       reviewFailedSubagentResults = mergeReviewSubagentResultFailures(
@@ -2012,7 +1985,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       reviewFailedSubagentResults = failedSubagentResults;
       // A later valid workflow result supersedes a transient malformed result
       // from an earlier retry. Do not leave the old diagnostic sticky.
-      reviewSubagentResultDiagnostic = formatReviewSubagentResultFailureDiagnostic(details);
+      reviewSubagentResultDiagnostic = formatReviewSubagentResultFailureDiagnostic(details, expectedReviewReviewerKeys(reviewTodoState));
       reviewWorkflowRetryEligible = false;
       // A validated foreground workflow may finish after another top-level
       // call was rejected by the one-call-per-turn guard. Keep the active
@@ -2217,10 +2190,22 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             return;
           }
           const fixScope = completed.scope;
+          // A fresh or compacted session has no report in model context;
+          // refuse rather than let fix mode guess from the checklist alone.
+          const lastReport = lastAssistantMessageBeforeLatestTodo(ctx);
+          if (lastReport === undefined) {
+            ctx.ui.notify("No published review report found in this session; rerun /code-review before --fix.", "warning");
+            return;
+          }
+          const fixReport = lastReport.length > MAX_FIX_REPORT_CHARS
+            ? `${lastReport.slice(0, MAX_FIX_REPORT_CHARS)}\n\u2026(truncated from ${lastReport.length} chars)`
+            : lastReport;
           const fixMessage = [
             "[pi-code-review] Apply review fixes.",
             `Branch ${fixScope.branch ?? "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
             `Changed files: ${fixScope.changedFiles.join(", ")}.`,
+            "Last published review report (authoritative; apply only fixes validated here):",
+            fixReport,
             "Apply each validated fix from the last completed review report (suggestion blocks and the concrete fix directions under Findings) to the working tree. Keep fixes unstaged; do not commit.",
             "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
             "Review the unstaged result with plain `git diff` before finishing.",

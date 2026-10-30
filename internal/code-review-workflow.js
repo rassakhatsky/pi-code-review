@@ -29,14 +29,41 @@ const runtimeAgents = args?.runtimeAgents && typeof args.runtimeAgents === "obje
 function runtimeAgent(key) {
   return typeof runtimeAgents[key] === "string" ? runtimeAgents[key] : "";
 }
-const reviewerKeys = [
-  "code-reviewer",
-  "code-simplifier",
-  "comment-analyzer",
-  "pr-test-analyzer",
-  "silent-failure-hunter",
-  "type-design-analyzer",
-];
+const reviewerKeys = Object.keys(runtimeAgents);
+if (reviewerKeys.length === 0) {
+  throw new Error("Invalid reviewer runtime mapping: runtimeAgents must include at least one reviewer.");
+}
+// Reviewer keys and result states are owned by the parent extension (see
+// internal/review-reviewer-config.json); the workflow derives the fan-out
+// from the extension-resolved runtimeAgents mapping and accepts the
+// canonical result states via args so the two sides cannot disagree.
+const reviewerStates = args?.reviewerStates && typeof args.reviewerStates === "object" && !Array.isArray(args.reviewerStates)
+  ? args.reviewerStates
+  : {};
+function reviewerStateList(value, fallback) {
+  if (
+    Array.isArray(value)
+    && value.length > 0
+    && value.every((entry) => typeof entry === "string" && entry.length > 0)
+  ) {
+    return value.map((entry) => entry.toLowerCase());
+  }
+  return fallback;
+}
+const reviewerFailureStates = new Set(reviewerStateList(reviewerStates.failure, [
+  "failed",
+  "partial",
+  "error",
+  "rejected",
+  "stopped",
+  "cancelled",
+]));
+const reviewerSuccessStates = new Set(reviewerStateList(reviewerStates.success, [
+  "completed",
+  "complete",
+  "succeeded",
+  "success",
+]));
 const missingRuntimeAgents = reviewerKeys.filter((key) => {
   const agent = runtimeAgents[key];
   return typeof agent !== "string" || agent.trim().length === 0;
@@ -70,14 +97,20 @@ const sharedContext = [
   "You may also return at most one unusually useful, concrete non-blocking suggestion or nitpick about changed code; omit routine style preferences.",
 ].join(String.fromCharCode(10));
 
-const reviewerPasses = [
-  { key: "code-reviewer", agent: runtimeAgent("code-reviewer"), lens: "AGENTS.md adherence, correctness, regressions, and security issues in changed code." },
-  { key: "code-simplifier", agent: runtimeAgent("code-simplifier"), lens: "Dangerous complexity that creates a concrete bug, rule violation, or regression risk." },
-  { key: "comment-analyzer", agent: runtimeAgent("comment-analyzer"), lens: "Inaccurate, misleading, or stale changed comments and test descriptions." },
-  { key: "pr-test-analyzer", agent: runtimeAgent("pr-test-analyzer"), lens: "High-signal missing test coverage likely to hide a real regression." },
-  { key: "silent-failure-hunter", agent: runtimeAgent("silent-failure-hunter"), lens: "Swallowed errors, silent fallbacks, and misleading recovery behavior." },
-  { key: "type-design-analyzer", agent: runtimeAgent("type-design-analyzer"), lens: "Missing required typing, unsafe interfaces, and type-design issues introduced by the change." },
-];
+const reviewerLenses = {
+  "code-reviewer": "AGENTS.md adherence, correctness, regressions, and security issues in changed code.",
+  "code-simplifier": "Dangerous complexity that creates a concrete bug, rule violation, or regression risk.",
+  "comment-analyzer": "Inaccurate, misleading, or stale changed comments and test descriptions.",
+  "pr-test-analyzer": "High-signal missing test coverage likely to hide a real regression.",
+  "silent-failure-hunter": "Swallowed errors, silent fallbacks, and misleading recovery behavior.",
+  "type-design-analyzer": "Missing required typing, unsafe interfaces, and type-design issues introduced by the change.",
+};
+
+const reviewerPasses = reviewerKeys.map((key) => ({
+  key,
+  agent: runtimeAgent(key),
+  lens: reviewerLenses[key] ?? "Code issues introduced by the change.",
+}));
 
 if (selectedChecklistId.trim().length === 0 || selectedRuntimeAgent.trim().length === 0) {
   throw new Error("Invalid reviewer selection: expected full/full or one matching checklist/runtime pair.");
@@ -92,20 +125,6 @@ if (passesToRun.length === 0) {
   throw new Error("Invalid reviewer selection: no reviewer passes resolved.");
 }
 
-const reviewerFailureStates = new Set([
-  "failed",
-  "partial",
-  "error",
-  "rejected",
-  "stopped",
-  "cancelled",
-]);
-const reviewerSuccessStates = new Set([
-  "completed",
-  "complete",
-  "succeeded",
-  "success",
-]);
 const MAX_REVIEWER_ATTEMPTS = 2;
 
 function reviewerResultKey(result) {

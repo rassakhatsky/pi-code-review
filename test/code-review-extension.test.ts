@@ -3,18 +3,16 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
-  closeSync,
-  constants as fsConstants,
   existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readFileSync,
   readdirSync,
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -305,6 +303,7 @@ function createReviewContext(
   harness: ExtensionHarness,
   state?: ReviewTodoState,
   isIdle: () => boolean = () => true,
+  assistantMessages: string[] = [],
 ): ExtensionContext {
   return {
     mode: harness.mode,
@@ -315,7 +314,10 @@ function createReviewContext(
     },
     sessionManager: {
       getBranch: () => state
-        ? [{ type: "custom", customType: REVIEW_TODO_ENTRY, data: state }]
+        ? [
+          ...assistantMessages.map((text) => ({ type: "message", message: { role: "assistant", content: text } })),
+          { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
+        ]
         : [],
       getEntries: () => harness.appendedEntries.map(({ entry, data }) => ({
         type: "custom",
@@ -952,7 +954,9 @@ describe("code review extension foreground lifecycle", () => {
       items: base.items.map((item) => ({ ...item, status: "completed" as const })),
     }, 456);
     const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "## Findings\n1. issue (blocking): close the file handle in a.txt\n2. suggestion (non-blocking): rename for clarity",
+    ]);
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
     const command = harness.commands.get("code-review");
@@ -962,6 +966,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).toContain("Apply each validated fix");
     expect(harness.sentMessages[0]).toContain("Keep fixes unstaged");
+    expect(harness.sentMessages[0]).toContain("close the file handle in a.txt");
   });
 
   test("/code-review --fix proceeds when the findings count is unknown", async () => {
@@ -978,7 +983,9 @@ describe("code review extension foreground lifecycle", () => {
     }, 456);
     expect(completed.findingsCount).toBeUndefined();
     const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "## Findings\nProse findings without a machine-readable count.",
+    ]);
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
     const command = harness.commands.get("code-review");
@@ -987,6 +994,32 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).toContain("Apply each validated fix");
+    expect(harness.sentMessages[0]).toContain("Prose findings without a machine-readable count.");
+  });
+
+  test("/code-review --fix refuses when no published report is in the session", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 2,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.at(-1)?.message).toContain("No published review report");
   });
 
   test("/code-review --fix reports no findings when the count is zero", async () => {
@@ -1158,7 +1191,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 11/12",
+      text: "review ! 3/12",
     });
   });
 
@@ -1695,8 +1728,16 @@ describe("code review extension foreground lifecycle", () => {
   test("prunes stale reviewer generation directories when a review settles", async () => {
     const { repoRoot } = createReviewRepository();
     const agentRoot = join(repoRoot, ".pi/agents/pi-code-review");
-    mkdirSync(join(agentRoot, "stale-generation"), { recursive: true });
-    writeFileSync(join(agentRoot, "stale-generation", "stale.md"), "stale");
+    const staleDir = join(agentRoot, "stale-generation");
+    const freshDir = join(agentRoot, "fresh-generation");
+    mkdirSync(staleDir, { recursive: true });
+    writeFileSync(join(staleDir, "stale.md"), "stale");
+    mkdirSync(freshDir, { recursive: true });
+    writeFileSync(join(freshDir, "fresh.md"), "fresh");
+    // A concurrent session's live directory must survive pruning; only
+    // directories idle for more than 7 days are removed.
+    const oldTime = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    utimesSync(staleDir, oldTime, oldTime);
 
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
@@ -1707,11 +1748,13 @@ describe("code review extension foreground lifecycle", () => {
     const generationKey = createHash("sha256").update(state.generation).digest("hex");
 
     expect(readdirSync(agentRoot)).toContain("stale-generation");
+    expect(readdirSync(agentRoot)).toContain("fresh-generation");
     expect(readdirSync(agentRoot)).toContain(generationKey);
 
     await finishReviewTurn(harness, context);
 
     expect(readdirSync(agentRoot)).not.toContain("stale-generation");
+    expect(readdirSync(agentRoot)).toContain("fresh-generation");
     expect(readdirSync(agentRoot)).toContain(generationKey);
   });
 
@@ -1741,16 +1784,11 @@ describe("code review extension foreground lifecycle", () => {
     writeFileSync(outsideFile, "leave this file alone\n");
     symlinkSync(outsideFile, assetPath, "file");
 
-    const assetDirectoryFd = openSync(assetDir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
-    try {
-      expect(() => writeReviewAgentAssetIfChanged(assetDirectoryFd, "reviewer.md", "generated asset")).toThrow("symlinked");
-      expect(readFileSync(outsideFile, "utf8")).toBe("leave this file alone\n");
-    } finally {
-      closeSync(assetDirectoryFd);
-    }
+    expect(() => writeReviewAgentAssetIfChanged(assetDir, "reviewer.md", "generated asset")).toThrow("symlinked");
+    expect(readFileSync(outsideFile, "utf8")).toBe("leave this file alone\n");
   });
 
-  test("refuses to update hard-linked reviewer assets without overwriting their targets", () => {
+  test("replaces hard-linked reviewer assets without touching their other links", () => {
     const root = mkdtempSync(join(testRoot, "hard-linked-review-assets-"));
     const assetDir = join(root, "assets");
     const outsideFile = join(root, "outside.md");
@@ -1760,14 +1798,11 @@ describe("code review extension foreground lifecycle", () => {
     writeFileSync(outsideFile, content);
     linkSync(outsideFile, assetPath);
 
-    const assetDirectoryFd = openSync(assetDir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
-    try {
-      expect(() => writeReviewAgentAssetIfChanged(assetDirectoryFd, "reviewer.md", "generated asset")).toThrow("hard-linked");
-      expect(readFileSync(outsideFile, "utf8")).toBe(content);
-      expect(readFileSync(assetPath, "utf8")).toBe(content);
-    } finally {
-      closeSync(assetDirectoryFd);
-    }
+    // Atomic temp-file + rename replaces the path instead of mutating
+    // through the link, so the outside file keeps its content.
+    writeReviewAgentAssetIfChanged(assetDir, "reviewer.md", "generated asset");
+    expect(readFileSync(assetPath, "utf8")).toBe("generated asset");
+    expect(readFileSync(outsideFile, "utf8")).toBe(content);
   });
 
   test("leaves an unchanged read-only reviewer asset alone", () => {
@@ -1777,33 +1812,22 @@ describe("code review extension foreground lifecycle", () => {
     writeFileSync(assetPath, content);
     chmodSync(assetPath, 0o444);
 
-    const assetDirectoryFd = openSync(assetDir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
-    try {
-      writeReviewAgentAssetIfChanged(assetDirectoryFd, "reviewer.md", content);
-      expect(readFileSync(assetPath, "utf8")).toBe(content);
-    } finally {
-      closeSync(assetDirectoryFd);
-    }
+    writeReviewAgentAssetIfChanged(assetDir, "reviewer.md", content);
+    expect(readFileSync(assetPath, "utf8")).toBe(content);
   });
 
-  test("keeps asset writes anchored when the generated directory path becomes a symlink", () => {
+  test("refuses asset writes when the generated directory path becomes a symlink", () => {
     const outsideDir = mkdtempSync(join(testRoot, "outside-review-asset-race-"));
     const assetDir = mkdtempSync(join(testRoot, "generated-review-assets-race-"));
     const movedDir = join(testRoot, "generated-review-assets-renamed");
     const outsideFile = join(outsideDir, "reviewer.md");
     writeFileSync(outsideFile, "leave this file alone\n");
 
-    const assetDirectoryFd = openSync(assetDir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
-    try {
-      renameSync(assetDir, movedDir);
-      symlinkSync(outsideDir, assetDir, "dir");
-      writeReviewAgentAssetIfChanged(assetDirectoryFd, "reviewer.md", "generated asset");
+    renameSync(assetDir, movedDir);
+    symlinkSync(outsideDir, assetDir, "dir");
+    expect(() => writeReviewAgentAssetIfChanged(assetDir, "reviewer.md", "generated asset")).toThrow("symlinked");
 
-      expect(readFileSync(outsideFile, "utf8")).toBe("leave this file alone\n");
-      expect(readFileSync(join(movedDir, "reviewer.md"), "utf8")).toBe("generated asset");
-    } finally {
-      closeSync(assetDirectoryFd);
-    }
+    expect(readFileSync(outsideFile, "utf8")).toBe("leave this file alone\n");
   });
 
   test("gates the review scope guard only during an active review", async () => {
@@ -3001,17 +3025,20 @@ describe("code review extension foreground lifecycle", () => {
     expect(detail).not.toContain("error: {}");
   });
 
-  test("retries before failing closed for an unmapped reviewer receipt in full mode", async () => {
+  test("accepts a validated fan-out with extra reviewer receipts", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
 
     await startReviewTurn(harness, "code-review", "", context);
     const input = reviewWorkflowInput(context);
-    const invalidDetails = {
+    // A duplicate/extra provider receipt must not invalidate an otherwise
+    // complete fan-out: expected keys are checked as a superset.
+    const detailsWithExtras = {
       mode: "workflow",
       results: [
         ...successfulReviewerResults(),
+        { key: "code-reviewer", ok: true, state: "completed", output: "duplicate receipt" },
         { key: "unknown-reviewer", ok: false, state: "failed", error: "unknown reviewer unavailable" },
       ],
     };
@@ -3019,29 +3046,17 @@ describe("code review extension foreground lifecycle", () => {
       type: "tool_result",
       toolName: "subagent",
       input,
-      details: invalidDetails,
-      isError: false,
-    }, context);
-    await finishReviewTurn(harness, context);
-
-    const retryPrompt = harness.sentMessages.at(-1);
-    if (!retryPrompt) throw new Error("The reviewer workflow retry was not dispatched.");
-    await harness.lifecycle.get("before_agent_start")?.({ prompt: retryPrompt, systemPrompt: "base system" }, context);
-    await harness.lifecycle.get("tool_result")?.({
-      type: "tool_result",
-      toolName: "subagent",
-      input,
-      details: invalidDetails,
+      details: detailsWithExtras,
       isError: false,
     }, context);
     await completeEveryTodo(harness, context);
     await finishReviewTurn(harness, context);
 
+    // No retry is dispatched for extra receipts.
+    expect(harness.sentMessages).toHaveLength(1);
     const finalState = harness.appendedStates.at(-1);
-    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
-      status: "blocked",
-      detail: expect.stringContaining("unknown-reviewer"),
+      status: "completed",
     });
     expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
       status: "completed",
@@ -3232,9 +3247,7 @@ describe("code review extension foreground lifecycle", () => {
     }, context);
 
     await emitSuccessfulReviewerFanout(harness, context);
-    const reviewTodo = harness.tools.get("review_todo");
-    if (!reviewTodo) throw new Error("review_todo was not registered.");
-    await reviewTodo.execute("tool-call", { action: "complete", id: "report" }, undefined, undefined, context);
+    await completeEveryTodo(harness, context);
     await finishReviewTurn(harness, context);
 
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
@@ -3329,6 +3342,26 @@ describe("code review extension foreground lifecycle", () => {
       status: "completed",
     });
     expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("caps the in-scope file list for very large branches", async () => {
+    const { repoRoot } = createReviewRepository();
+    runGit(repoRoot, "switch", "review-b");
+    for (let index = 0; index < 55; index += 1) {
+      writeFileSync(join(repoRoot, `bulk-${index}.txt`), `bulk ${index}\n`);
+    }
+    runGit(repoRoot, "add", ".");
+    runGit(repoRoot, "commit", "-m", "bulk change");
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const prompt = await startReviewTurn(harness, "code-review", "", context);
+    const state = harness.appendedStates.at(-1);
+
+    expect(state?.scope?.changedFiles).toHaveLength(50);
+    expect(prompt).toContain("... and 6 more files (showing first 50");
+
+    await finishReviewTurn(harness, context);
   });
 
   test("resolves committed scope when local main advanced independently", async () => {
@@ -3500,7 +3533,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 11/12",
+      text: "review ! 3/12",
     });
     expect(harness.activeTools()).toEqual(["bash"]);
 
@@ -3510,7 +3543,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 11/12",
+      text: "review ! 3/12",
     });
   });
 
