@@ -1,0 +1,24 @@
+{
+  "reviewerKeys": [
+    "code-reviewer",
+    "code-simplifier",
+    "comment-analyzer",
+    "pr-test-analyzer",
+    "silent-failure-hunter",
+    "type-design-analyzer"
+  ],
+  "failureStates": [
+    "failed",
+    "partial",
+    "error",
+    "rejected",
+    "stopped",
+    "cancelled"
+  ],
+  "successStates": [
+    "completed",
+    "complete",
+    "succeeded",
+    "success"
+  ]
+}

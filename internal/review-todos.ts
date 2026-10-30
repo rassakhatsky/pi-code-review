@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
+import reviewerConfig from "./review-reviewer-config.json" with { type: "json" };
 
 export const REVIEW_TODO_TOOL_NAME = "review_todo";
 export const REVIEW_TODO_ENTRY = "pi-code-review/todos";
@@ -85,14 +86,16 @@ export const REVIEW_TODO_PARAMS = Type.Union([
 
 export type ReviewTodoParams = Static<typeof REVIEW_TODO_PARAMS>;
 
-export const REVIEW_AGENT_NAMES = [
+type ReviewAgentNameTuple = readonly [
   "code-reviewer",
   "code-simplifier",
   "comment-analyzer",
   "pr-test-analyzer",
   "silent-failure-hunter",
   "type-design-analyzer",
-] as const;
+];
+
+export const REVIEW_AGENT_NAMES = reviewerConfig.reviewerKeys as unknown as ReviewAgentNameTuple;
 
 export type ReviewAgentName = (typeof REVIEW_AGENT_NAMES)[number];
 
@@ -109,6 +112,7 @@ const REVIEW_FINISH_TODOS = [
 ] as const;
 
 const REVIEW_OPTIONAL_TODO_IDS = new Set(["checks"]);
+const REVIEW_SETUP_TODO_IDS: Set<string> = new Set(REVIEW_SETUP_TODOS.map(({ id }) => id));
 
 function isReviewTodoStatus(value: unknown): value is ReviewTodoStatus {
   return typeof value === "string" && (REVIEW_TODO_STATUSES as readonly string[]).includes(value);
@@ -277,22 +281,22 @@ export function invalidateReviewTodoState(state: ReviewTodoState, now = Date.now
 }
 
 /**
- * Treat a cleanly finished review turn as completion of checklist work the
- * model did not explicitly update. Preserve blocked and skipped rows so a
- * reported coverage problem still produces an incomplete terminal state.
- * The report row is only completed explicitly or by
- * publishedReviewFindingsCount() recognizing the final message.
+ * Treat a cleanly finished review turn as completion of the setup checklist
+ * work the model did not explicitly update. Reviewer, validate, checks, and
+ * report rows are never auto-completed: a lens the model did not explicitly
+ * finish stays pending so the terminal state reports incomplete coverage.
+ * Preserve blocked and skipped rows as before.
  */
 export function completeSuccessfulReviewTodoState(state: ReviewTodoState, now = Date.now()): ReviewTodoState {
-  const hasUnresolvedNonBlockedRows = state.items.some((item) =>
-    item.id !== "report" && (item.status === "pending" || item.status === "in_progress"),
+  const hasUnresolvedSetupRows = state.items.some((item) =>
+    REVIEW_SETUP_TODO_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress"),
   );
-  if (!hasUnresolvedNonBlockedRows) return state;
+  if (!hasUnresolvedSetupRows) return state;
 
   return {
     ...state,
     items: state.items.map((item) =>
-      item.id !== "report" && (item.status === "pending" || item.status === "in_progress")
+      REVIEW_SETUP_TODO_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress")
         ? { ...item, status: "completed" as const }
         : { ...item },
     ),
@@ -674,7 +678,7 @@ export function publishedReviewFindingsCount(text: string): number | undefined {
   const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);
   const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
   if (/No issues found\.\s*Checked for bugs and AGENTS\.md compliance\./i.test(section)) return 0;
-  const entries = section.match(/^\s*\d+\.[ \t]+(?:issue|todo)[ \t]*\((?:blocking|non-blocking)\)/gim);
+  const entries = section.match(/^\s*(?:\*\*)?(?:\d+\.[ \t]+|[-*•][ \t]+)(?:\*\*)?(?:issue|todo)\b[ \t]*\((?:blocking|non-blocking)\)/gim);
   return entries ? entries.length : undefined;
 }
 
