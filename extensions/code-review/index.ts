@@ -722,7 +722,6 @@ function ensureReviewAgentDirectory(repoRoot: string, agentDir: string): void {
     throw new Error(`Invalid review agent directory: ${agentDir}`);
   }
 
-  mkdirSync(dirname(agentDir), { recursive: true });
   // Walk the segments one at a time, refusing symlinks before creating
   // anything beneath them: nothing may be written through a symlinked path.
   let current = repoRoot;

@@ -1776,6 +1776,22 @@ describe("code review extension foreground lifecycle", () => {
     expect(readdirSync(outsideDir)).toEqual([]);
   });
 
+  test("refuses a symlinked .pi parent without writing through it", async () => {
+    const { repoRoot } = createReviewRepository();
+    const outsideDir = mkdtempSync(join(testRoot, "outside-review-parent-"));
+    symlinkSync(outsideDir, join(repoRoot, ".pi"), "dir");
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.at(-1)?.message).toContain("symlinked");
+    expect(readdirSync(outsideDir)).toEqual([]);
+  });
+
   test("refuses symlinked reviewer asset files without overwriting their targets", () => {
     const outsideDir = mkdtempSync(join(testRoot, "outside-review-asset-file-"));
     const assetDir = mkdtempSync(join(testRoot, "generated-review-assets-"));
