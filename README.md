@@ -125,14 +125,35 @@ pi install npm:pi-code-review
 
 Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same `main`/`HEAD`/changed-file set, the command reports `No changes since last review at <headSha>; N findings stand.` instead of re-running; a completed single-lens review never satisfies the skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review.
 
-Reviewer model routing can be configured before starting Pi:
+### Reviewer model and thinking level
+
+First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (or `/code-review-one`) prompts for that tier's model and thinking level, saves them to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`, same as the feedback log), and never asks again. Delete that file to get prompted again. Cancelling the prompt runs the review on the session model instead and asks again next time. There is no per-run confirmation and no slash-command flag for models.
+
+Every run prints one line saying what the reviewers use and where it came from, for example `Review models (.pi/code-review-settings.json): reviewer anthropic/claude-opus-4-6 / xhigh, light github-copilot/gpt-5.1-mini / low.`
+
+The six lenses are split into two tiers, so you can spend a strong model on bug-finding and a cheap one on guidance:
+
+| Tier | Lenses | Model variable | Thinking variable |
+|---|---|---|---|
+| Shared default | all six | `PI_REVIEW_MODEL` | `PI_REVIEW_THINKING` |
+| Reviewer | `code-reviewer`, `silent-failure-hunter`, `type-design-analyzer` | `PI_REVIEW_MODEL_REVIEWER` | `PI_REVIEW_THINKING_REVIEWER` |
+| Light | `code-simplifier`, `comment-analyzer`, `pr-test-analyzer` | `PI_REVIEW_MODEL_LIGHT` | `PI_REVIEW_THINKING_LIGHT` |
+
+Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the saved repo file, then the current session's model or thinking level. Model defaults to `inherit` (the session model). Thinking defaults to the session level, then `off`. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
 
 ```bash
+# one model for every lens
 export PI_REVIEW_MODEL="github-copilot/gpt-5.6-luna"
 export PI_REVIEW_THINKING="xhigh"
+
+# or split by tier (overrides the shared values above)
+export PI_REVIEW_MODEL_REVIEWER="anthropic/claude-opus-4-6"
+export PI_REVIEW_THINKING_REVIEWER="xhigh"
+export PI_REVIEW_MODEL_LIGHT="github-copilot/gpt-5.1-mini"
+export PI_REVIEW_THINKING_LIGHT="low"
 ```
 
-Two optional tier overrides split the six lenses by role: `PI_REVIEW_MODEL_REVIEWER` / `PI_REVIEW_THINKING_REVIEWER` for the bug/validation lenses (`code-reviewer`, `silent-failure-hunter`, `type-design-analyzer`), and `PI_REVIEW_MODEL_LIGHT` / `PI_REVIEW_THINKING_LIGHT` for the guidance lenses (`code-simplifier`, `comment-analyzer`, `pr-test-analyzer`). Tier-specific values win; when unset they fall back to `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then to the current session's model or thinking level. The values are read when `/code-review` or `/code-review-one` starts.
+Models take a bare id or `provider/model`, and the value must resolve in `/model` for the reviewer process. Thinking accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; an unrecognized value is ignored and falls through to the next level.
 
 ### Run a single review agent
 

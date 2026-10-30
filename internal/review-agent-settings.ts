@@ -1,3 +1,5 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const REVIEW_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -18,6 +20,20 @@ const REVIEWER_THINKING_ENV = "PI_REVIEW_THINKING_REVIEWER";
 const LIGHT_THINKING_ENV = "PI_REVIEW_THINKING_LIGHT";
 const DEFAULT_REVIEW_MODEL = "inherit";
 const DEFAULT_REVIEW_THINKING: ReviewThinkingLevel = "off";
+
+export const REVIEW_SETTINGS_RELATIVE_PATH = ".pi/code-review-settings.json";
+
+export type ReviewTierFileSettings = {
+  model?: string;
+  thinking?: string;
+};
+
+export type ReviewSettingsFile = {
+  reviewer?: ReviewTierFileSettings;
+  light?: ReviewTierFileSettings;
+};
+
+export type ReviewSettingsSource = "env" | "repo" | "session";
 
 type SessionEntryLike = {
   type: string;
@@ -45,17 +61,89 @@ export function normalizeReviewThinking(value: string | undefined): ReviewThinki
     : undefined;
 }
 
+export function hasReviewEnvOverrides(env: Readonly<Record<string, string | undefined>>): boolean {
+  return [REVIEW_MODEL_ENV, REVIEW_THINKING_ENV, REVIEWER_MODEL_ENV, LIGHT_MODEL_ENV, REVIEWER_THINKING_ENV, LIGHT_THINKING_ENV]
+    .some((key) => (env[key]?.trim() ?? "").length > 0);
+}
+
+export function reviewTierCoveredByEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  tier: ReviewAgentTier,
+): boolean {
+  const modelEnv = tier === "light" ? LIGHT_MODEL_ENV : REVIEWER_MODEL_ENV;
+  const thinkingEnv = tier === "light" ? LIGHT_THINKING_ENV : REVIEWER_THINKING_ENV;
+  return Boolean(
+    env[modelEnv]?.trim() || env[thinkingEnv]?.trim()
+    || env[REVIEW_MODEL_ENV]?.trim() || env[REVIEW_THINKING_ENV]?.trim(),
+  );
+}
+
+function normalizeFileTierSettings(value: unknown): ReviewTierFileSettings | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  const settings: ReviewTierFileSettings = {};
+  if (typeof record.model === "string" && record.model.trim().length > 0) {
+    settings.model = record.model.trim();
+  }
+  if (typeof record.thinking === "string") {
+    const thinking = normalizeReviewThinking(record.thinking);
+    if (thinking) settings.thinking = thinking;
+  }
+  return settings.model !== undefined || settings.thinking !== undefined ? settings : undefined;
+}
+
+export function readReviewSettingsFile(repoRoot: string): ReviewSettingsFile | undefined {
+  let raw: string;
+  try {
+    raw = readFileSync(join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH), "utf8");
+  } catch {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null) return undefined;
+  const record = parsed as Record<string, unknown>;
+  const file: ReviewSettingsFile = {};
+  const reviewer = normalizeFileTierSettings(record.reviewer);
+  const light = normalizeFileTierSettings(record.light);
+  if (reviewer) file.reviewer = reviewer;
+  if (light) file.light = light;
+  return file.reviewer !== undefined || file.light !== undefined ? file : undefined;
+}
+
+export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettingsFile): void {
+  const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+}
+
+export function reviewSettingsSource(
+  env: Readonly<Record<string, string | undefined>>,
+  file: ReviewSettingsFile | undefined,
+): ReviewSettingsSource {
+  if (hasReviewEnvOverrides(env)) return "env";
+  if (file?.reviewer !== undefined || file?.light !== undefined) return "repo";
+  return "session";
+}
+
 export function resolveReviewAgentSettings(
   env: Readonly<Record<string, string | undefined>>,
   currentThinking: string | undefined,
   tier: ReviewAgentTier = "reviewer",
+  file?: ReviewSettingsFile,
 ): ReviewAgentSettings {
   const modelEnv = tier === "light" ? LIGHT_MODEL_ENV : REVIEWER_MODEL_ENV;
   const thinkingEnv = tier === "light" ? LIGHT_THINKING_ENV : REVIEWER_THINKING_ENV;
+  const tierFile = tier === "light" ? file?.light : file?.reviewer;
   return {
-    model: env[modelEnv]?.trim() || env[REVIEW_MODEL_ENV]?.trim() || DEFAULT_REVIEW_MODEL,
+    model: env[modelEnv]?.trim() || env[REVIEW_MODEL_ENV]?.trim() || tierFile?.model || DEFAULT_REVIEW_MODEL,
     thinking: normalizeReviewThinking(env[thinkingEnv])
       ?? normalizeReviewThinking(env[REVIEW_THINKING_ENV])
+      ?? (tierFile?.thinking !== undefined ? normalizeReviewThinking(tierFile.thinking) : undefined)
       ?? normalizeReviewThinking(currentThinking)
       ?? DEFAULT_REVIEW_THINKING,
   };

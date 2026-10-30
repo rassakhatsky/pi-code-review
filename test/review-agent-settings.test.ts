@@ -1,10 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   currentReviewThinking,
+  hasReviewEnvOverrides,
+  readReviewSettingsFile,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
+  reviewSettingsSource,
+  reviewTierCoveredByEnv,
+  writeReviewSettingsFile,
 } from "../internal/review-agent-settings.ts";
 
 describe("review agent settings", () => {
@@ -149,5 +156,64 @@ describe("review agent settings", () => {
       model: "inherit",
       thinking: "off",
     });
+  });
+
+  test("detects environment overrides including blank values", () => {
+    expect(hasReviewEnvOverrides({})).toBe(false);
+    expect(hasReviewEnvOverrides({ PI_REVIEW_MODEL: "  " })).toBe(false);
+    expect(hasReviewEnvOverrides({ PI_REVIEW_MODEL: "m" })).toBe(true);
+    expect(hasReviewEnvOverrides({ PI_REVIEW_THINKING_LIGHT: "low" })).toBe(true);
+    expect(reviewTierCoveredByEnv({ PI_REVIEW_MODEL: "m" }, "light")).toBe(true);
+    expect(reviewTierCoveredByEnv({ PI_REVIEW_MODEL_REVIEWER: "m" }, "light")).toBe(false);
+    expect(reviewTierCoveredByEnv({ PI_REVIEW_THINKING_LIGHT: "low" }, "light")).toBe(true);
+  });
+
+  test("round-trips tier settings through the per-repo file", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    writeReviewSettingsFile(repoRoot, {
+      reviewer: { model: "strong/model", thinking: "xhigh" },
+      light: { model: "inherit" },
+    });
+    expect(readReviewSettingsFile(repoRoot)).toEqual({
+      reviewer: { model: "strong/model", thinking: "xhigh" },
+      light: { model: "inherit" },
+    });
+  });
+
+  test("ignores missing, corrupt, and invalid settings files", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    expect(readReviewSettingsFile(repoRoot)).toBeUndefined();
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "{not json");
+    expect(readReviewSettingsFile(repoRoot)).toBeUndefined();
+    writeReviewSettingsFile(repoRoot, { reviewer: { model: "  ", thinking: "bogus" } });
+    expect(readReviewSettingsFile(repoRoot)).toBeUndefined();
+  });
+
+  test("prefers environment over the settings file over the session", () => {
+    const file = { reviewer: { model: "file/model", thinking: "low" as const } };
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file)).toEqual({
+      model: "file/model",
+      thinking: "low",
+    });
+    expect(resolveReviewAgentSettings({ PI_REVIEW_MODEL: "env/model" }, "high", "reviewer", file)).toEqual({
+      model: "env/model",
+      thinking: "low",
+    });
+    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "xhigh" }, "high", "reviewer", file)).toEqual({
+      model: "file/model",
+      thinking: "xhigh",
+    });
+    expect(resolveReviewAgentSettings({}, undefined, "light", file)).toEqual({
+      model: "inherit",
+      thinking: "off",
+    });
+  });
+
+  test("reports where the settings came from", () => {
+    expect(reviewSettingsSource({ PI_REVIEW_MODEL: "m" }, undefined)).toBe("env");
+    expect(reviewSettingsSource({}, { light: { model: "m" } })).toBe("repo");
+    expect(reviewSettingsSource({}, undefined)).toBe("session");
+    expect(reviewSettingsSource({}, {})).toBe("session");
   });
 });

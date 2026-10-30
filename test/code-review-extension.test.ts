@@ -5,6 +5,7 @@ import {
   chmodSync,
   closeSync,
   constants as fsConstants,
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -1270,6 +1271,206 @@ describe("code review extension foreground lifecycle", () => {
         expect(content(index)).toContain('thinking: "minimal"');
       }
 
+      await finishReviewTurn(harness, context);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test("asks once on first run, saves per repo, and stays silent afterwards", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = {
+      PI_REVIEW_MODEL: process.env.PI_REVIEW_MODEL,
+      PI_REVIEW_THINKING: process.env.PI_REVIEW_THINKING,
+      PI_REVIEW_MODEL_REVIEWER: process.env.PI_REVIEW_MODEL_REVIEWER,
+      PI_REVIEW_THINKING_REVIEWER: process.env.PI_REVIEW_THINKING_REVIEWER,
+      PI_REVIEW_MODEL_LIGHT: process.env.PI_REVIEW_MODEL_LIGHT,
+      PI_REVIEW_THINKING_LIGHT: process.env.PI_REVIEW_THINKING_LIGHT,
+    };
+    for (const key of Object.keys(saved)) delete process.env[key];
+
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      const selectAnswers: Array<string | undefined> = ["Session model (inherit)", "Follow session (/thinking)"];
+      let selectCalls = 0;
+      context.ui.select = async () => {
+        selectCalls += 1;
+        return selectAnswers.shift();
+      };
+      context.ui.confirm = async () => true;
+      await startReviewTurn(harness, "code-review", "", context);
+
+      expect(selectCalls).toBe(2);
+      const settingsPath = join(repoRoot, ".pi", "code-review-settings.json");
+      expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+        reviewer: { model: "inherit" },
+        light: { model: "inherit" },
+      });
+      expect(harness.notifications.some(({ message }) =>
+        message.includes("Review models (.pi/code-review-settings.json): all lenses inherit / off."),
+      )).toBe(true);
+      const gitDir = runGit(repoRoot, "rev-parse", "--git-dir");
+      expect(readFileSync(join(repoRoot, gitDir, "info", "exclude"), "utf8"))
+        .toContain(".pi/code-review-settings.json");
+      await finishReviewTurn(harness, context);
+
+      const secondHarness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const secondContext = createReviewContext(repoRoot, secondHarness);
+      (secondContext as unknown as { hasUI: boolean }).hasUI = true;
+      secondContext.ui.select = async () => {
+        throw new Error("Setup must not prompt when repo settings exist.");
+      };
+      secondContext.ui.confirm = async () => {
+        throw new Error("Setup must not prompt when repo settings exist.");
+      };
+      await startReviewTurn(secondHarness, "code-review", "", secondContext);
+      await finishReviewTurn(secondHarness, secondContext);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test("prompts only the missing tier on a single-lens run", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = {
+      PI_REVIEW_MODEL: process.env.PI_REVIEW_MODEL,
+      PI_REVIEW_THINKING: process.env.PI_REVIEW_THINKING,
+      PI_REVIEW_MODEL_REVIEWER: process.env.PI_REVIEW_MODEL_REVIEWER,
+      PI_REVIEW_THINKING_REVIEWER: process.env.PI_REVIEW_THINKING_REVIEWER,
+      PI_REVIEW_MODEL_LIGHT: process.env.PI_REVIEW_MODEL_LIGHT,
+      PI_REVIEW_THINKING_LIGHT: process.env.PI_REVIEW_THINKING_LIGHT,
+    };
+    for (const key of Object.keys(saved)) delete process.env[key];
+
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      const selectAnswers: Array<string | undefined> = ["Type a model id…", "low"];
+      let selectCalls = 0;
+      context.ui.select = async () => {
+        selectCalls += 1;
+        return selectAnswers.shift();
+      };
+      context.ui.input = async () => "cheap/model";
+      context.ui.confirm = async () => {
+        throw new Error("A single missing tier must not ask to share settings.");
+      };
+      await startReviewTurn(harness, "code-review-one", "code-simplifier", context);
+
+      expect(selectCalls).toBe(2);
+      const settingsPath = join(repoRoot, ".pi", "code-review-settings.json");
+      expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+        light: { model: "cheap/model", thinking: "low" },
+      });
+      expect(harness.notifications.some(({ message }) =>
+        message.includes("Review models (.pi/code-review-settings.json): reviewer inherit / off, light cheap/model / low."),
+      )).toBe(true);
+      await finishReviewTurn(harness, context);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test("skips setup prompts when the environment already routes reviewers", async () => {
+    const { repoRoot } = createReviewRepository();
+    const previousModel = process.env.PI_REVIEW_MODEL;
+    process.env.PI_REVIEW_MODEL = "env-model";
+
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async () => {
+        throw new Error("Setup must not prompt when the environment routes reviewers.");
+      };
+      context.ui.confirm = async () => {
+        throw new Error("Setup must not prompt when the environment routes reviewers.");
+      };
+      await startReviewTurn(harness, "code-review", "", context);
+
+      expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+      expect(harness.notifications.some(({ message }) =>
+        message.includes("Review models (environment): all lenses env-model / off."),
+      )).toBe(true);
+      await finishReviewTurn(harness, context);
+    } finally {
+      if (previousModel === undefined) delete process.env.PI_REVIEW_MODEL;
+      else process.env.PI_REVIEW_MODEL = previousModel;
+    }
+  });
+
+  test("falls back to the session without prompting when no dialog UI is available", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = {
+      PI_REVIEW_MODEL: process.env.PI_REVIEW_MODEL,
+      PI_REVIEW_THINKING: process.env.PI_REVIEW_THINKING,
+      PI_REVIEW_MODEL_REVIEWER: process.env.PI_REVIEW_MODEL_REVIEWER,
+      PI_REVIEW_THINKING_REVIEWER: process.env.PI_REVIEW_THINKING_REVIEWER,
+      PI_REVIEW_MODEL_LIGHT: process.env.PI_REVIEW_MODEL_LIGHT,
+      PI_REVIEW_THINKING_LIGHT: process.env.PI_REVIEW_THINKING_LIGHT,
+    };
+    for (const key of Object.keys(saved)) delete process.env[key];
+
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      context.ui.select = async () => {
+        throw new Error("Setup must not prompt without dialog UI.");
+      };
+      context.ui.confirm = async () => {
+        throw new Error("Setup must not prompt without dialog UI.");
+      };
+      await startReviewTurn(harness, "code-review", "", context);
+
+      expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+      expect(harness.notifications.some(({ message }) =>
+        message.includes("Review models (the session): all lenses inherit / off."),
+      )).toBe(true);
+      await finishReviewTurn(harness, context);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test("a cancelled setup leaves no file and keeps session routing", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = {
+      PI_REVIEW_MODEL: process.env.PI_REVIEW_MODEL,
+      PI_REVIEW_THINKING: process.env.PI_REVIEW_THINKING,
+      PI_REVIEW_MODEL_REVIEWER: process.env.PI_REVIEW_MODEL_REVIEWER,
+      PI_REVIEW_THINKING_REVIEWER: process.env.PI_REVIEW_THINKING_REVIEWER,
+      PI_REVIEW_MODEL_LIGHT: process.env.PI_REVIEW_MODEL_LIGHT,
+      PI_REVIEW_THINKING_LIGHT: process.env.PI_REVIEW_THINKING_LIGHT,
+    };
+    for (const key of Object.keys(saved)) delete process.env[key];
+
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async () => undefined;
+      context.ui.confirm = async () => true;
+      await startReviewTurn(harness, "code-review", "", context);
+
+      expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+      expect(harness.notifications.some(({ message }) =>
+        message.includes("Review models (the session): all lenses inherit / off."),
+      )).toBe(true);
       await finishReviewTurn(harness, context);
     } finally {
       for (const [key, value] of Object.entries(saved)) {
