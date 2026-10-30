@@ -176,3 +176,5 @@ bun run test
 bun run typecheck
 bun run pack-check
 ```
+
+Manual review-quality evals (not CI — each case costs tokens): `test/fixtures/evals/` holds 3 recorded bug cases with the expected lens and finding; run `scripts/eval-review.sh <case-id>` for steps, then re-run `/code-review-one <lens>` in Pi after prompt edits.
