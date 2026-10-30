@@ -546,6 +546,21 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.at(-1)?.message).toContain("--full");
   });
 
+  test("rejects invalid /code-review --pr arguments without dispatching", async () => {
+    for (const args of ["--pr", "--pr 0", "--pr -3", "--pr abc", "--pr --full"]) {
+      const { repoRoot } = createReviewRepository();
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+
+      await command.handler(args, context);
+
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.notifications.at(-1)?.message).toContain("--pr requires a positive PR number");
+    }
+  });
+
   test("/code-review --pr injects PR title/body and warns on base mismatch", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
