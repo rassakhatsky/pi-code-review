@@ -76,7 +76,7 @@ export const REVIEW_TODO_PARAMS = Type.Union([
 
 export type ReviewTodoParams = Static<typeof REVIEW_TODO_PARAMS>;
 
-const REVIEW_AGENT_NAMES = [
+export const REVIEW_AGENT_NAMES = [
   "code-reviewer",
   "code-simplifier",
   "comment-analyzer",

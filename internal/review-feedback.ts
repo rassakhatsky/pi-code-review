@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { REVIEW_AGENT_NAMES } from "./review-todos.js";
 
 export const REVIEW_FEEDBACK_RELATIVE_PATH = ".pi/code-review-feedback.jsonl";
 export const REVIEW_FEEDBACK_SUMMARY_MIN_ENTRIES = 5;
@@ -7,14 +8,7 @@ export const REVIEW_FEEDBACK_SUMMARY_MIN_ENTRIES = 5;
 export const REVIEW_FEEDBACK_OUTCOMES = ["fixed", "wrong", "intentional", "wontfix"] as const;
 export type ReviewFeedbackOutcome = (typeof REVIEW_FEEDBACK_OUTCOMES)[number];
 
-export const REVIEW_FEEDBACK_LENSES = [
-  "code-reviewer",
-  "code-simplifier",
-  "comment-analyzer",
-  "pr-test-analyzer",
-  "silent-failure-hunter",
-  "type-design-analyzer",
-] as const;
+export const REVIEW_FEEDBACK_LENSES = REVIEW_AGENT_NAMES;
 
 export type ReviewFeedbackEntry = {
   at: string;
