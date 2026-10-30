@@ -78,6 +78,8 @@ export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_
     try {
       const parsed = JSON.parse(trimmed) as Partial<ReviewFeedbackEntry>;
       if (typeof parsed.lens !== "string" || !isFeedbackOutcome(parsed.outcome ?? "")) continue;
+      // Finding-number entries carry no lens signal; keep them out of per-lens accuracy.
+      if (parsed.lens.startsWith("finding-")) continue;
       const bucket = totals.get(parsed.lens) ?? { accepted: 0, total: 0 };
       bucket.total += 1;
       if (parsed.outcome === "fixed" || parsed.outcome === "intentional") bucket.accepted += 1;

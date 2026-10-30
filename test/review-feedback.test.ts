@@ -38,4 +38,24 @@ describe("review feedback", () => {
     expect(summary).toContain("comment-analyzer: 1/5 accepted");
     expect(summary).toContain("code-reviewer: 1/1 accepted");
   });
+
+  test("ignores finding-number entries in the per-lens summary", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-"));
+    appendReviewFeedback(repoRoot, "comment-analyzer", "fixed");
+    appendReviewFeedback(repoRoot, "finding-1", "wrong");
+    appendReviewFeedback(repoRoot, "finding-2", "wrong");
+    appendReviewFeedback(repoRoot, "finding-3", "wrong");
+    appendReviewFeedback(repoRoot, "finding-4", "wrong");
+    // Finding-number entries carry no lens signal: still below threshold.
+    expect(readReviewFeedbackSummary(repoRoot)).toBeUndefined();
+
+    appendReviewFeedback(repoRoot, "comment-analyzer", "wrong");
+    appendReviewFeedback(repoRoot, "comment-analyzer", "wrong");
+    appendReviewFeedback(repoRoot, "comment-analyzer", "wrong");
+    appendReviewFeedback(repoRoot, "comment-analyzer", "wrong");
+
+    const summary = readReviewFeedbackSummary(repoRoot);
+    expect(summary).toContain("comment-analyzer: 1/5 accepted");
+    expect(summary).not.toContain("finding-");
+  });
 });
