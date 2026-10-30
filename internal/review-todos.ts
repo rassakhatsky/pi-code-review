@@ -280,7 +280,8 @@ export function invalidateReviewTodoState(state: ReviewTodoState, now = Date.now
  * Treat a cleanly finished review turn as completion of checklist work the
  * model did not explicitly update. Preserve blocked and skipped rows so a
  * reported coverage problem still produces an incomplete terminal state.
- * The report row is never implicit: publication must be recorded explicitly.
+ * The report row is only completed explicitly or by
+ * publishedReviewFindingsCount() recognizing the final message.
  */
 export function completeSuccessfulReviewTodoState(state: ReviewTodoState, now = Date.now()): ReviewTodoState {
   const hasUnresolvedNonBlockedRows = state.items.some((item) =>
@@ -658,6 +659,23 @@ export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): numb
   if (!match) return undefined;
   const count = Number(match[1]);
   return Number.isSafeInteger(count) ? count : undefined;
+}
+
+/**
+ * Findings count when `text` is the structured report mandated by the review
+ * workflow. The report is normally published as the final assistant message,
+ * where the model can no longer call review_todo, so this lets settlement
+ * record the report row without trusting an arbitrary final message.
+ */
+export function publishedReviewFindingsCount(text: string): number | undefined {
+  const header = /^(?:#{1,6}[ \t]+|\*\*)Findings(?:\*\*)?[ \t]*$/im.exec(text);
+  if (!header) return undefined;
+  const rest = text.slice(header.index + header[0].length);
+  const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);
+  const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
+  if (/No issues found\.\s*Checked for bugs and AGENTS\.md compliance\./i.test(section)) return 0;
+  const entries = section.match(/^\s*\d+\.[ \t]+(?:issue|todo)[ \t]*\((?:blocking|non-blocking)\)/gim);
+  return entries ? entries.length : undefined;
 }
 
 function reviewTodoIcon(status: ReviewTodoStatus): string {

@@ -29,6 +29,7 @@ import {
   finalizeReviewTodoState,
   recordReviewTodoFailure,
   renderReviewTodo,
+  publishedReviewFindingsCount,
   restoreReviewTodoStateResult,
   reviewFindingsCount,
   reviewIntentMatches,
@@ -2017,6 +2018,31 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     reviewAgentEndFailureDiagnostic = undefined;
   });
 
+  const assistantMessageText = (message: Record<string, unknown> | undefined): string | undefined => {
+    const content = message?.content;
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return undefined;
+    return content
+      .map((part) => isRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text : "")
+      .join("\n");
+  };
+
+  const completePublishedReportTodo = (message: Record<string, unknown> | undefined) => {
+    const report = reviewTodoState?.active
+      ? reviewTodoState.items.find((item) => item.id === "report")
+      : undefined;
+    if (!report || report.status === "completed" || report.status === "blocked") return;
+    const text = assistantMessageText(message);
+    const findingsCount = text === undefined ? undefined : publishedReviewFindingsCount(text);
+    if (findingsCount === undefined) return;
+    const completed = applyReviewTodoAction(reviewTodoState!, {
+      action: "complete",
+      id: "report",
+      detail: String(findingsCount),
+    });
+    if (!completed.error) reviewTodoState = completed.state;
+  };
+
   pi.on("agent_settled", async (_event, ctx) => {
     if (!reviewTurnActive) return;
 
@@ -2036,6 +2062,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const lastAssistantMessage = reviewAgentEndLastAssistantMessage;
     reviewAgentEndFailureDiagnostic = undefined;
     if (retryReviewWorkflow(ctx)) return;
+    completePublishedReportTodo(reviewAgentEndLastAssistantMessage);
 
     // Reviewer coverage failures are represented by individual checklist rows
     // and a warning note. They must not turn a cleanly stopped parent turn

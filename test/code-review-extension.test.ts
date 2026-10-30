@@ -1187,6 +1187,38 @@ describe("code review extension foreground lifecycle", () => {
     });
   });
 
+  test("completes the report row from the published structured report", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    const reviewTodo = harness.tools.get("review_todo");
+    if (!reviewTodo) throw new Error("review_todo was not registered.");
+    const state = harness.appendedStates.at(-1);
+    if (!state) throw new Error("No active checklist was persisted.");
+    for (const item of state.items) {
+      if (item.id === "report") continue;
+      await reviewTodo.execute("tool-call", { action: "complete", id: item.id }, undefined, undefined, context);
+    }
+
+    await finishReviewTurn(harness, context, [{
+      role: "assistant",
+      stopReason: "stop",
+      content: [{
+        type: "text",
+        text: "## Code overview\n\nsummary\n\n## Findings\n\n```text\n1. issue (non-blocking): a\n2. todo (blocking): b\n```",
+      }],
+    }]);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete", findingsCount: 2 });
+    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "completed",
+      detail: "2",
+    });
+  });
+
   test("keeps the report incomplete when a successful review omits todo updates", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
