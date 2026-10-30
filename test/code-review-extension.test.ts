@@ -418,6 +418,7 @@ describe("code review extension foreground lifecycle", () => {
 
     const prompt = await startReviewTurn(harness, "code-review", "", context, false);
     expect(prompt).toContain("WARNING: local main is 2 commits behind origin/main");
+    expect(prompt).not.toContain("or pass --pr");
   });
 
   test("skips an unchanged completed review and reports how many findings stand", async () => {

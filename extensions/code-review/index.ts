@@ -593,7 +593,7 @@ function formatReviewScope(scope: ReviewScope) {
     `HEAD SHA: ${scope.headSha}`,
     `Merge-base SHA: ${scope.mergeBase}`,
     ...(scope.staleMainCommits !== undefined && scope.staleMainCommits > 0
-      ? [`WARNING: local main is ${scope.staleMainCommits} commits behind origin/main; baseline may be stale. Run git fetch && git rebase origin/main first, or pass --pr.`]
+      ? [`WARNING: local main is ${scope.staleMainCommits} commits behind origin/main; baseline may be stale. Run git fetch && git rebase origin/main first. (--pr only adds PR title/body as intent context; it does not refresh the baseline.)`]
       : []),
     ...(scope.newCommitsOnly && scope.lastReviewedHead
       ? [`Re-review: new commits since last review at ${scope.lastReviewedHead}; prioritize the new-commits diff below.`]

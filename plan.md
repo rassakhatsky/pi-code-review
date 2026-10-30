@@ -10,7 +10,7 @@ Rule: every phase ends with `bun run typecheck && bun test` green + README updat
 ### 1.1 Stale-`main` baseline warning (gap #1, half of it) ✅
 - Shipped: `resolveReviewScope` counts `main..origin/main` via `git rev-list --count`; count > 0 appends stale-baseline warning to scope block. Absent remote = skip. Test added.
 - **Change:** in `resolveReviewScope` (extensions/code-review/index.ts), add `git rev-list --count main..origin/main` inside a try/catch (no fetch; absent remote = skip).
-- If count > 0, append to the scope block: `WARNING: local main is N commits behind origin/main; baseline may be stale. Run git fetch && git rebase origin/main first, or pass --pr.`
+- If count > 0, append to the scope block: `WARNING: local main is N commits behind origin/main; baseline may be stale. Run git fetch && git rebase origin/main first.` with a note that `--pr` only adds intent context and does not refresh the baseline.
 - **Files:** `extensions/code-review/index.ts` (`ReviewScope`, `formatReviewScope`), test in `test/code-review-extension.test.ts`.
 
 ### 1.2 Unchanged-diff skip + incremental re-review (gap #3 + B1, convergence) ✅
