@@ -543,6 +543,83 @@ describe("code review extension foreground lifecycle", () => {
     expect(prompt).not.toContain("BEGIN NEW COMMITS DIFF");
   });
 
+  test("re-runs an unchanged scope when --nits or --deep requests new intent", async () => {
+    for (const args of ["--nits", "--deep"]) {
+      const { repoRoot } = createReviewRepository();
+      const mainSha = runGit(repoRoot, "rev-parse", "main");
+      const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+      const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+        .split("\0")
+        .filter((file) => file.length > 0);
+      const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+      const completed = finalizeReviewTodoState({
+        ...base,
+        findingsCount: 2,
+        items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+      }, 456);
+      const harness = createExtensionHarness(completed);
+      const context = createReviewContext(repoRoot, harness, completed);
+      await harness.lifecycle.get("session_start")?.(undefined, context);
+
+      const prompt = await startReviewTurn(harness, "code-review", args, context, false);
+      expect(prompt).toContain("Review the current branch against local main");
+    }
+  });
+
+  test("re-runs an unchanged scope when --pr requests new intent", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 2,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const binDir = mkdtempSync(join(tmpdir(), "pi-code-review-gh-"));
+    const ghPath = join(binDir, "gh");
+    writeFileSync(
+      ghPath,
+      "#!/bin/sh\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"view\" ]; then echo '{\"title\":\"T\",\"body\":\"B\",\"baseRefName\":\"main\"}'; exit 0; fi\nexit 1\n",
+    );
+    chmodSync(ghPath, 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${previousPath ?? ""}`;
+    try {
+      const prompt = await startReviewTurn(harness, "code-review", "--pr 7", context, false);
+      expect(prompt).toContain("PR context (author intent, not ground truth): #7");
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+    }
+  });
+
+  test("/code-review-feedback records lens outcomes and rejects bad usage", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const command = harness.commands.get("code-review-feedback");
+    if (!command) throw new Error("code-review-feedback was not registered.");
+
+    await command.handler("code-reviewer fixed", context);
+    expect(harness.notifications.at(-1)).toEqual({
+      message: "Recorded code-reviewer as fixed in .pi/code-review-feedback.jsonl.",
+      level: "info",
+    });
+    expect(existsSync(join(repoRoot, ".pi", "code-review-feedback.jsonl"))).toBe(true);
+    expect(existsSync(join(repoRoot, ".git", "info", "exclude"))).toBe(true);
+
+    await command.handler("bogus-lens fixed", context);
+    expect(harness.notifications.at(-1)?.level).toBe("warning");
+  });
+
   test("rejects unknown /code-review arguments", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));

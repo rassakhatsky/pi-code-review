@@ -1136,7 +1136,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       ? reviewTodoState
       : undefined;
 
-    if (mode === "full" && !fullReview && previousCompleted?.scope) {
+    if (mode === "full" && !fullReview && prNumber === undefined && !reviewNitsEnabled && !reviewDeepEnabled && previousCompleted?.scope) {
       const previousScope = previousCompleted.scope;
       if (reviewScopeIdentity(previousScope) === reviewScopeIdentity(scope)) {
         const findingsCount = previousCompleted.findingsCount;
