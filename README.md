@@ -50,12 +50,15 @@ The review is intentionally local and compares the current branch with local `ma
 - load the review scope guard as a child-only extension so foreground reviewers retain ambient provider extensions and can resolve the configured model
 - validate findings and keep only high-confidence issues
 - format review feedback using [Conventional Comments](https://conventionalcomments.org/), for example `issue (blocking): ...` or `nitpick (non-blocking): ...`
+- wrap small self-contained fixes (at most 5 lines) in fenced `suggestion` blocks so they can be committed or copy-pasted directly; larger fixes stay as prose
 - separate blocking findings from optional non-blocking feedback so review intent is immediately clear
+- drop `nitpick` feedback by default; `/code-review --nits` re-enables it
 - expose a persistent review status in the TUI and keep it synchronized with the workflow
 - retry a failed reviewer pass once, retain successful passes, and record only the unavailable reviewer (or aggregate validation step) as incomplete
 - record the exact foreground reviewer failure reason on blocked checklist items instead of showing only a generic failed state
 - report a code overview, pass-by-pass checks performed, checklist completion, and findings summary in chat
-- do not use GitHub, `gh`, web requests, PR metadata, or external services
+- do not use GitHub, `gh`, web requests, or external services during the review itself (local-only by default)
+- optionally enrich the review with PR title and body via `/code-review --pr <n>`, fetched with the `gh` CLI; a missing/failing `gh` warns and the review continues local-only, and the PR base is cross-checked against local `main`
 
 ## Tooling notes
 
@@ -104,16 +107,53 @@ pi install npm:pi-code-review
 
 ```text
 /code-review
+/code-review --quick
+/code-review --deep
+/code-review --full
+/code-review --nits
+/code-review --fix
+/code-review --pr 123
 ```
 
-Reviewer model routing can be configured before starting Pi:
+`--quick` runs only the `code-reviewer` lens (the same path as `/code-review-one code-reviewer`). `--deep` runs the full six-lens set and, for each candidate finding, requires a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it. `--quick` and `--deep` are mutually exclusive.
+
+`--pr <n>` fetches the pull request's title, body, and base ref with `gh pr view` and injects them as author-intent context (not ground truth). If `gh` is missing, unauthenticated, or the PR is not found, the command warns and continues with the local diff only. The PR base ref is cross-checked against local `main`, and a mismatch is flagged in the review scope.
+
+`--nits` re-enables the `nitpick` feedback lane, which is dropped from reports by default (nitpicks on an agent-authored commit mostly cost the author a round). `--full` and `--nits` can be combined in either order.
+
+`--fix` applies each validated fix from the last completed review (suggestion blocks plus the concrete fix directions under Findings) to the working tree, unstaged and uncommitted, then verifies without `review_diff` (targeted checks such as `bun run typecheck` when available). It runs alone after a completed review whose Findings were non-empty and cannot be combined with other flags; a report with only Optional-feedback suggestions must be applied manually. A review counts as completed when the model closes the `report` checklist row or when its final message is the structured report, so a missed checklist update does not block `--fix`.
+
+Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same `main`/`HEAD`/changed-file set, the command reports `No changes since last review at <headSha>; N findings stand.` instead of re-running; a completed single-lens review never satisfies the skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review.
+
+### Reviewer model and thinking level
+
+First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (or `/code-review-one`) prompts for that tier's model and thinking level, saves them to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`, same as the feedback log), and never asks again. Delete that file to get prompted again. Cancelling the prompt runs the review on the session model instead and asks again next time. There is no per-run confirmation and no slash-command flag for models.
+
+Every run prints one line saying what the reviewers use and where it came from, for example `Review models (.pi/code-review-settings.json): reviewer anthropic/claude-opus-4-6 / xhigh, light github-copilot/gpt-5.1-mini / low.`
+
+The six lenses are split into two tiers, so you can spend a strong model on bug-finding and a cheap one on guidance:
+
+| Tier | Lenses | Model variable | Thinking variable |
+|---|---|---|---|
+| Shared default | all six | `PI_REVIEW_MODEL` | `PI_REVIEW_THINKING` |
+| Reviewer | `code-reviewer`, `silent-failure-hunter`, `type-design-analyzer` | `PI_REVIEW_MODEL_REVIEWER` | `PI_REVIEW_THINKING_REVIEWER` |
+| Light | `code-simplifier`, `comment-analyzer`, `pr-test-analyzer` | `PI_REVIEW_MODEL_LIGHT` | `PI_REVIEW_THINKING_LIGHT` |
+
+Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the saved repo file, then the current session's model or thinking level. Model defaults to `inherit` (the session model). Thinking defaults to the session level, then `off`. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
 
 ```bash
+# one model for every lens
 export PI_REVIEW_MODEL="github-copilot/gpt-5.6-luna"
 export PI_REVIEW_THINKING="xhigh"
+
+# or split by tier (overrides the shared values above)
+export PI_REVIEW_MODEL_REVIEWER="anthropic/claude-opus-4-6"
+export PI_REVIEW_THINKING_REVIEWER="xhigh"
+export PI_REVIEW_MODEL_LIGHT="github-copilot/gpt-5.1-mini"
+export PI_REVIEW_THINKING_LIGHT="low"
 ```
 
-When either variable is unset, the review agents use the current session's model or thinking level. The values are read when `/code-review` or `/code-review-one` starts.
+Models take a bare id or `provider/model`, and the value must resolve in `/model` for the reviewer process. Thinking accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; an unrecognized value is ignored and falls through to the next level.
 
 ### Run a single review agent
 
@@ -124,6 +164,15 @@ When either variable is unset, the review agents use the current session's model
 ```
 
 Available agents: `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`
+
+### Record finding outcomes
+
+```text
+/code-review-feedback comment-analyzer fixed
+/code-review-feedback 2 wrong
+```
+
+`/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>` appends one JSON line to `.pi/code-review-feedback.jsonl` (kept out of git via `.git/info/exclude`). After 5 lens entries (`finding-N` entries are stored but excluded from the per-lens summary), `/code-review` prepends a per-lens accuracy summary (for example `comment-analyzer: 1/6 accepted`, where `fixed` and `intentional` count as accepted) so the orchestrator can down-weight consistently dismissed lenses.
 
 The active review checklist is also available through the model-facing `review_todo` tool. The terminal checklist is persisted with the session, but an active review is intentionally not resumed after restart or session-tree navigation; it is marked incomplete and should be rerun.
 
@@ -137,6 +186,7 @@ The active review checklist is also available through the model-facing `review_t
 
 - `/code-review`
 - `/code-review-one`
+- `/code-review-feedback`
 
 ## Development
 
@@ -147,3 +197,5 @@ bun run test
 bun run typecheck
 bun run pack-check
 ```
+
+Manual review-quality evals (not CI — each case costs tokens): `test/fixtures/evals/` holds 3 recorded bug cases with the expected lens and finding; run `scripts/eval-review.sh <case-id>` for steps, then re-run `/code-review-one <lens>` in Pi after prompt edits.

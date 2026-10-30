@@ -29,7 +29,10 @@ import {
   finalizeReviewTodoState,
   recordReviewTodoFailure,
   renderReviewTodo,
+  publishedReviewFindingsCount,
   restoreReviewTodoStateResult,
+  reviewFindingsCount,
+  reviewIntentMatches,
   reviewTodoStateNeedsPersistence,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
@@ -40,9 +43,27 @@ import {
 } from "../../internal/review-todos.js";
 import {
   currentReviewThinking,
+  findInvalidReviewFileThinking,
+  normalizeReviewThinking,
+  readReviewSettingsFile,
+  readReviewSettingsFileWithStatus,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
+  reviewSettingsSource,
+  reviewTierCoveredByEnv,
+  writeReviewSettingsFile,
+  REVIEW_SETTINGS_RELATIVE_PATH,
+  REVIEW_THINKING_LEVELS,
+  type ReviewAgentTier,
+  type ReviewSettingsFile,
+  type ReviewThinkingLevel,
 } from "../../internal/review-agent-settings.js";
+import {
+  appendReviewFeedback,
+  parseReviewFeedbackArgs,
+  readReviewFeedbackSummary,
+  REVIEW_FEEDBACK_RELATIVE_PATH,
+} from "../../internal/review-feedback.js";
 
 const COMMAND_MARKER = "[pi-code-review]";
 const REVIEW_DIFF_TOOL_NAME = "review_diff";
@@ -51,12 +72,16 @@ const REVIEW_WORKFLOW_VERSION = "2026-09-24T16:11:10Z";
 const SUBAGENT_CALL_IN_PROGRESS_DIAGNOSTIC = "Rejected: a subagent call is already in progress.";
 const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
 const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
+export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
 export const REVIEW_PROMPT_DISPATCH_TIMEOUT_MS = 6_000;
 export const REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS = 5_000;
 export const REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS = 5_000;
 const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
 const GENERATED_AGENT_EXCLUDE_PATTERN = ".pi/agents/pi-code-review/";
+const REVIEW_FEEDBACK_EXCLUDE_PATTERN = ".pi/code-review-feedback.jsonl";
+const REVIEW_SETTINGS_EXCLUDE_PATTERN = ".pi/code-review-settings.json";
+const REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN = ".pi/code-review-settings.bak.json";
 const REVIEW_SCOPE_GUARD_BRIDGE_FILENAME = "review-git-scope-guard.ts";
 const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("../../internal/review-git-scope-guard.ts", import.meta.url));
 // Node's fs API has no openat; use libc calls to keep asset operations tied to checked directory handles.
@@ -74,31 +99,37 @@ const FULL_REVIEW_SELECTION = "full";
 const REVIEW_AGENT_SPECS = [
   {
     name: "code-reviewer",
+    tier: "reviewer",
     description: "Specialized reviewer for AGENTS.md adherence, correctness, regressions, and security issues in changed code.",
     sourcePath: "../../internal/review-agents/code-reviewer.md",
   },
   {
     name: "code-simplifier",
+    tier: "light",
     description: "Specialized reviewer for dangerous complexity and maintainability risks in changed code.",
     sourcePath: "../../internal/review-agents/code-simplifier.md",
   },
   {
     name: "comment-analyzer",
+    tier: "light",
     description: "Specialized reviewer for inaccurate, misleading, or stale changed comments and test descriptions.",
     sourcePath: "../../internal/review-agents/comment-analyzer.md",
   },
   {
     name: "pr-test-analyzer",
+    tier: "light",
     description: "Specialized reviewer for high-signal missing test coverage in changed behavior.",
     sourcePath: "../../internal/review-agents/pr-test-analyzer.md",
   },
   {
     name: "silent-failure-hunter",
+    tier: "reviewer",
     description: "Specialized reviewer for silent failures, swallowed errors, and misleading fallback behavior.",
     sourcePath: "../../internal/review-agents/silent-failure-hunter.md",
   },
   {
     name: "type-design-analyzer",
+    tier: "reviewer",
     description: "Specialized reviewer for typing, interface safety, and type-design issues introduced by the change.",
     sourcePath: "../../internal/review-agents/type-design-analyzer.md",
   },
@@ -132,6 +163,17 @@ type ReviewScope = {
   changedFiles: string[];
   committedDiff: string | undefined;
   committedDiffBytes: number;
+  staleMainCommits?: number;
+  newCommitsOnly?: boolean;
+  lastReviewedHead?: string;
+  incrementalDiff?: string;
+  incrementalDiffBytes?: number;
+  prNumber?: number;
+  prTitle?: string;
+  prBody?: string;
+  prBaseRefName?: string;
+  prContextAvailable?: boolean;
+  prFailureReason?: string;
 };
 
 type PendingReviewTodoPersistence = {
@@ -140,6 +182,10 @@ type PendingReviewTodoPersistence = {
   operation: string;
   finalize: boolean;
 };
+
+type PreparedReview =
+  | { kind: "skip"; message: string }
+  | { kind: "review"; message: string; state: ReviewTodoState };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -467,7 +513,55 @@ function collectCommittedDiff(cwd: string, args: string[]) {
   }
 }
 
-function resolveReviewScope(repoRoot: string): ReviewScope {
+function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSha"> & { changedFiles: readonly string[] }): string {
+  return createHash("sha256")
+    .update(scope.mainSha)
+    .update("\0")
+    .update(scope.headSha)
+    .update("\0")
+    .update(scope.changedFiles.join("\0"))
+    .digest("hex");
+}
+
+function prFailureReason(result: { status: number | null; signal: string | null; stderr?: unknown; error?: unknown }, parseError?: unknown): string | undefined {
+  if (result.error instanceof Error) return result.error.message.slice(0, 200);
+  if (result.signal) return `signal ${result.signal}`;
+  const stderr = typeof result.stderr === "string" ? result.stderr.trim() : "";
+  if (stderr) return stderr.slice(0, 200);
+  if (result.status !== 0 && result.status !== null) return `exit ${result.status}`;
+  return parseError instanceof Error ? parseError.message.slice(0, 200) : undefined;
+}
+
+function collectPullRequestContext(repoRoot: string, prNumber: number): { context?: { title?: string; body?: string; baseRefName?: string }; reason?: string } {
+  const result = spawnSync("gh", ["pr", "view", String(prNumber), "--json", "title,body,baseRefName"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 120_000,
+    maxBuffer: 50 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (result.status !== 0) return { reason: prFailureReason(result) };
+  try {
+    const parsed = JSON.parse(result.stdout);
+    if (!isRecord(parsed)) return { reason: "unparseable response" };
+    return {
+      context: {
+        title: typeof parsed.title === "string" ? parsed.title : undefined,
+        body: typeof parsed.body === "string" ? parsed.body : undefined,
+        baseRefName: typeof parsed.baseRefName === "string" ? parsed.baseRefName : undefined,
+      },
+    };
+  } catch (error) {
+    return { reason: prFailureReason(result, error) };
+  }
+}
+
+export function truncatePrBodyForPrompt(body: string): string {
+  if (body.length <= MAX_INLINE_PR_BODY_CHARS) return body;
+  return `${body.slice(0, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${body.length} chars)`;
+}
+
+function resolveReviewScope(repoRoot: string, prNumber?: number): ReviewScope {
   const branch = runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
   const mainSha = runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
   const headSha = runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]);
@@ -481,7 +575,40 @@ function resolveReviewScope(repoRoot: string): ReviewScope {
     ? collectCommittedDiff(repoRoot, ["diff", baseline])
     : { committedDiff: "", committedDiffBytes: 0 };
 
-  return { repoRoot, branch, mainSha, headSha, mergeBase, diffStat, changedFiles, committedDiff, committedDiffBytes };
+  let staleMainCommits: number | undefined;
+  const staleMainCount = spawnSync("git", ["rev-list", "--count", "main..origin/main"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 120_000,
+    maxBuffer: 50 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (staleMainCount.status === 0) {
+    const count = Number(staleMainCount.stdout.trim());
+    if (Number.isInteger(count) && count > 0) staleMainCommits = count;
+  }
+
+  const prResult = prNumber !== undefined ? collectPullRequestContext(repoRoot, prNumber) : undefined;
+  const prContext = prResult?.context;
+
+  return {
+    repoRoot,
+    branch,
+    mainSha,
+    headSha,
+    mergeBase,
+    diffStat,
+    changedFiles,
+    committedDiff,
+    committedDiffBytes,
+    staleMainCommits,
+    prNumber,
+    prTitle: prContext?.title,
+    prBody: prContext?.body,
+    prBaseRefName: prContext?.baseRefName,
+    prContextAvailable: prContext !== undefined,
+    prFailureReason: prResult?.reason,
+  };
 }
 
 function formatReviewScope(scope: ReviewScope) {
@@ -495,6 +622,22 @@ function formatReviewScope(scope: ReviewScope) {
     `Local main SHA: ${scope.mainSha}`,
     `HEAD SHA: ${scope.headSha}`,
     `Merge-base SHA: ${scope.mergeBase}`,
+    ...(scope.staleMainCommits !== undefined && scope.staleMainCommits > 0
+      ? [`WARNING: local main is ${scope.staleMainCommits} commits behind origin/main; the baseline may be stale. Do not fetch or rebase during the review; tell the user to refresh local main and re-run. (--pr only adds PR title/body as intent context; it does not refresh the baseline.)`]
+      : []),
+    ...(scope.newCommitsOnly && scope.lastReviewedHead
+      ? [`Re-review: new commits since last review at ${scope.lastReviewedHead}; prioritize the new-commits diff below.`]
+      : []),
+    ...(scope.prContextAvailable === true && scope.prNumber !== undefined
+      ? [
+        ...(scope.prBaseRefName !== undefined && scope.prBaseRefName !== "main"
+          ? [`WARNING: PR #${scope.prNumber} targets ${scope.prBaseRefName}, but this review compares against local main; the baseline may not match the PR's intended target.`]
+          : []),
+        `PR context (author intent, not ground truth): #${scope.prNumber}`,
+        ...(scope.prTitle ? [`Title: ${scope.prTitle}`] : []),
+        ...(scope.prBody ? ["Body:", truncatePrBodyForPrompt(scope.prBody)] : []),
+      ]
+      : []),
     "Committed diff stat:",
     scope.diffStat || "(empty)",
     "Changed files:",
@@ -505,6 +648,15 @@ function formatReviewScope(scope: ReviewScope) {
       ? "The diff is intentionally not inlined. Use the review_diff tool once per changed file; do not invoke git diff through Bash."
       : scope.committedDiff || "(empty)",
     "END COMMITTED DIFF",
+    ...(scope.newCommitsOnly
+      ? [
+        "BEGIN NEW COMMITS DIFF (computed by the extension; inspect this directly and do not rerun it through Bash):",
+        scope.incrementalDiff === undefined
+          ? `The new-commits diff is intentionally not inlined (${scope.incrementalDiffBytes ?? 0} bytes total); review the main...HEAD diff and prioritize files changed by the new commits.`
+          : scope.incrementalDiff || "(empty)",
+        "END NEW COMMITS DIFF",
+      ]
+      : []),
   ].join("\n");
 }
 
@@ -543,11 +695,14 @@ function ensureGitExclude(repoRoot: string) {
     const excludePath = isAbsolute(gitDir) ? join(gitDir, "info", "exclude") : join(repoRoot, gitDir, "info", "exclude");
     mkdirSync(dirname(excludePath), { recursive: true });
 
-    const entry = `# pi-code-review generated subagents\n${GENERATED_AGENT_EXCLUDE_PATTERN}\n`;
     const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
-    if (!existing.includes(GENERATED_AGENT_EXCLUDE_PATTERN)) {
+    // shortcut: append-only per-pattern so upgrading from an older install never duplicates existing lines.
+    const missing = [GENERATED_AGENT_EXCLUDE_PATTERN, REVIEW_FEEDBACK_EXCLUDE_PATTERN, REVIEW_SETTINGS_EXCLUDE_PATTERN, REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN]
+      .filter((pattern) => !existing.includes(pattern));
+    if (missing.length > 0) {
       const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-      writeFileSync(excludePath, `${existing}${prefix}${entry}`);
+      const header = existing.includes("# pi-code-review generated subagents") ? "" : "# pi-code-review generated subagents\n";
+      writeFileSync(excludePath, `${existing}${prefix}${header}${missing.join("\n")}\n`);
     }
   } catch {
     // Best-effort only.
@@ -706,6 +861,140 @@ function renderReviewScopeGuardBridge(scopeGuardPath: string, scope: ReviewDiffS
   ].join("\n");
 }
 
+function currentSessionModelRef(ctx: ExtensionContext): string | undefined {
+  const model = ctx.model as { provider?: unknown; id?: unknown } | undefined;
+  if (typeof model?.provider === "string" && typeof model?.id === "string" && model.id.length > 0) {
+    return `${model.provider}/${model.id}`;
+  }
+  return undefined;
+}
+
+// Added: a follow-session thinking choice so first-run setup never pins a level the user didn't pick.
+const FOLLOW_SESSION_THINKING_LABEL = "Follow session (/thinking)";
+
+async function promptForReviewModel(ctx: ExtensionContext, title: string): Promise<string | undefined> {
+  const inheritLabel = "Session model (inherit)";
+  const customLabel = "Type a model id…";
+  const options = [inheritLabel];
+  const values: Array<string | undefined> = ["inherit"];
+  const seen = new Set(values);
+  const current = currentSessionModelRef(ctx);
+  const scoped = (ctx.scopedModels ?? []).map((entry) => `${entry.model.provider}/${entry.model.id}`);
+  for (const candidate of [...(current ? [current] : []), ...scoped]) {
+    if (options.length >= 30) break;
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    options.push(current !== undefined && candidate === current ? `${candidate} (current session model)` : candidate);
+    values.push(candidate);
+  }
+  options.push(customLabel);
+  values.push(undefined);
+  const picked = await ctx.ui.select(title, options);
+  if (picked === undefined) return undefined;
+  if (picked === customLabel) {
+    const typed = await ctx.ui.input(title, "provider/model-id");
+    const trimmed = typed?.trim() ?? "";
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  return values[options.indexOf(picked)] ?? "inherit";
+}
+
+async function promptForReviewThinking(
+  ctx: ExtensionContext,
+  title: string,
+  currentThinking: string | undefined,
+): Promise<ReviewThinkingLevel | "follow" | undefined> {
+  const current = normalizeReviewThinking(currentThinking);
+  const levels = current === undefined
+    ? [...REVIEW_THINKING_LEVELS]
+    : [current, ...REVIEW_THINKING_LEVELS.filter((level) => level !== current)];
+  const picked = await ctx.ui.select(title, [FOLLOW_SESSION_THINKING_LABEL, ...levels]);
+  if (picked === undefined) return undefined;
+  if (picked === FOLLOW_SESSION_THINKING_LABEL) return "follow";
+  return normalizeReviewThinking(picked) ?? "follow";
+}
+
+async function ensureReviewModelSetup(
+  ctx: ExtensionContext,
+  repoRoot: string,
+  tiers: readonly ReviewAgentTier[],
+  currentThinking: string | undefined,
+): Promise<void> {
+  const env = process.env;
+  const settingsStatus = readReviewSettingsFileWithStatus(repoRoot);
+  const existing = settingsStatus.file;
+  if (settingsStatus.status === "unreadable" && ctx.hasUI) {
+    ctx.ui.notify(
+      `Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); setup will re-prompt and the current file is kept as a backup.`,
+      "warning",
+    );
+  }
+  const invalidThinking = findInvalidReviewFileThinking(repoRoot);
+  if (invalidThinking.length > 0 && ctx.hasUI) {
+    ctx.ui.notify(
+      `Review settings file has an unrecognized thinking level for ${invalidThinking.join(", ")}; falling back to the session level until fixed.`,
+      "warning",
+    );
+  }
+  const missing = tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && existing?.[tier] === undefined);
+  if (missing.length === 0) return;
+  if (!ctx.hasUI) return;
+  const file: ReviewSettingsFile = {};
+  if (existing?.reviewer !== undefined) file.reviewer = existing.reviewer;
+  if (existing?.light !== undefined) file.light = existing.light;
+  const askTier = async (tier: ReviewAgentTier): Promise<boolean> => {
+    const label = tier === "light" ? "Light lenses" : "Reviewer lenses";
+    const model = await promptForReviewModel(ctx, `${label} model`);
+    if (model === undefined) return false;
+    const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking);
+    if (thinking === undefined) return false;
+    file[tier] = thinking === "follow" ? { model } : { model, thinking };
+    return true;
+  };
+  if (missing.length > 1) {
+    const shareOne = await ctx.ui.confirm("Review models", "Use one model and thinking level for all six review lenses?");
+    if (shareOne) {
+      const model = await promptForReviewModel(ctx, "Review model");
+      if (model === undefined) return;
+      const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking);
+      if (thinking === undefined) return;
+      const settings = thinking === "follow" ? { model } : { model, thinking };
+      file.reviewer = { ...settings };
+      file.light = { ...settings };
+    } else {
+      for (const tier of missing) {
+        if (!(await askTier(tier))) return;
+      }
+    }
+  } else if (missing[0] !== undefined) {
+    if (!(await askTier(missing[0]))) return;
+  }
+  try {
+    if (settingsStatus.status === "unreadable" && settingsStatus.raw !== undefined) {
+      writeFileSync(join(repoRoot, ".pi", "code-review-settings.bak.json"), settingsStatus.raw, "utf8");
+    }
+    writeReviewSettingsFile(repoRoot, file);
+    ensureGitExclude(repoRoot);
+  } catch (error) {
+    ctx.ui.notify(
+      `Unable to save review model settings: ${error instanceof Error ? error.message : String(error)}`,
+      "warning",
+    );
+  }
+}
+
+function reviewRoutingNotice(repoRoot: string, currentThinking: string | undefined): string {
+  const file = readReviewSettingsFile(repoRoot);
+  const source = reviewSettingsSource(process.env, file);
+  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file);
+  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file);
+  const where = source === "env" ? "environment" : source === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
+  const detail = reviewer.model === light.model && reviewer.thinking === light.thinking
+    ? `all lenses ${reviewer.model} / ${reviewer.thinking}`
+    : `reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}`;
+  return `Review models (${where}): ${detail}.`;
+}
+
 function ensureProjectReviewAgents(
   ctx: ExtensionContext,
   reviewScope: ReviewDiffScope,
@@ -717,17 +1006,19 @@ function ensureProjectReviewAgents(
   const agentDir = join(repoRoot, GENERATED_AGENT_DIR, generationKey);
   const agentDirectoryFd = ensureReviewAgentDirectory(repoRoot, agentDir);
   try {
-    const settings = resolveReviewAgentSettings(
-      process.env,
-      currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking),
-    );
+    const currentThinking = currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking);
+    const settingsFile = readReviewSettingsFile(repoRoot);
+    const settingsByTier = {
+      reviewer: resolveReviewAgentSettings(process.env, currentThinking, "reviewer", settingsFile),
+      light: resolveReviewAgentSettings(process.env, currentThinking, "light", settingsFile),
+    };
     const scopeGuardBridgePath = join(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME);
     const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
     writeReviewAgentAssetIfChanged(agentDirectoryFd, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME, scopeGuardBridge);
 
     for (const agent of agents) {
       const body = readFileSync(new URL(agent.sourcePath, import.meta.url), "utf8");
-      const content = renderReviewAgentMarkdown(agent.runtimeName, agent.description, body, settings, scopeGuardBridgePath);
+      const content = renderReviewAgentMarkdown(agent.runtimeName, agent.description, body, settingsByTier[agent.tier], scopeGuardBridgePath);
       writeReviewAgentAssetIfChanged(agentDirectoryFd, `${agent.runtimeName}.md`, content);
     }
 
@@ -744,6 +1035,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   let reviewTodoState: ReviewTodoState | undefined;
   let reviewToolsBefore: string[] | undefined;
   let reviewTurnActive = false;
+  let reviewNitsEnabled = false;
+  let reviewDeepEnabled = false;
   let pendingReviewPrompt: {
     generation: string;
     inputObserved: boolean;
@@ -814,7 +1107,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       .replaceAll("$RUNTIME_COMMENT_ANALYZER", runtimeAgentName("comment-analyzer"))
       .replaceAll("$RUNTIME_PR_TEST_ANALYZER", runtimeAgentName("pr-test-analyzer"))
       .replaceAll("$RUNTIME_SILENT_FAILURE_HUNTER", runtimeAgentName("silent-failure-hunter"))
-      .replaceAll("$RUNTIME_TYPE_DESIGN_ANALYZER", runtimeAgentName("type-design-analyzer"));
+      .replaceAll("$RUNTIME_TYPE_DESIGN_ANALYZER", runtimeAgentName("type-design-analyzer"))
+      .replaceAll("$NITS_MODE_DIRECTIVE", reviewNitsEnabled
+        ? "Nitpicks are enabled for this review (--nits): a precise, local style preference may appear as `nitpick (non-blocking)` under Optional feedback."
+        : "Nitpicks are disabled for this review: do not emit any `nitpick (non-blocking)` comment. If a style preference is unusually useful, precise, and local, report it as `suggestion (non-blocking)` instead, or drop it.")
+      .replaceAll("$DEEP_MODE_DIRECTIVE", reviewDeepEnabled
+        ? "Deep mode is enabled for this review (--deep): for each candidate finding, run a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it."
+        : "Deep mode is disabled for this review: run a bounded history lookup only when a candidate finding's origin in the committed diff is genuinely ambiguous.");
   };
 
   const captureReviewScope = (
@@ -831,9 +1130,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     return activeReviewScope;
   };
 
-  const prepareReview = (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName) => {
+  const prepareReview = (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName, fullReview = false, prNumber?: number): PreparedReview => {
     const repoRoot = resolveRepoRoot(ctx.cwd);
-    const scope = resolveReviewScope(repoRoot);
+    let scope = resolveReviewScope(repoRoot, prNumber);
     if (!scope.branch) {
       throw new Error("Cannot review a detached HEAD; check out a topic branch first.");
     }
@@ -843,10 +1142,64 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (scope.changedFiles.length === 0) {
       throw new Error("Cannot start code review because the committed main...HEAD diff is empty.");
     }
+
+    if (prNumber !== undefined && !scope.prContextAvailable) {
+      const reason = scope.prFailureReason ? ` (${scope.prFailureReason})` : "";
+      ctx.ui.notify(
+        `Unable to load PR #${prNumber} context${reason}; continuing with the local diff only.`,
+        "warning",
+      );
+    }
+
+    // A single-lens review does not cover the six lenses, so it cannot satisfy a full re-review.
+    const previousCompleted = mode === "full"
+      && reviewTodoState
+      && reviewTodoState.mode === "full"
+      && !reviewTodoState.active
+      && reviewTodoState.outcome === "complete"
+      && reviewTodoState.scope
+      ? reviewTodoState
+      : undefined;
+
+    if (mode === "full" && !fullReview && prNumber === undefined && !reviewNitsEnabled && !reviewDeepEnabled && previousCompleted?.scope) {
+      const previousScope = previousCompleted.scope;
+      const currentIntent = { nits: reviewNitsEnabled, deep: reviewDeepEnabled };
+      // A prior run under different intent flags never satisfies a plain re-review.
+      const intentMatches = reviewIntentMatches(previousCompleted.reviewIntent, currentIntent);
+      if (intentMatches && reviewScopeIdentity(previousScope) === reviewScopeIdentity(scope)) {
+        const findingsCount = previousCompleted.findingsCount;
+        return { kind: "skip", message: findingsCount === undefined ? `No changes since last review at ${scope.headSha} (findings count unknown).` : `No changes since last review at ${scope.headSha}; ${findingsCount} findings stand.` };
+      }
+      if (
+        intentMatches
+        && previousScope.mergeBase !== undefined
+        && previousScope.mergeBase === scope.mergeBase
+        && previousScope.mainSha === scope.mainSha
+        && previousScope.headSha !== scope.headSha
+      ) {
+        const incremental = collectCommittedDiff(repoRoot, ["diff", `${previousScope.headSha}...${scope.headSha}`]);
+        scope = {
+          ...scope,
+          newCommitsOnly: true,
+          lastReviewedHead: previousScope.headSha,
+          incrementalDiff: incremental.committedDiff,
+          incrementalDiffBytes: incremental.committedDiffBytes,
+        };
+      }
+    }
+
     const reviewScope = captureReviewScope(scope);
-    const state = mode === "single"
+    const baseState = mode === "single"
       ? createReviewTodoState("single", agent!, reviewScope)
       : createReviewTodoState("full", undefined, reviewScope);
+    const state = {
+      ...baseState,
+      reviewIntent: {
+        nits: reviewNitsEnabled,
+        deep: reviewDeepEnabled,
+        ...(prNumber !== undefined ? { prNumber } : {}),
+      },
+    };
     const generation = reviewGenerationForState(state);
     if (!generation) throw new Error("Cannot prepare a review without a generation identity.");
 
@@ -855,11 +1208,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (mode === "single" && !selectedAgent) {
       throw new Error(`Cannot prepare an unknown review agent: ${agent ?? "(missing)"}.`);
     }
-    const details = mode === "single"
+    const feedbackSummary = readReviewFeedbackSummary(repoRoot);
+    const details = (mode === "single"
       ? `Single-agent: ${selectedAgent!.runtimeName}. Stable checklist ID: ${agent}. Run exactly this generated reviewer and no other reviewer.`
-      : `Review mode: full. Use these exact runtime subagent names when available (runtime name -> stable checklist item): ${agents.map(({ name, runtimeName }) => `${runtimeName} -> ${name}`).join(", ")}. Review the current branch against local main.`;
+      : `Review mode: full. Use these exact runtime subagent names when available (runtime name -> stable checklist item): ${agents.map(({ name, runtimeName }) => `${runtimeName} -> ${name}`).join(", ")}. Review the current branch against local main.`
+        + (scope.prContextAvailable && scope.prNumber !== undefined
+          ? ` PR context provided by extension for PR #${scope.prNumber}${scope.prTitle ? ` ("${scope.prTitle}")` : ""}; treat as author intent, not ground truth.`
+          : ""))
+      + (feedbackSummary ? `\n${feedbackSummary}` : "");
     const { agentDir } = ensureProjectReviewAgents(ctx, reviewScope, generation, pi.getThinkingLevel());
     return {
+      kind: "review",
       message: buildReviewMessage(agentDir, details, scope, generation),
       state,
     };
@@ -1013,6 +1372,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     reviewWorkflowRetryCount = 0;
     reviewWorkflowRetryEligible = false;
     reviewTurnActive = false;
+    reviewNitsEnabled = false;
     reviewScopeGuardActive = false;
     activeReviewScope = undefined;
     restoreReviewTools();
@@ -1153,9 +1513,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         ctx.ui.notify(`Reviewer coverage note: ${coverageDiagnostics.join("; ")}`, "warning");
       }
     }
+    const findingsCount = diagnostic ? undefined : reviewFindingsCount(state);
     const finalState = diagnostic
       ? state
-      : finalizeReviewTodoState(state);
+      : {
+        ...finalizeReviewTodoState(state),
+        ...(findingsCount !== undefined ? { findingsCount } : {}),
+      };
     const persistence = setReviewTodoState(ctx, finalState, {
       operation: "the final review state",
       finalize: true,
@@ -1654,6 +2018,31 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     reviewAgentEndFailureDiagnostic = undefined;
   });
 
+  const assistantMessageText = (message: Record<string, unknown> | undefined): string | undefined => {
+    const content = message?.content;
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return undefined;
+    return content
+      .map((part) => isRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text : "")
+      .join("\n");
+  };
+
+  const completePublishedReportTodo = (message: Record<string, unknown> | undefined) => {
+    const report = reviewTodoState?.active
+      ? reviewTodoState.items.find((item) => item.id === "report")
+      : undefined;
+    if (!report || report.status === "completed" || report.status === "blocked") return;
+    const text = assistantMessageText(message);
+    const findingsCount = text === undefined ? undefined : publishedReviewFindingsCount(text);
+    if (findingsCount === undefined) return;
+    const completed = applyReviewTodoAction(reviewTodoState!, {
+      action: "complete",
+      id: "report",
+      detail: String(findingsCount),
+    });
+    if (!completed.error) reviewTodoState = completed.state;
+  };
+
   pi.on("agent_settled", async (_event, ctx) => {
     if (!reviewTurnActive) return;
 
@@ -1673,6 +2062,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const lastAssistantMessage = reviewAgentEndLastAssistantMessage;
     reviewAgentEndFailureDiagnostic = undefined;
     if (retryReviewWorkflow(ctx)) return;
+    completePublishedReportTodo(reviewAgentEndLastAssistantMessage);
 
     // Reviewer coverage failures are represented by individual checklist rows
     // and a warning note. They must not turn a cleanly stopped parent turn
@@ -1702,15 +2092,105 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         ? "Review the current branch against local main"
         : "Run one named review agent against the current branch and local main",
       handler: async (args, ctx) => {
-        if (name === "code-review" && args.trim()) {
-          ctx.ui.notify("/code-review does not accept arguments; it reviews the current branch against local main.", "warning");
-          return;
+        let fullReview = false;
+        let nitsReview = false;
+        let quickReview = false;
+        let deepReview = false;
+        let fixReview = false;
+        let prNumber: number | undefined;
+        if (name === "code-review") {
+          const tokens = args.trim().split(/\s+/).filter((token) => token.length > 0);
+          const unknownTokens: string[] = [];
+          for (let index = 0; index < tokens.length; index++) {
+            const token = tokens[index];
+            if (token === "--full") {
+              fullReview = true;
+              continue;
+            }
+            if (token === "--nits") {
+              nitsReview = true;
+              continue;
+            }
+            if (token === "--quick") {
+              quickReview = true;
+              continue;
+            }
+            if (token === "--deep") {
+              deepReview = true;
+              continue;
+            }
+            if (token === "--fix") {
+              fixReview = true;
+              continue;
+            }
+            if (token === "--pr") {
+              const value = tokens[index + 1];
+              const parsed = value === undefined ? NaN : Number(value);
+              if (!Number.isInteger(parsed) || parsed < 1) {
+                ctx.ui.notify("/code-review --pr requires a positive PR number, e.g. /code-review --pr 123.", "warning");
+                return;
+              }
+              prNumber = parsed;
+              index++;
+              continue;
+            }
+            unknownTokens.push(token);
+          }
+          if (unknownTokens.length > 0) {
+            ctx.ui.notify("/code-review accepts only --quick, --deep, --full, --nits, --fix, and --pr <n>; it reviews the current branch against local main.", "warning");
+            return;
+          }
+          if (fixReview && (quickReview || deepReview || fullReview || nitsReview || prNumber !== undefined)) {
+            ctx.ui.notify("/code-review --fix cannot be combined with --quick, --deep, --full, --nits, or --pr <n>; run it alone after a completed review.", "warning");
+            return;
+          }
+          if (quickReview && deepReview) {
+            ctx.ui.notify("/code-review --quick and --deep are mutually exclusive; --quick runs only the code-reviewer lens, --deep runs the full reviewer set with per-finding history lookups.", "warning");
+            return;
+          }
         }
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
         }
         if (notifyIfReviewIsInProgress(ctx)) return;
+        reviewNitsEnabled = nitsReview;
+        reviewDeepEnabled = deepReview;
+
+        if (name === "code-review" && fixReview) {
+          const completed = reviewTodoState
+            && !reviewTodoState.active
+            && reviewTodoState.outcome === "complete"
+            && reviewTodoState.scope
+            ? reviewTodoState
+            : undefined;
+          if (!completed?.scope) {
+            ctx.ui.notify("No completed review to fix; run /code-review first.", "warning");
+            return;
+          }
+          if (completed.findingsCount === 0) {
+            ctx.ui.notify("Last review reported no findings to fix.", "info");
+            return;
+          }
+          const fixScope = completed.scope;
+          const fixMessage = [
+            "[pi-code-review] Apply review fixes.",
+            `Branch ${fixScope.branch ?? "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
+            `Changed files: ${fixScope.changedFiles.join(", ")}.`,
+            "Apply each validated fix from the last completed review report (suggestion blocks and the concrete fix directions under Findings) to the working tree. Keep fixes unstaged; do not commit.",
+            "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
+            "Review the unstaged result with plain `git diff` before finishing.",
+          ].join("\n");
+          try {
+            const dispatch = pi.sendUserMessage(fixMessage) as unknown as Promise<void> | undefined;
+            if (typeof dispatch?.then === "function") {
+              dispatch.catch((error) => ctx.ui.notify(`Review fix dispatch failed: ${error instanceof Error ? error.message : String(error)}`, "error"));
+            }
+          } catch (error) {
+            ctx.ui.notify(`Unable to start review fixes: ${error instanceof Error ? error.message : String(error)}`, "error");
+          }
+          return;
+        }
 
         let mode: ReviewTodoMode = "full";
         let agent: ReviewAgentName | undefined;
@@ -1726,11 +2206,30 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             return;
           }
           mode = "single";
+        } else if (quickReview) {
+          mode = "single";
+          agent = "code-reviewer";
         }
+
+        const setupRepoRoot = resolveRepoRoot(ctx.cwd);
+        const setupThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
+        let setupBranch: string | undefined;
+        try {
+          setupBranch = execFileSync("git", ["branch", "--show-current"], { cwd: setupRepoRoot, encoding: "utf8" }).trim() || undefined;
+        } catch {
+          setupBranch = undefined;
+        }
+        if (setupBranch !== undefined && setupBranch !== "main") {
+          const setupTiers: readonly ReviewAgentTier[] = mode === "single"
+            ? [REVIEW_AGENT_SPECS.find((spec) => spec.name === agent)?.tier ?? "reviewer"]
+            : ["reviewer", "light"];
+          await ensureReviewModelSetup(ctx, setupRepoRoot, setupTiers, setupThinking);
+        }
+        ctx.ui.notify(reviewRoutingNotice(setupRepoRoot, setupThinking), "info");
 
         let preparedReview: ReturnType<typeof prepareReview>;
         try {
-          preparedReview = prepareReview(ctx, mode, agent);
+          preparedReview = prepareReview(ctx, mode, agent, fullReview, prNumber);
         } catch (error) {
           reviewScopeGuardActive = false;
           activeReviewScope = undefined;
@@ -1738,6 +2237,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             `Unable to prepare code review: ${error instanceof Error ? error.message : String(error)}`,
             "error",
           );
+          return;
+        }
+
+        if (preparedReview.kind === "skip") {
+          ctx.ui.notify(preparedReview.message, "info");
           return;
         }
 
@@ -1788,4 +2292,26 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
   registerReviewCommand("code-review");
   registerReviewCommand("code-review-one");
+
+  pi.registerCommand("code-review-feedback", {
+    description: "Record whether a review finding was fixed, wrong, intentional, or wontfix",
+    handler: async (args, ctx) => {
+      const parsed = parseReviewFeedbackArgs(args);
+      if ("error" in parsed) {
+        ctx.ui.notify(parsed.error, "warning");
+        return;
+      }
+      const repoRoot = resolveRepoRoot(ctx.cwd);
+      try {
+        const entry = appendReviewFeedback(repoRoot, parsed.lens, parsed.outcome);
+        ensureGitExclude(repoRoot);
+        ctx.ui.notify(`Recorded ${entry.lens} as ${entry.outcome} in ${REVIEW_FEEDBACK_RELATIVE_PATH}.`, "info");
+      } catch (error) {
+        ctx.ui.notify(
+          `Unable to record review feedback: ${error instanceof Error ? error.message : String(error)}`,
+          "error",
+        );
+      }
+    },
+  });
 }
