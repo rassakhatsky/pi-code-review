@@ -58,4 +58,17 @@ describe("review feedback", () => {
     expect(summary).toContain("comment-analyzer: 1/5 accepted");
     expect(summary).not.toContain("finding-");
   });
+
+  test("counts intentional as accepted and wontfix as dismissed", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-"));
+    appendReviewFeedback(repoRoot, "comment-analyzer", "intentional");
+    appendReviewFeedback(repoRoot, "comment-analyzer", "wontfix");
+    appendReviewFeedback(repoRoot, "comment-analyzer", "fixed");
+    appendReviewFeedback(repoRoot, "code-reviewer", "intentional");
+    appendReviewFeedback(repoRoot, "code-reviewer", "wrong");
+
+    const summary = readReviewFeedbackSummary(repoRoot);
+    expect(summary).toContain("comment-analyzer: 2/3 accepted");
+    expect(summary).toContain("code-reviewer: 1/2 accepted");
+  });
 });
