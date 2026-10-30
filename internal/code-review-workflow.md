@@ -1,12 +1,15 @@
 # Local code review workflow for Pi
 
-Review the checked-out branch against the local `main` branch. Everything is local: use only the repository, local Git history, and available local Pi tools. Do not use GitHub, `gh`, pull-request metadata, web requests, or external issue trackers.
+Assume all tools work. Do not test tools or make exploratory calls; every tool call needs a purpose. State this in every subagent task.
+
+Review the checked-out branch against the local `main` branch. Everything is local: use only the repository, local Git history, and available local Pi tools. Do not call `gh`, GitHub, or the network during the review; consume only the PR context the extension injects, if any.
 
 The appended user message may contain `Single-agent: <name>`. In that mode, run only the named reviewer. Otherwise, run the full reviewer set. The `/code-review` command bootstraps generation-specific reviewer definitions under `.pi/agents/pi-code-review/`, gives them unique runtime names, and includes a runtime-name-to-checklist-ID mapping. Use those exact runtime names for subagent calls and the stable IDs below for `review_todo`.
 
 ## Core behavior
 
 - Review only the committed branch diff from `main...HEAD`.
+- If the resolved scope contains a `BEGIN NEW COMMITS DIFF` block, this is a re-review: prioritize that new-commits diff; re-report earlier findings only if still present in the changed files.
 - Do not include staged, unstaged, or untracked working-tree changes.
 - Require the local `main` branch; do not discover or substitute another baseline.
 - Do not switch branches, rewrite history, fetch, or modify the repository.
@@ -92,6 +95,7 @@ Create a concise summary of the local changes covering:
 - risky areas
 - changed subsystems
 - that the scope is the committed `main...HEAD` diff
+- if the resolved scope contains a `PR context` block, the PR title and body; PR intent is provided by the extension, so treat it as author intent, not ground truth
 
 Include the current branch, local `main`, merge-base, and `HEAD` SHA. Reuse this summary in later reviewer prompts.
 
@@ -128,11 +132,15 @@ In the assistant reply, invoke `subagent` with the file path, `context: "fresh"`
 
 ### 6. Validation pass for each unique issue
 
+$DEEP_MODE_DIRECTIVE
+
 Deduplicate overlapping findings across the specialized passes.
 
 For each remaining unique issue, run a focused validation pass. Prefer parallel subagents when available. When relevant, prefer the generation-specific runtime agent mapped to the issue's stable checklist ID (for example, use the runtime name mapped to `type-design-analyzer` for typing/design issues or to `silent-failure-hunter` for hidden-failure claims). Never invoke a stable checklist ID as the `agent` name or substitute another agent for the mapped runtime name.
 
 A parent turn may issue only one top-level `subagent` call. For multiple focused validations, validate the findings manually and serially in the parent session using the supplied committed diff or `review_diff`; use one direct foreground call only for a single validation. The file-backed workflow supports only the six fixed reviewer passes and is not a focused-validation task dispatcher. If a validation call is rejected because another foreground call is active, keep the active call, do not abort it, and validate the remaining issue directly in the main session after it settles.
+
+<!-- shortcut: per-finding validation stays serial in parent; upgrade to a second runs.all validation workflow when Pi allows more than one top-level subagent call per parent turn (see plan.md 3.3). -->
 
 Validation rules:
 
@@ -154,7 +162,7 @@ Use this focused Conventional Comments vocabulary:
 - `issue (blocking)`: a validated correctness, security, regression, or applicable-rule problem that should be resolved before acceptance.
 - `issue (non-blocking)`: a validated problem that is safe to defer. State why deferral is safe.
 - `suggestion (non-blocking)`: a concrete improvement with a clear benefit, but no current defect.
-- `nitpick (non-blocking)`: a trivial preference-based request. Never use `blocking` with `nitpick`.
+- `nitpick (non-blocking)`: a trivial preference-based request. Never use `blocking` with `nitpick`. Nitpicks are omitted by default; include them only when nitpicks mode is enabled for this review.
 - `todo (blocking)`: a small, necessary change required before acceptance.
 - `note (non-blocking)`: useful context that requires no action.
 
@@ -174,6 +182,8 @@ Explicitly filter out these false positives:
 
 Always report the review in this structure. Keep the visible checklist and the report synchronized; do not claim a clean or complete review while a required checklist item remains pending or blocked.
 
+When completing the `report` checklist row, pass `detail` as the decimal count of comments listed under **Findings** (both blocking and non-blocking `issue`/`todo` comments; `0` when none) — a plain number such as `7` (a short `7 findings` suffix is also accepted). The extension persists that count so an unchanged re-review can report how many findings stand.
+
 1. **Code overview**
    - short summary of what changed
    - `main...HEAD` review baseline
@@ -182,7 +192,7 @@ Always report the review in this structure. Keep the visible checklist and the r
    - the extension-resolved `main...HEAD` scope and diff delivery (`inline` or `review_diff` per-file); list any additional Git history commands actually used, rather than rerunning the full diff just to populate this checklist
    - a row for each specialized pass by name (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`), with delegation status and outcome: issues found, no issues, not applicable, or manual fallback
    - any unavailable or failed reviewer, including its terminal state, exact reason returned by the foreground result, and the manual fallback used; if no reason was exposed, say so explicitly
-   - targeted commands or tests run, if any
+   - targeted commands or tests actually run, plus one sentence stating what those checks would *not* catch; if none ran, say what would have been worth running
    - the final checklist state: all required items completed, or the exact blocked/incomplete items and their diagnostic details
 3. **Findings**
 4. **Optional feedback** — include only when validated non-blocking comments remain
@@ -196,6 +206,8 @@ Put blocking comments before non-blocking comments. Present each comment in this
    The changed branch treats an empty-but-valid value as missing, so ...
    Suggested fix: ...
 ```
+
+For a self-contained fix that is at most 5 lines and fully resolves the issue once applied, replace the prose `Suggested fix:` line with a fenced `suggestion` block containing the exact replacement (GitHub-compatible and copy-pasteable locally). Larger fixes stay prose. Never emit a suggestion block unless applying it fully fixes the issue.
 
 The first line must be exactly `<label> (<blocking|non-blocking>): <subject>`. Keep the subject concise and actionable. Put the local location, category, and confidence on the next line. Use the discussion for the concrete evidence, impact or reproduction, and fix direction. Do not repeat the label in the discussion.
 
@@ -219,6 +231,8 @@ When the user message contains `Single-agent: <name>`, skip the full parallel fa
 
 ## High-signal standard
 
+$NITS_MODE_DIRECTIVE
+
 Flag findings only when one of these is true:
 
 - the code will fail to parse, compile, or type-check
@@ -233,4 +247,4 @@ Do **not** flag as issues:
 - vague maintainability suggestions
 - “possible” issues without proof
 
-A style preference may appear only as `nitpick (non-blocking)` when it is unusually useful, precise, local to changed code, and not something automated tooling already enforces. Never manufacture a nitpick to fill the optional section.
+When nitpicks are enabled, a style preference may appear only as `nitpick (non-blocking)` when it is unusually useful, precise, local to changed code, and not something automated tooling already enforces. Never manufacture a nitpick to fill the optional section.

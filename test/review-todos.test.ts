@@ -10,6 +10,8 @@ import {
   recordReviewTodoFailure,
   restoreReviewTodoState,
   restoreReviewTodoStateResult,
+  reviewFindingsCount,
+  publishedReviewFindingsCount,
   reviewTodoStateNeedsPersistence,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
@@ -63,6 +65,60 @@ describe("review todo persistence", () => {
     expect(state.scope).toEqual(scope);
     expect(restored).toEqual(state);
     expect(restored?.scope).not.toBe(state.scope);
+  });
+
+  test("stores and restores the reported findings count", () => {
+    const state = createReviewTodoState("full", undefined, scope, 123);
+    const counted = { ...state, findingsCount: 3 };
+
+    expect(restoreReviewTodoState(contextWithState(counted))).toEqual(counted);
+  });
+
+  test("rejects malformed findings counts", () => {
+    const state = createReviewTodoState("full", undefined, scope, 123);
+    for (const findingsCount of [-1, 1.5, "3", null]) {
+      const result = restoreReviewTodoStateResult(contextWithState({ ...state, findingsCount }));
+      expect(result.kind).toBe("corrupt");
+    }
+  });
+
+  test("derives the findings count only from a decimal report detail", () => {
+    const stateWith = (detail: string | undefined) => {
+      const state = createReviewTodoState("full", undefined, scope, 123);
+      return {
+        ...state,
+        items: state.items.map((item) => item.id === "report" && detail !== undefined ? { ...item, detail } : item),
+      };
+    };
+    expect(reviewFindingsCount(stateWith(undefined))).toBeUndefined();
+    expect(reviewFindingsCount(stateWith("2"))).toBe(2);
+    expect(reviewFindingsCount(stateWith("  3  "))).toBe(3);
+    expect(reviewFindingsCount(stateWith("0 findings"))).toBe(0);
+    expect(reviewFindingsCount(stateWith("3 findings"))).toBe(3);
+    for (const bad of ["", "abc", "3.5", "-1", "none", "3  findings  extra"]) {
+      expect(reviewFindingsCount(stateWith(bad))).toBeUndefined();
+    }
+  });
+
+  test("recognizes the published structured report", () => {
+    const report = (findings: string) => [
+      "## Code overview",
+      "summary",
+      "## Findings",
+      "```text",
+      findings,
+      "```",
+      "## Optional feedback",
+      "```text",
+      "1. suggestion (non-blocking): ignored here",
+      "```",
+    ].join("\n");
+
+    expect(publishedReviewFindingsCount(report("1. issue (blocking): a\n\n2. todo (non-blocking): b"))).toBe(2);
+    expect(publishedReviewFindingsCount("**Findings**\n\n1. issue (blocking): a\n\n**Optional feedback**\n\n1. suggestion (non-blocking): b")).toBe(1);
+    expect(publishedReviewFindingsCount(report("No issues found. Checked for bugs and AGENTS.md compliance."))).toBe(0);
+    expect(publishedReviewFindingsCount("## Findings\n\nOnly prose.")).toBeUndefined();
+    expect(publishedReviewFindingsCount("## Code overview\nnothing")).toBeUndefined();
   });
 
   test("reports malformed persisted scopes instead of treating them as missing", () => {

@@ -90,6 +90,41 @@ describe("code review workflow delegation", () => {
     expect(() => new AsyncFunction(workflowScript)).not.toThrow();
   });
 
+  test("defaults to dropping nitpicks unless --nits is enabled", () => {
+    expect(workflow).toContain("$NITS_MODE_DIRECTIVE");
+    expect(workflow).toContain("Nitpicks are omitted by default");
+    expect(workflow).toContain("When nitpicks are enabled");
+  });
+
+  test("supports --deep bounded-history lookup per finding", () => {
+    expect(workflow).toContain("$DEEP_MODE_DIRECTIVE");
+    expect(workflow).toContain("Validation pass for each unique issue");
+  });
+
+  test("defines nothing about fix mode in the review workflow prompt", () => {
+    // Fix turns are dispatched as plain user messages, so the workflow prompt is never injected for them.
+    expect(workflow).not.toContain("Fix mode (--fix)");
+  });
+
+  test("instructs incremental re-review and reports the findings count", () => {
+    expect(workflow).toContain("BEGIN NEW COMMITS DIFF");
+    expect(workflow).toContain("prioritize that new-commits diff");
+    expect(workflow).toContain("re-report earlier findings only if still present");
+    expect(workflow).toContain("pass `detail` as the decimal count of comments listed under **Findings**");
+  });
+
+  test("specifies committable suggestion blocks for small self-contained fixes", () => {
+    expect(workflow).toContain("at most 5 lines");
+    expect(workflow).toContain("fenced `suggestion` block");
+    expect(workflow).toContain("Never emit a suggestion block unless applying it fully fixes the issue.");
+  });
+
+  test("treats extension-provided PR context as author intent, not ground truth", () => {
+    expect(workflow).toContain("PR intent is provided by the extension");
+    expect(workflow).toContain("treat it as author intent, not ground truth");
+    expect(workflow).toContain("PR context");
+  });
+
   test("declares review guard topics that are explicitly out of scope", () => {
     expect(workflow).toContain("explicitly **out of scope**");
     expect(workflow).toContain("git branch");

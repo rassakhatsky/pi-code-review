@@ -24,6 +24,13 @@ export interface ReviewTodoScope {
   readonly changedFiles: readonly string[];
 }
 
+/** Intent flags captured so an unchanged-diff skip never reuses a review run under different flags. */
+export interface ReviewIntent {
+  nits: boolean;
+  deep: boolean;
+  prNumber?: number;
+}
+
 export interface ReviewTodoItem {
   id: string;
   label: string;
@@ -43,6 +50,10 @@ export interface ReviewTodoState {
   updatedAt: number;
   completedAt?: number;
   outcome?: ReviewTodoOutcome;
+  /** Findings reported by the last completed review, used by the unchanged-diff skip. */
+  findingsCount?: number;
+  /** Intent flags of the review run; missing (legacy) means a plain full review. */
+  reviewIntent?: ReviewIntent;
 }
 
 const MAX_TUI_DETAIL_CHARS = 500;
@@ -74,7 +85,7 @@ export const REVIEW_TODO_PARAMS = Type.Union([
 
 export type ReviewTodoParams = Static<typeof REVIEW_TODO_PARAMS>;
 
-const REVIEW_AGENT_NAMES = [
+export const REVIEW_AGENT_NAMES = [
   "code-reviewer",
   "code-simplifier",
   "comment-analyzer",
@@ -269,7 +280,8 @@ export function invalidateReviewTodoState(state: ReviewTodoState, now = Date.now
  * Treat a cleanly finished review turn as completion of checklist work the
  * model did not explicitly update. Preserve blocked and skipped rows so a
  * reported coverage problem still produces an incomplete terminal state.
- * The report row is never implicit: publication must be recorded explicitly.
+ * The report row is only completed explicitly or by
+ * publishedReviewFindingsCount() recognizing the final message.
  */
 export function completeSuccessfulReviewTodoState(state: ReviewTodoState, now = Date.now()): ReviewTodoState {
   const hasUnresolvedNonBlockedRows = state.items.some((item) =>
@@ -582,6 +594,24 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
     hasCompletedAt
     && (typeof value.completedAt !== "number" || !Number.isFinite(value.completedAt))
   ) return undefined;
+  const hasFindingsCount = Object.prototype.hasOwnProperty.call(value, "findingsCount");
+  if (
+    hasFindingsCount
+    && (!Number.isSafeInteger(value.findingsCount) || (value.findingsCount as number) < 0)
+  ) return undefined;
+  const hasReviewIntent = Object.prototype.hasOwnProperty.call(value, "reviewIntent");
+  let reviewIntent: ReviewIntent | undefined;
+  if (hasReviewIntent) {
+    const intent = value.reviewIntent;
+    if (!isRecord(intent) || typeof intent.nits !== "boolean" || typeof intent.deep !== "boolean") return undefined;
+    const hasPr = Object.prototype.hasOwnProperty.call(intent, "prNumber");
+    if (hasPr && (!Number.isInteger(intent.prNumber) || (intent.prNumber as number) < 1)) return undefined;
+    reviewIntent = {
+      nits: intent.nits,
+      deep: intent.deep,
+      ...(typeof intent.prNumber === "number" ? { prNumber: intent.prNumber as number } : {}),
+    };
+  }
 
   const items: ReviewTodoItem[] = [];
   for (const item of value.items) {
@@ -610,7 +640,42 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
     updatedAt: value.updatedAt,
     ...(hasCompletedAt ? { completedAt: value.completedAt as number } : {}),
     ...(hasOutcome ? { outcome: value.outcome as ReviewTodoOutcome } : {}),
+    ...(hasFindingsCount ? { findingsCount: value.findingsCount as number } : {}),
+    ...(reviewIntent ? { reviewIntent } : {}),
   };
+}
+
+export function reviewIntentMatches(a?: ReviewIntent, b?: ReviewIntent): boolean {
+  return (a?.nits ?? false) === (b?.nits ?? false)
+    && (a?.deep ?? false) === (b?.deep ?? false)
+    && (a?.prNumber ?? undefined) === (b?.prNumber ?? undefined);
+}
+
+export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): number | undefined {
+  const detail = state.items.find((item) => item.id === "report")?.detail;
+  if (detail === undefined) return undefined;
+  // shortcut: tolerant of a short prose suffix ("3 findings") because the model authors free-form detail; still rejects decimals/negatives.
+  const match = detail.trim().match(/^(\d+)(?:\s+(?:findings?|issues?|todos?))?$/i);
+  if (!match) return undefined;
+  const count = Number(match[1]);
+  return Number.isSafeInteger(count) ? count : undefined;
+}
+
+/**
+ * Findings count when `text` is the structured report mandated by the review
+ * workflow. The report is normally published as the final assistant message,
+ * where the model can no longer call review_todo, so this lets settlement
+ * record the report row without trusting an arbitrary final message.
+ */
+export function publishedReviewFindingsCount(text: string): number | undefined {
+  const header = /^(?:#{1,6}[ \t]+|\*\*)Findings(?:\*\*)?[ \t]*$/im.exec(text);
+  if (!header) return undefined;
+  const rest = text.slice(header.index + header[0].length);
+  const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);
+  const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
+  if (/No issues found\.\s*Checked for bugs and AGENTS\.md compliance\./i.test(section)) return 0;
+  const entries = section.match(/^\s*\d+\.[ \t]+(?:issue|todo)[ \t]*\((?:blocking|non-blocking)\)/gim);
+  return entries ? entries.length : undefined;
 }
 
 function reviewTodoIcon(status: ReviewTodoStatus): string {
