@@ -1193,6 +1193,53 @@ describe("code review extension foreground lifecycle", () => {
     }
   });
 
+  test("renders reviewer and light tiers with their own models", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = {
+      PI_REVIEW_MODEL: process.env.PI_REVIEW_MODEL,
+      PI_REVIEW_THINKING: process.env.PI_REVIEW_THINKING,
+      PI_REVIEW_MODEL_REVIEWER: process.env.PI_REVIEW_MODEL_REVIEWER,
+      PI_REVIEW_THINKING_REVIEWER: process.env.PI_REVIEW_THINKING_REVIEWER,
+      PI_REVIEW_MODEL_LIGHT: process.env.PI_REVIEW_MODEL_LIGHT,
+      PI_REVIEW_THINKING_LIGHT: process.env.PI_REVIEW_THINKING_LIGHT,
+    };
+    process.env.PI_REVIEW_MODEL = "legacy-model";
+    process.env.PI_REVIEW_THINKING = "low";
+    process.env.PI_REVIEW_MODEL_REVIEWER = "reviewer-model";
+    process.env.PI_REVIEW_THINKING_REVIEWER = "xhigh";
+    process.env.PI_REVIEW_MODEL_LIGHT = "light-model";
+    process.env.PI_REVIEW_THINKING_LIGHT = "minimal";
+
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      await startReviewTurn(harness, "code-review", "", context);
+
+      const state = harness.appendedStates.at(-1);
+      if (!state?.generation) throw new Error("The review state did not retain its generation.");
+      const generationKey = createHash("sha256").update(state.generation).digest("hex");
+      const agentDir = join(repoRoot, ".pi/agents/pi-code-review", generationKey);
+      const content = (index: number) =>
+        readFileSync(join(agentDir, `pcr-${generationKey.slice(0, 32)}-${index}.md`), "utf8");
+
+      for (const index of [1, 5, 6]) {
+        expect(content(index)).toContain('model: "reviewer-model"');
+        expect(content(index)).toContain('thinking: "xhigh"');
+      }
+      for (const index of [2, 3, 4]) {
+        expect(content(index)).toContain('model: "light-model"');
+        expect(content(index)).toContain('thinking: "minimal"');
+      }
+
+      await finishReviewTurn(harness, context);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   test("prunes stale reviewer generation directories when a review settles", async () => {
     const { repoRoot } = createReviewRepository();
     const agentRoot = join(repoRoot, ".pi/agents/pi-code-review");
