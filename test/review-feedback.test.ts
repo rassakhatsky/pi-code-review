@@ -1,0 +1,41 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  appendReviewFeedback,
+  parseReviewFeedbackArgs,
+  readReviewFeedbackSummary,
+} from "../internal/review-feedback.ts";
+
+describe("review feedback", () => {
+  test("parses lens and outcome args", () => {
+    expect(parseReviewFeedbackArgs("comment-analyzer fixed")).toEqual({
+      lens: "comment-analyzer",
+      outcome: "fixed",
+    });
+    expect(parseReviewFeedbackArgs("3 wrong")).toEqual({ lens: "finding-3", outcome: "wrong" });
+    expect("error" in parseReviewFeedbackArgs("comment-analyzer bogus")).toBe(true);
+    expect("error" in parseReviewFeedbackArgs("bogus-lens fixed")).toBe(true);
+    expect("error" in parseReviewFeedbackArgs("only-one-token")).toBe(true);
+  });
+
+  test("summarizes per-lens accuracy after enough entries", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-"));
+    expect(readReviewFeedbackSummary(repoRoot)).toBeUndefined();
+
+    appendReviewFeedback(repoRoot, "comment-analyzer", "fixed");
+    appendReviewFeedback(repoRoot, "comment-analyzer", "wrong");
+    // Below the 5-entry threshold: still hidden from the review prompt.
+    expect(readReviewFeedbackSummary(repoRoot)).toBeUndefined();
+
+    appendReviewFeedback(repoRoot, "comment-analyzer", "wrong");
+    appendReviewFeedback(repoRoot, "comment-analyzer", "wrong");
+    appendReviewFeedback(repoRoot, "comment-analyzer", "wrong");
+    appendReviewFeedback(repoRoot, "code-reviewer", "fixed");
+
+    const summary = readReviewFeedbackSummary(repoRoot);
+    expect(summary).toContain("comment-analyzer: 1/5 accepted");
+    expect(summary).toContain("code-reviewer: 1/1 accepted");
+  });
+});

@@ -1,0 +1,98 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+export const REVIEW_FEEDBACK_RELATIVE_PATH = ".pi/code-review-feedback.jsonl";
+export const REVIEW_FEEDBACK_SUMMARY_MIN_ENTRIES = 5;
+
+export const REVIEW_FEEDBACK_OUTCOMES = ["fixed", "wrong", "intentional", "wontfix"] as const;
+export type ReviewFeedbackOutcome = (typeof REVIEW_FEEDBACK_OUTCOMES)[number];
+
+export const REVIEW_FEEDBACK_LENSES = [
+  "code-reviewer",
+  "code-simplifier",
+  "comment-analyzer",
+  "pr-test-analyzer",
+  "silent-failure-hunter",
+  "type-design-analyzer",
+] as const;
+
+export type ReviewFeedbackEntry = {
+  at: string;
+  lens: string;
+  outcome: ReviewFeedbackOutcome;
+};
+
+function isFeedbackOutcome(value: string): value is ReviewFeedbackOutcome {
+  return (REVIEW_FEEDBACK_OUTCOMES as readonly string[]).includes(value);
+}
+
+export function parseReviewFeedbackArgs(args: string):
+  | { lens: string; outcome: ReviewFeedbackOutcome }
+  | { error: string } {
+  const tokens = args.trim().split(/\s+/).filter((token) => token.length > 0);
+  if (tokens.length !== 2) {
+    return { error: "Usage: /code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>." };
+  }
+  const [rawLens, rawOutcome] = tokens as [string, string];
+  const outcome = rawOutcome.toLowerCase();
+  if (!isFeedbackOutcome(outcome)) {
+    return { error: `Unknown outcome "${rawOutcome}". Use one of: ${REVIEW_FEEDBACK_OUTCOMES.join(", ")}.` };
+  }
+  const lens = rawLens.toLowerCase();
+  if ((REVIEW_FEEDBACK_LENSES as readonly string[]).includes(lens)) return { lens, outcome };
+  if (/^[1-9]\d*$/.test(lens)) return { lens: `finding-${lens}`, outcome };
+  return {
+    error: `Unknown lens "${rawLens}". Use one of: ${REVIEW_FEEDBACK_LENSES.join(", ")}, or a finding number.`,
+  };
+}
+
+export function appendReviewFeedback(
+  repoRoot: string,
+  lens: string,
+  outcome: ReviewFeedbackOutcome,
+  now = new Date().toISOString(),
+): ReviewFeedbackEntry {
+  const entry: ReviewFeedbackEntry = { at: now, lens, outcome };
+  const path = join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH);
+  mkdirSync(dirname(path), { recursive: true });
+  appendFileSync(path, `${JSON.stringify(entry)}\n`, "utf8");
+  return entry;
+}
+
+// Accepted = the lens produced signal worth acting on (fixed or intentional).
+// Wrong + wontfix count as dismissed noise.
+export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_FEEDBACK_SUMMARY_MIN_ENTRIES): string | undefined {
+  const path = join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH);
+  if (!existsSync(path)) return undefined;
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+  const totals = new Map<string, { accepted: number; total: number }>();
+  let entries = 0;
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as Partial<ReviewFeedbackEntry>;
+      if (typeof parsed.lens !== "string" || !isFeedbackOutcome(parsed.outcome ?? "")) continue;
+      const bucket = totals.get(parsed.lens) ?? { accepted: 0, total: 0 };
+      bucket.total += 1;
+      if (parsed.outcome === "fixed" || parsed.outcome === "intentional") bucket.accepted += 1;
+      totals.set(parsed.lens, bucket);
+      entries += 1;
+    } catch {
+      continue;
+    }
+  }
+  if (entries < minEntries) return undefined;
+  const lines = [...totals.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([lens, { accepted, total }]) => `- ${lens}: ${accepted}/${total} accepted`);
+  return [
+    `Feedback signal (local outcome log, ${entries} entries; down-weight consistently dismissed lenses):`,
+    ...lines,
+  ].join("\n");
+}
