@@ -1933,13 +1933,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             return;
           }
         }
-        reviewNitsEnabled = nitsReview;
-        reviewDeepEnabled = deepReview;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
         }
         if (notifyIfReviewIsInProgress(ctx)) return;
+        reviewNitsEnabled = nitsReview;
+        reviewDeepEnabled = deepReview;
 
         if (name === "code-review" && fixReview) {
           const completed = reviewTodoState

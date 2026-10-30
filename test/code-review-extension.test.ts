@@ -574,6 +574,24 @@ describe("code review extension foreground lifecycle", () => {
     expect(reviewSystemPrompt).not.toContain("$NITS_MODE_DIRECTIVE");
   });
 
+  test("a rejected review does not leak --nits/--deep flags into the next review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const busyContext = createReviewContext(repoRoot, harness, undefined, () => false);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+
+    await command.handler("--nits --deep", busyContext);
+    expect(harness.sentMessages).toHaveLength(0);
+
+    const context = createReviewContext(repoRoot, harness);
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({ prompt, systemPrompt: "base system" }, context);
+    const reviewSystemPrompt = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
+    expect(reviewSystemPrompt).toContain("Nitpicks are disabled for this review");
+    expect(reviewSystemPrompt).toContain("Deep mode is disabled for this review");
+  });
+
   test("/code-review --quick runs only the code-reviewer lens", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
