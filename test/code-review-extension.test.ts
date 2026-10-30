@@ -21,9 +21,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import codeReviewExtension, {
+  MAX_INLINE_PR_BODY_CHARS,
   REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
   REVIEW_PROMPT_DISPATCH_TIMEOUT_MS,
   REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS,
+  truncatePrBodyForPrompt,
   writeReviewAgentAssetIfChanged,
 } from "../extensions/code-review/index.ts";
 import {
@@ -560,6 +562,17 @@ describe("code review extension foreground lifecycle", () => {
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;
     }
+  });
+
+  test("truncates long PR bodies for the review prompt", () => {
+    const short = "x".repeat(100);
+    expect(truncatePrBodyForPrompt(short)).toBe(short);
+
+    const long = "y".repeat(MAX_INLINE_PR_BODY_CHARS + 1000);
+    const truncated = truncatePrBodyForPrompt(long);
+    expect(truncated.length).toBeLessThan(long.length);
+    expect(truncated.startsWith(long.slice(0, MAX_INLINE_PR_BODY_CHARS))).toBe(true);
+    expect(truncated).toContain("truncated from");
   });
 
   test("/code-review --nits enables the nitpick lane in the workflow prompt", async () => {

@@ -58,6 +58,7 @@ const REVIEW_WORKFLOW_VERSION = "2026-09-24T16:11:10Z";
 const SUBAGENT_CALL_IN_PROGRESS_DIAGNOSTIC = "Rejected: a subagent call is already in progress.";
 const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
 const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
+export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
 export const REVIEW_PROMPT_DISPATCH_TIMEOUT_MS = 6_000;
 export const REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS = 5_000;
@@ -527,6 +528,11 @@ function collectPullRequestContext(repoRoot: string, prNumber: number) {
   }
 }
 
+export function truncatePrBodyForPrompt(body: string): string {
+  if (body.length <= MAX_INLINE_PR_BODY_CHARS) return body;
+  return `${body.slice(0, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${body.length} chars)`;
+}
+
 function resolveReviewScope(repoRoot: string, prNumber?: number): ReviewScope {
   const branch = runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
   const mainSha = runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
@@ -599,7 +605,7 @@ function formatReviewScope(scope: ReviewScope) {
           : []),
         `PR context (author intent, not ground truth): #${scope.prNumber}`,
         ...(scope.prTitle ? [`Title: ${scope.prTitle}`] : []),
-        ...(scope.prBody ? ["Body:", scope.prBody] : []),
+        ...(scope.prBody ? ["Body:", truncatePrBodyForPrompt(scope.prBody)] : []),
       ]
       : []),
     "Committed diff stat:",
