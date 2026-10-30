@@ -10,6 +10,7 @@ import {
   recordReviewTodoFailure,
   restoreReviewTodoState,
   restoreReviewTodoStateResult,
+  reviewFindingsCount,
   reviewTodoStateNeedsPersistence,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
@@ -77,6 +78,22 @@ describe("review todo persistence", () => {
     for (const findingsCount of [-1, 1.5, "3", null]) {
       const result = restoreReviewTodoStateResult(contextWithState({ ...state, findingsCount }));
       expect(result.kind).toBe("corrupt");
+    }
+  });
+
+  test("derives the findings count only from a decimal report detail", () => {
+    const stateWith = (detail: string | undefined) => {
+      const state = createReviewTodoState("full", undefined, scope, 123);
+      return {
+        ...state,
+        items: state.items.map((item) => item.id === "report" && detail !== undefined ? { ...item, detail } : item),
+      };
+    };
+    expect(reviewFindingsCount(stateWith(undefined))).toBeUndefined();
+    expect(reviewFindingsCount(stateWith("2"))).toBe(2);
+    expect(reviewFindingsCount(stateWith("  3  "))).toBe(3);
+    for (const bad of ["", "abc", "3.5", "-1", "3 findings", "none"]) {
+      expect(reviewFindingsCount(stateWith(bad))).toBeUndefined();
     }
   });
 
