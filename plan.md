@@ -80,7 +80,8 @@ Rule: every phase ends with `bun run typecheck && bun test` green + README updat
 - `test/fixtures/evals/`: 3–5 recorded cases (branch + injected known bug + expected finding). Manual runner script (not CI — costs tokens) re-running `/code-review` after prompt edits in `internal/review-agents/`.
 - Start with bugs this package itself shipped and later fixed — git history already has them.
 
-### 3.3 Fresh-context validation fan-out (gap #4)
+### 3.3 Fresh-context validation fan-out (gap #4) ✅
+- Shipped: documented serial-validation limit with a `shortcut:` note at the validation step; no behavior change pending Pi multi-dispatch support.
 - Blocked on Pi: one top-level subagent call per parent turn. Today validation is serial in parent. Track pi-subagents releases; when a second workflow dispatch per turn works, move per-finding validation into a second `runs.all` workflow. No code now — add a `shortcut:` comment at the validation step referencing this plan.
 
 ---
