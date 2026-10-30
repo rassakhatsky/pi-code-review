@@ -597,6 +597,30 @@ describe("code review extension foreground lifecycle", () => {
     }
   });
 
+  test("/code-review --pr omits the base mismatch warning when targeting main", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const binDir = mkdtempSync(join(tmpdir(), "pi-code-review-gh-"));
+    const ghPath = join(binDir, "gh");
+    writeFileSync(
+      ghPath,
+      "#!/bin/sh\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"view\" ] && [ \"$3\" = \"7\" ]; then echo '{\"title\":\"Add PR title\",\"body\":\"PR body text\",\"baseRefName\":\"main\"}'; exit 0; fi\nexit 1\n",
+    );
+    chmodSync(ghPath, 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${previousPath ?? ""}`;
+    try {
+      const prompt = await startReviewTurn(harness, "code-review", "--pr 7", context, false);
+      expect(prompt).toContain("PR context (author intent, not ground truth): #7");
+      expect(prompt).not.toContain("targets main");
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+    }
+  });
+
   test("/code-review --pr warns and continues local-only when gh is unavailable", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
