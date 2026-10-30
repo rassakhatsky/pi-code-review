@@ -641,6 +641,26 @@ describe("code review extension foreground lifecycle", () => {
     }
   });
 
+  test("/code-review --pr includes the gh failure reason in the warning", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const binDir = mkdtempSync(join(tmpdir(), "pi-code-review-gh-"));
+    writeFileSync(join(binDir, "gh"), "#!/bin/sh\necho 'authentication required' >&2\nexit 1\n");
+    chmodSync(join(binDir, "gh"), 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${previousPath ?? ""}`;
+    try {
+      const prompt = await startReviewTurn(harness, "code-review", "--pr 7", context, false);
+      expect(prompt).not.toContain("PR context");
+      expect(harness.notifications.some((notification) => notification.message.includes("Unable to load PR #7 context (authentication required)"))).toBe(true);
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+    }
+  });
+
   test("truncates long PR bodies for the review prompt", () => {
     const short = "x".repeat(100);
     expect(truncatePrBodyForPrompt(short)).toBe(short);

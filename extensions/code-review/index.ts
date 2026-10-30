@@ -157,6 +157,7 @@ type ReviewScope = {
   prBody?: string;
   prBaseRefName?: string;
   prContextAvailable?: boolean;
+  prFailureReason?: string;
 };
 
 type PendingReviewTodoPersistence = {
@@ -506,7 +507,16 @@ function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSha"> & {
     .digest("hex");
 }
 
-function collectPullRequestContext(repoRoot: string, prNumber: number) {
+function prFailureReason(result: { status: number | null; signal: string | null; stderr?: unknown; error?: unknown }, parseError?: unknown): string | undefined {
+  if (result.error instanceof Error) return result.error.message.slice(0, 200);
+  if (result.signal) return `signal ${result.signal}`;
+  const stderr = typeof result.stderr === "string" ? result.stderr.trim() : "";
+  if (stderr) return stderr.slice(0, 200);
+  if (result.status !== 0 && result.status !== null) return `exit ${result.status}`;
+  return parseError instanceof Error ? parseError.message.slice(0, 200) : undefined;
+}
+
+function collectPullRequestContext(repoRoot: string, prNumber: number): { context?: { title?: string; body?: string; baseRefName?: string }; reason?: string } {
   const result = spawnSync("gh", ["pr", "view", String(prNumber), "--json", "title,body,baseRefName"], {
     cwd: repoRoot,
     encoding: "utf8",
@@ -514,17 +524,19 @@ function collectPullRequestContext(repoRoot: string, prNumber: number) {
     maxBuffer: 50 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  if (result.status !== 0) return undefined;
+  if (result.status !== 0) return { reason: prFailureReason(result) };
   try {
     const parsed = JSON.parse(result.stdout);
-    if (!isRecord(parsed)) return undefined;
+    if (!isRecord(parsed)) return { reason: "unparseable response" };
     return {
-      title: typeof parsed.title === "string" ? parsed.title : undefined,
-      body: typeof parsed.body === "string" ? parsed.body : undefined,
-      baseRefName: typeof parsed.baseRefName === "string" ? parsed.baseRefName : undefined,
+      context: {
+        title: typeof parsed.title === "string" ? parsed.title : undefined,
+        body: typeof parsed.body === "string" ? parsed.body : undefined,
+        baseRefName: typeof parsed.baseRefName === "string" ? parsed.baseRefName : undefined,
+      },
     };
-  } catch {
-    return undefined;
+  } catch (error) {
+    return { reason: prFailureReason(result, error) };
   }
 }
 
@@ -560,7 +572,8 @@ function resolveReviewScope(repoRoot: string, prNumber?: number): ReviewScope {
     if (Number.isInteger(count) && count > 0) staleMainCommits = count;
   }
 
-  const prContext = prNumber !== undefined ? collectPullRequestContext(repoRoot, prNumber) : undefined;
+  const prResult = prNumber !== undefined ? collectPullRequestContext(repoRoot, prNumber) : undefined;
+  const prContext = prResult?.context;
 
   return {
     repoRoot,
@@ -578,6 +591,7 @@ function resolveReviewScope(repoRoot: string, prNumber?: number): ReviewScope {
     prBody: prContext?.body,
     prBaseRefName: prContext?.baseRefName,
     prContextAvailable: prContext !== undefined,
+    prFailureReason: prResult?.reason,
   };
 }
 
@@ -976,8 +990,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     }
 
     if (prNumber !== undefined && !scope.prContextAvailable) {
+      const reason = scope.prFailureReason ? ` (${scope.prFailureReason})` : "";
       ctx.ui.notify(
-        `Unable to load PR #${prNumber} context (missing gh CLI, authentication, or PR not found); continuing with the local diff only.`,
+        `Unable to load PR #${prNumber} context${reason}; continuing with the local diff only.`,
         "warning",
       );
     }
