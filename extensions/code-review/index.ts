@@ -44,6 +44,12 @@ import {
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
 } from "../../internal/review-agent-settings.js";
+import {
+  appendReviewFeedback,
+  parseReviewFeedbackArgs,
+  readReviewFeedbackSummary,
+  REVIEW_FEEDBACK_RELATIVE_PATH,
+} from "../../internal/review-feedback.js";
 
 const COMMAND_MARKER = "[pi-code-review]";
 const REVIEW_DIFF_TOOL_NAME = "review_diff";
@@ -58,6 +64,7 @@ export const REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS = 5_000;
 export const REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS = 5_000;
 const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
 const GENERATED_AGENT_EXCLUDE_PATTERN = ".pi/agents/pi-code-review/";
+const REVIEW_FEEDBACK_EXCLUDE_PATTERN = ".pi/code-review-feedback.jsonl";
 const REVIEW_SCOPE_GUARD_BRIDGE_FILENAME = "review-git-scope-guard.ts";
 const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("../../internal/review-git-scope-guard.ts", import.meta.url));
 // Node's fs API has no openat; use libc calls to keep asset operations tied to checked directory handles.
@@ -652,9 +659,9 @@ function ensureGitExclude(repoRoot: string) {
     const excludePath = isAbsolute(gitDir) ? join(gitDir, "info", "exclude") : join(repoRoot, gitDir, "info", "exclude");
     mkdirSync(dirname(excludePath), { recursive: true });
 
-    const entry = `# pi-code-review generated subagents\n${GENERATED_AGENT_EXCLUDE_PATTERN}\n`;
+    const entry = `# pi-code-review generated subagents\n${GENERATED_AGENT_EXCLUDE_PATTERN}\n${REVIEW_FEEDBACK_EXCLUDE_PATTERN}\n`;
     const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
-    if (!existing.includes(GENERATED_AGENT_EXCLUDE_PATTERN)) {
+    if (!existing.includes(GENERATED_AGENT_EXCLUDE_PATTERN) || !existing.includes(REVIEW_FEEDBACK_EXCLUDE_PATTERN)) {
       const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
       writeFileSync(excludePath, `${existing}${prefix}${entry}`);
     }
@@ -1011,12 +1018,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (mode === "single" && !selectedAgent) {
       throw new Error(`Cannot prepare an unknown review agent: ${agent ?? "(missing)"}.`);
     }
-    const details = mode === "single"
+    const feedbackSummary = readReviewFeedbackSummary(repoRoot);
+    const details = (mode === "single"
       ? `Single-agent: ${selectedAgent!.runtimeName}. Stable checklist ID: ${agent}. Run exactly this generated reviewer and no other reviewer.`
       : `Review mode: full. Use these exact runtime subagent names when available (runtime name -> stable checklist item): ${agents.map(({ name, runtimeName }) => `${runtimeName} -> ${name}`).join(", ")}. Review the current branch against local main.`
         + (scope.prContextAvailable && scope.prNumber !== undefined
           ? ` PR context provided by extension for PR #${scope.prNumber}${scope.prTitle ? ` ("${scope.prTitle}")` : ""}; treat as author intent, not ground truth.`
-          : "");
+          : ""))
+      + (feedbackSummary ? `\n${feedbackSummary}` : "");
     const { agentDir } = ensureProjectReviewAgents(ctx, reviewScope, generation, pi.getThinkingLevel());
     return {
       kind: "review",
@@ -2051,4 +2060,26 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
   registerReviewCommand("code-review");
   registerReviewCommand("code-review-one");
+
+  pi.registerCommand("code-review-feedback", {
+    description: "Record whether a review finding was fixed, wrong, intentional, or wontfix",
+    handler: async (args, ctx) => {
+      const parsed = parseReviewFeedbackArgs(args);
+      if ("error" in parsed) {
+        ctx.ui.notify(parsed.error, "warning");
+        return;
+      }
+      const repoRoot = resolveRepoRoot(ctx.cwd);
+      try {
+        const entry = appendReviewFeedback(repoRoot, parsed.lens, parsed.outcome);
+        ensureGitExclude(repoRoot);
+        ctx.ui.notify(`Recorded ${entry.lens} as ${entry.outcome} in ${REVIEW_FEEDBACK_RELATIVE_PATH}.`, "info");
+      } catch (error) {
+        ctx.ui.notify(
+          `Unable to record review feedback: ${error instanceof Error ? error.message : String(error)}`,
+          "error",
+        );
+      }
+    },
+  });
 }

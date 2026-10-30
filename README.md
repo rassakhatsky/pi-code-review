@@ -144,6 +144,15 @@ Two optional tier overrides split the six lenses by role: `PI_REVIEW_MODEL_REVIE
 
 Available agents: `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`
 
+### Record finding outcomes
+
+```text
+/code-review-feedback comment-analyzer fixed
+/code-review-feedback 2 wrong
+```
+
+`/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>` appends one JSON line to `.pi/code-review-feedback.jsonl` (kept out of git via `.git/info/exclude`). After 5 entries, `/code-review` prepends a per-lens accuracy summary (for example `comment-analyzer: 1/6 accepted`, where `fixed` and `intentional` count as accepted) so the orchestrator can down-weight consistently dismissed lenses.
+
 The active review checklist is also available through the model-facing `review_todo` tool. The terminal checklist is persisted with the session, but an active review is intentionally not resumed after restart or session-tree navigation; it is marked incomplete and should be rerun.
 
 ## Requirements
@@ -156,6 +165,7 @@ The active review checklist is also available through the model-facing `review_t
 
 - `/code-review`
 - `/code-review-one`
+- `/code-review-feedback`
 
 ## Development
 
