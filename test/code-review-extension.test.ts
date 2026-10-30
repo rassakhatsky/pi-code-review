@@ -421,6 +421,15 @@ describe("code review extension foreground lifecycle", () => {
     expect(prompt).not.toContain("or pass --pr");
   });
 
+  test("omits the stale-main warning when origin/main is absent", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+    expect(prompt).not.toContain("behind origin/main");
+  });
+
   test("skips an unchanged completed review and reports how many findings stand", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
