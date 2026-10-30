@@ -448,6 +448,34 @@ describe("code review extension foreground lifecycle", () => {
     });
   });
 
+  test("skips an unchanged completed review without fabricating a zero count", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    expect(completed.findingsCount).toBeUndefined();
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.at(-1)).toEqual({
+      message: `No changes since last review at ${headSha} (findings count unknown).`,
+      level: "info",
+    });
+  });
+
   test("reviews only new commits when the head advanced past the last review", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
@@ -665,6 +693,31 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).toContain("Apply each validated suggestion");
     expect(harness.sentMessages[0]).toContain("Keep fixes unstaged");
+  });
+
+  test("/code-review --fix proceeds when the findings count is unknown", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    expect(completed.findingsCount).toBeUndefined();
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("Apply each validated suggestion");
   });
 
   test("/code-review --fix warns without a completed review", async () => {

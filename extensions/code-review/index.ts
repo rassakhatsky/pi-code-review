@@ -993,8 +993,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (mode === "full" && !fullReview && previousCompleted?.scope) {
       const previousScope = previousCompleted.scope;
       if (reviewScopeIdentity(previousScope) === reviewScopeIdentity(scope)) {
-        const findingsCount = previousCompleted.findingsCount ?? 0;
-        return { kind: "skip", message: `No changes since last review at ${scope.headSha}; ${findingsCount} findings stand.` };
+        const findingsCount = previousCompleted.findingsCount;
+        return { kind: "skip", message: findingsCount === undefined ? `No changes since last review at ${scope.headSha} (findings count unknown).` : `No changes since last review at ${scope.headSha}; ${findingsCount} findings stand.` };
       }
       if (
         previousScope.mergeBase !== undefined
@@ -1958,7 +1958,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             ctx.ui.notify("No completed review to fix; run /code-review first.", "warning");
             return;
           }
-          if ((completed.findingsCount ?? 0) === 0) {
+          if (completed.findingsCount === 0) {
             ctx.ui.notify("Last review reported no findings to fix.", "info");
             return;
           }
