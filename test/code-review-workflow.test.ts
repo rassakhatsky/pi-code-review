@@ -101,6 +101,11 @@ describe("code review workflow delegation", () => {
     expect(workflow).toContain("Validation pass for each unique issue");
   });
 
+  test("defines fix mode for applying validated suggestions", () => {
+    expect(workflow).toContain("Fix mode (--fix)");
+    expect(workflow).toContain("Keep fixes unstaged and do not commit");
+  });
+
   test("instructs incremental re-review and reports the findings count", () => {
     expect(workflow).toContain("BEGIN NEW COMMITS DIFF");
     expect(workflow).toContain("prioritize that new-commits diff");

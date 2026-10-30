@@ -1871,6 +1871,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         let nitsReview = false;
         let quickReview = false;
         let deepReview = false;
+        let fixReview = false;
         let prNumber: number | undefined;
         if (name === "code-review") {
           const tokens = args.trim().split(/\s+/).filter((token) => token.length > 0);
@@ -1893,6 +1894,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
               deepReview = true;
               continue;
             }
+            if (token === "--fix") {
+              fixReview = true;
+              continue;
+            }
             if (token === "--pr") {
               const value = tokens[index + 1];
               const parsed = value === undefined ? NaN : Number(value);
@@ -1907,7 +1912,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             unknownTokens.push(token);
           }
           if (unknownTokens.length > 0) {
-            ctx.ui.notify("/code-review accepts only --quick, --deep, --full, --nits, and --pr <n>; it reviews the current branch against local main.", "warning");
+            ctx.ui.notify("/code-review accepts only --quick, --deep, --full, --nits, --fix, and --pr <n>; it reviews the current branch against local main.", "warning");
+            return;
+          }
+          if (fixReview && (quickReview || deepReview || fullReview || nitsReview || prNumber !== undefined)) {
+            ctx.ui.notify("/code-review --fix cannot be combined with --quick, --deep, --full, --nits, or --pr <n>; run it alone after a completed review.", "warning");
             return;
           }
           if (quickReview && deepReview) {
@@ -1922,6 +1931,41 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           return;
         }
         if (notifyIfReviewIsInProgress(ctx)) return;
+
+        if (name === "code-review" && fixReview) {
+          const completed = reviewTodoState
+            && !reviewTodoState.active
+            && reviewTodoState.outcome === "complete"
+            && reviewTodoState.scope
+            ? reviewTodoState
+            : undefined;
+          if (!completed?.scope) {
+            ctx.ui.notify("No completed review to fix; run /code-review first.", "warning");
+            return;
+          }
+          if ((completed.findingsCount ?? 0) === 0) {
+            ctx.ui.notify("Last review reported no findings to fix.", "info");
+            return;
+          }
+          const fixScope = completed.scope;
+          const fixMessage = [
+            "[pi-code-review] Apply review fixes.",
+            `Branch ${fixScope.branch ?? "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
+            `Changed files: ${fixScope.changedFiles.join(", ")}.`,
+            "Apply each validated suggestion from the last completed review report to the working tree. Keep fixes unstaged; do not commit.",
+            "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
+            "Review the unstaged result with plain `git diff` before finishing.",
+          ].join("\n");
+          try {
+            const dispatch = pi.sendUserMessage(fixMessage) as unknown as Promise<void> | undefined;
+            if (typeof dispatch?.then === "function") {
+              dispatch.catch((error) => ctx.ui.notify(`Review fix dispatch failed: ${error instanceof Error ? error.message : String(error)}`, "error"));
+            }
+          } catch (error) {
+            ctx.ui.notify(`Unable to start review fixes: ${error instanceof Error ? error.message : String(error)}`, "error");
+          }
+          return;
+        }
 
         let mode: ReviewTodoMode = "full";
         let agent: ReviewAgentName | undefined;

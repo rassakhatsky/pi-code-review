@@ -227,6 +227,10 @@ When the user message contains `Single-agent: <name>`, skip the full parallel fa
 - Report results using the same structure as a full review, but list only the one agent under **Checks performed**.
 - All other workflow rules (local baseline resolution, skip checks, AGENTS.md gathering, and high-signal standard) apply unchanged.
 
+## Fix mode (--fix)
+
+When the user message asks to apply review fixes, apply each validated `suggestion` block from the last completed review report to the working tree. Keep fixes unstaged and do not commit. Verify without `review_diff`: run targeted checks (`bun run typecheck` when available) and report files changed plus the verification run.
+
 ## High-signal standard
 
 $NITS_MODE_DIRECTIVE

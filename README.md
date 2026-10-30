@@ -111,6 +111,7 @@ pi install npm:pi-code-review
 /code-review --deep
 /code-review --full
 /code-review --nits
+/code-review --fix
 /code-review --pr 123
 ```
 
@@ -119,6 +120,8 @@ pi install npm:pi-code-review
 `--pr <n>` fetches the pull request's title, body, and base ref with `gh pr view` and injects them as author-intent context (not ground truth). If `gh` is missing, unauthenticated, or the PR is not found, the command warns and continues with the local diff only. The PR base ref is cross-checked against local `main`, and a mismatch is flagged in the review scope.
 
 `--nits` re-enables the `nitpick` feedback lane, which is dropped from reports by default (nitpicks on an agent-authored commit mostly cost the author a round). `--full` and `--nits` can be combined in either order.
+
+`--fix` applies each validated suggestion from the last completed review to the working tree, unstaged and uncommitted, then verifies without `review_diff` (targeted checks such as `bun run typecheck` when available). It runs alone after a completed review with findings and cannot be combined with other flags.
 
 Re-runs on an unchanged committed diff are skipped: if a completed review already covers the same `main`/`HEAD`/changed-file set, the command reports `No changes since last review at <headSha>; N findings stand.` instead of re-running. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review.
 
