@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { appendFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   appendReviewFeedback,
   parseReviewFeedbackArgs,
   readReviewFeedbackSummary,
+  REVIEW_FEEDBACK_RELATIVE_PATH,
 } from "../internal/review-feedback.ts";
 
 describe("review feedback", () => {
@@ -70,5 +71,24 @@ describe("review feedback", () => {
     const summary = readReviewFeedbackSummary(repoRoot);
     expect(summary).toContain("comment-analyzer: 2/3 accepted");
     expect(summary).toContain("code-reviewer: 1/2 accepted");
+  });
+
+  test("skips corrupt feedback log lines without miscounting", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-"));
+    appendReviewFeedback(repoRoot, "comment-analyzer", "fixed");
+    appendFileSync(
+      join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH),
+      '\nnot json\n{"lens":123,"outcome":"fixed"}\n{"lens":"comment-analyzer","outcome":"bogus"}\n',
+    );
+    // Corrupt lines are skipped, not counted: still below threshold.
+    expect(readReviewFeedbackSummary(repoRoot)).toBeUndefined();
+
+    appendReviewFeedback(repoRoot, "comment-analyzer", "wrong");
+    appendReviewFeedback(repoRoot, "comment-analyzer", "wrong");
+    appendReviewFeedback(repoRoot, "comment-analyzer", "wrong");
+    appendReviewFeedback(repoRoot, "comment-analyzer", "wrong");
+
+    const summary = readReviewFeedbackSummary(repoRoot);
+    expect(summary).toContain("comment-analyzer: 1/5 accepted");
   });
 });
