@@ -92,7 +92,9 @@ describe("review todo persistence", () => {
     expect(reviewFindingsCount(stateWith(undefined))).toBeUndefined();
     expect(reviewFindingsCount(stateWith("2"))).toBe(2);
     expect(reviewFindingsCount(stateWith("  3  "))).toBe(3);
-    for (const bad of ["", "abc", "3.5", "-1", "3 findings", "none"]) {
+    expect(reviewFindingsCount(stateWith("0 findings"))).toBe(0);
+    expect(reviewFindingsCount(stateWith("3 findings"))).toBe(3);
+    for (const bad of ["", "abc", "3.5", "-1", "none", "3  findings  extra"]) {
       expect(reviewFindingsCount(stateWith(bad))).toBeUndefined();
     }
   });

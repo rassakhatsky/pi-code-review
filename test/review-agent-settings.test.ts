@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   currentReviewThinking,
+  findInvalidReviewFileThinking,
   hasReviewEnvOverrides,
   readReviewSettingsFile,
   renderReviewAgentMarkdown,
@@ -186,8 +187,9 @@ describe("review agent settings", () => {
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
     writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "{not json");
     expect(readReviewSettingsFile(repoRoot)).toBeUndefined();
-    writeReviewSettingsFile(repoRoot, { reviewer: { model: "  ", thinking: "bogus" } });
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify({ reviewer: { model: "  ", thinking: "bogus" } }));
     expect(readReviewSettingsFile(repoRoot)).toBeUndefined();
+    expect(findInvalidReviewFileThinking(repoRoot)).toEqual(["reviewer"]);
   });
 
   test("prefers environment over the settings file over the session", () => {

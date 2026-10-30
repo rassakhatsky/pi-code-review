@@ -31,6 +31,7 @@ import {
   renderReviewTodo,
   restoreReviewTodoStateResult,
   reviewFindingsCount,
+  reviewIntentMatches,
   reviewTodoStateNeedsPersistence,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
@@ -41,8 +42,10 @@ import {
 } from "../../internal/review-todos.js";
 import {
   currentReviewThinking,
+  findInvalidReviewFileThinking,
   normalizeReviewThinking,
   readReviewSettingsFile,
+  readReviewSettingsFileWithStatus,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
   reviewSettingsSource,
@@ -77,6 +80,7 @@ const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
 const GENERATED_AGENT_EXCLUDE_PATTERN = ".pi/agents/pi-code-review/";
 const REVIEW_FEEDBACK_EXCLUDE_PATTERN = ".pi/code-review-feedback.jsonl";
 const REVIEW_SETTINGS_EXCLUDE_PATTERN = ".pi/code-review-settings.json";
+const REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN = ".pi/code-review-settings.bak.json";
 const REVIEW_SCOPE_GUARD_BRIDGE_FILENAME = "review-git-scope-guard.ts";
 const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("../../internal/review-git-scope-guard.ts", import.meta.url));
 // Node's fs API has no openat; use libc calls to keep asset operations tied to checked directory handles.
@@ -690,11 +694,14 @@ function ensureGitExclude(repoRoot: string) {
     const excludePath = isAbsolute(gitDir) ? join(gitDir, "info", "exclude") : join(repoRoot, gitDir, "info", "exclude");
     mkdirSync(dirname(excludePath), { recursive: true });
 
-    const entry = `# pi-code-review generated subagents\n${GENERATED_AGENT_EXCLUDE_PATTERN}\n${REVIEW_FEEDBACK_EXCLUDE_PATTERN}\n${REVIEW_SETTINGS_EXCLUDE_PATTERN}\n`;
     const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
-    if (!existing.includes(GENERATED_AGENT_EXCLUDE_PATTERN) || !existing.includes(REVIEW_FEEDBACK_EXCLUDE_PATTERN) || !existing.includes(REVIEW_SETTINGS_EXCLUDE_PATTERN)) {
+    // shortcut: append-only per-pattern so upgrading from an older install never duplicates existing lines.
+    const missing = [GENERATED_AGENT_EXCLUDE_PATTERN, REVIEW_FEEDBACK_EXCLUDE_PATTERN, REVIEW_SETTINGS_EXCLUDE_PATTERN, REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN]
+      .filter((pattern) => !existing.includes(pattern));
+    if (missing.length > 0) {
       const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-      writeFileSync(excludePath, `${existing}${prefix}${entry}`);
+      const header = existing.includes("# pi-code-review generated subagents") ? "" : "# pi-code-review generated subagents\n";
+      writeFileSync(excludePath, `${existing}${prefix}${header}${missing.join("\n")}\n`);
     }
   } catch {
     // Best-effort only.
@@ -913,7 +920,21 @@ async function ensureReviewModelSetup(
   currentThinking: string | undefined,
 ): Promise<void> {
   const env = process.env;
-  const existing = readReviewSettingsFile(repoRoot);
+  const settingsStatus = readReviewSettingsFileWithStatus(repoRoot);
+  const existing = settingsStatus.file;
+  if (settingsStatus.status === "unreadable" && ctx.hasUI) {
+    ctx.ui.notify(
+      `Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); setup will re-prompt and the current file is kept as a backup.`,
+      "warning",
+    );
+  }
+  const invalidThinking = findInvalidReviewFileThinking(repoRoot);
+  if (invalidThinking.length > 0 && ctx.hasUI) {
+    ctx.ui.notify(
+      `Review settings file has an unrecognized thinking level for ${invalidThinking.join(", ")}; falling back to the session level until fixed.`,
+      "warning",
+    );
+  }
   const missing = tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && existing?.[tier] === undefined);
   if (missing.length === 0) return;
   if (!ctx.hasUI) return;
@@ -948,6 +969,9 @@ async function ensureReviewModelSetup(
     if (!(await askTier(missing[0]))) return;
   }
   try {
+    if (settingsStatus.status === "unreadable" && settingsStatus.raw !== undefined) {
+      writeFileSync(join(repoRoot, ".pi", "code-review-settings.bak.json"), settingsStatus.raw, "utf8");
+    }
     writeReviewSettingsFile(repoRoot, file);
     ensureGitExclude(repoRoot);
   } catch (error) {
@@ -1138,13 +1162,18 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
     if (mode === "full" && !fullReview && prNumber === undefined && !reviewNitsEnabled && !reviewDeepEnabled && previousCompleted?.scope) {
       const previousScope = previousCompleted.scope;
-      if (reviewScopeIdentity(previousScope) === reviewScopeIdentity(scope)) {
+      const currentIntent = { nits: reviewNitsEnabled, deep: reviewDeepEnabled };
+      // A prior run under different intent flags never satisfies a plain re-review.
+      const intentMatches = reviewIntentMatches(previousCompleted.reviewIntent, currentIntent);
+      if (intentMatches && reviewScopeIdentity(previousScope) === reviewScopeIdentity(scope)) {
         const findingsCount = previousCompleted.findingsCount;
         return { kind: "skip", message: findingsCount === undefined ? `No changes since last review at ${scope.headSha} (findings count unknown).` : `No changes since last review at ${scope.headSha}; ${findingsCount} findings stand.` };
       }
       if (
-        previousScope.mergeBase !== undefined
+        intentMatches
+        && previousScope.mergeBase !== undefined
         && previousScope.mergeBase === scope.mergeBase
+        && previousScope.mainSha === scope.mainSha
         && previousScope.headSha !== scope.headSha
       ) {
         const incremental = collectCommittedDiff(repoRoot, ["diff", `${previousScope.headSha}...${scope.headSha}`]);
@@ -1159,9 +1188,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     }
 
     const reviewScope = captureReviewScope(scope);
-    const state = mode === "single"
+    const baseState = mode === "single"
       ? createReviewTodoState("single", agent!, reviewScope)
       : createReviewTodoState("full", undefined, reviewScope);
+    const state = {
+      ...baseState,
+      reviewIntent: {
+        nits: reviewNitsEnabled,
+        deep: reviewDeepEnabled,
+        ...(prNumber !== undefined ? { prNumber } : {}),
+      },
+    };
     const generation = reviewGenerationForState(state);
     if (!generation) throw new Error("Cannot prepare a review without a generation identity.");
 

@@ -90,5 +90,6 @@ describe("review feedback", () => {
 
     const summary = readReviewFeedbackSummary(repoRoot);
     expect(summary).toContain("comment-analyzer: 1/5 accepted");
+    expect(summary).toContain("3 corrupt lines ignored");
   });
 });

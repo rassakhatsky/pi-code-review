@@ -182,7 +182,7 @@ Explicitly filter out these false positives:
 
 Always report the review in this structure. Keep the visible checklist and the report synchronized; do not claim a clean or complete review while a required checklist item remains pending or blocked.
 
-When completing the `report` checklist row, pass `detail` as the decimal count of comments listed under **Findings** (both blocking and non-blocking `issue`/`todo` comments; `0` when none). The extension persists that count so an unchanged re-review can report how many findings stand.
+When completing the `report` checklist row, pass `detail` as the decimal count of comments listed under **Findings** (both blocking and non-blocking `issue`/`todo` comments; `0` when none) — a plain number such as `7` (a short `7 findings` suffix is also accepted). The extension persists that count so an unchanged re-review can report how many findings stand.
 
 1. **Code overview**
    - short summary of what changed

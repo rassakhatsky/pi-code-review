@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import codeReviewExtension, {
@@ -522,6 +522,64 @@ describe("code review extension foreground lifecycle", () => {
     expect(prompt).toContain("C scope");
   });
 
+  test("re-runs a plain review after a prior --nits review on the same diff", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      reviewIntent: { nits: true, deep: false },
+      findingsCount: 2,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+    expect(prompt).toContain("Review mode: full");
+  });
+
+  test("runs a full re-review when local main advanced past the last review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const previousMain = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const mergeBase = runGit(repoRoot, "merge-base", "main", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, {
+      repoRoot,
+      mainSha: previousMain,
+      headSha,
+      mergeBase,
+      changedFiles,
+    }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+
+    runGit(repoRoot, "switch", "main");
+    writeFileSync(join(repoRoot, "main-advance.txt"), "main moved\n");
+    runGit(repoRoot, "add", "main-advance.txt");
+    runGit(repoRoot, "commit", "-m", "main advances");
+    runGit(repoRoot, "switch", "review-b");
+
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+    expect(prompt).not.toContain("BEGIN NEW COMMITS DIFF");
+    expect(prompt).toContain("Review mode: full");
+  });
+
   test("--full forces a whole-diff re-review even when the scope is unchanged", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
@@ -716,6 +774,51 @@ describe("code review extension foreground lifecycle", () => {
     } finally {
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;
+    }
+  });
+
+  test("/code-review --pr warns and continues local-only on unparseable gh output", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const binDir = mkdtempSync(join(tmpdir(), "pi-code-review-gh-"));
+    writeFileSync(join(binDir, "gh"), "#!/bin/sh\necho 'not json'\nexit 0\n");
+    chmodSync(join(binDir, "gh"), 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${previousPath ?? ""}`;
+    try {
+      const prompt = await startReviewTurn(harness, "code-review", "--pr 7", context, false);
+      expect(prompt).not.toContain("PR context");
+      expect(harness.notifications.some((notification) => notification.message.includes("Unable to load PR #7 context"))).toBe(true);
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+    }
+  });
+
+  test("migrates a legacy git exclude without duplicating existing patterns", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const command = harness.commands.get("code-review-feedback");
+    if (!command) throw new Error("code-review-feedback was not registered.");
+
+    const gitDir = runGit(repoRoot, "rev-parse", "--git-dir");
+    const excludePath = join(repoRoot, gitDir, "info", "exclude");
+    mkdirSync(dirname(excludePath), { recursive: true });
+    writeFileSync(excludePath, "# pi-code-review generated subagents\n.pi/agents/pi-code-review/\n");
+
+    await command.handler("code-reviewer fixed", context);
+
+    const content = readFileSync(excludePath, "utf8");
+    for (const pattern of [
+      ".pi/agents/pi-code-review/",
+      ".pi/code-review-feedback.jsonl",
+      ".pi/code-review-settings.json",
+      ".pi/code-review-settings.bak.json",
+    ]) {
+      expect(content.split(pattern).length - 1).toBe(1);
     }
   });
 

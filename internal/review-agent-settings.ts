@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -25,7 +25,7 @@ export const REVIEW_SETTINGS_RELATIVE_PATH = ".pi/code-review-settings.json";
 
 export type ReviewTierFileSettings = {
   model?: string;
-  thinking?: string;
+  thinking?: ReviewThinkingLevel;
 };
 
 export type ReviewSettingsFile = {
@@ -93,26 +93,69 @@ function normalizeFileTierSettings(value: unknown): ReviewTierFileSettings | und
 }
 
 export function readReviewSettingsFile(repoRoot: string): ReviewSettingsFile | undefined {
+  return readReviewSettingsFileWithStatus(repoRoot).file;
+}
+
+export function reviewSettingsFileStatus(repoRoot: string): "missing" | "ok" | "unreadable" {
+  return readReviewSettingsFileWithStatus(repoRoot).status;
+}
+
+// shortcut: separate missing (no file) from unreadable (corrupt/permission) so callers can warn instead of silently re-prompting.
+export function readReviewSettingsFileWithStatus(repoRoot: string): {
+  status: "missing" | "ok" | "unreadable";
+  file?: ReviewSettingsFile;
+  raw?: string;
+} {
+  const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
   let raw: string;
   try {
-    raw = readFileSync(join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH), "utf8");
+    raw = readFileSync(path, "utf8");
   } catch {
-    return undefined;
+    return existsSync(path) ? { status: "unreadable" } : { status: "missing" };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return undefined;
+    return { status: "unreadable", raw };
   }
-  if (typeof parsed !== "object" || parsed === null) return undefined;
+  if (typeof parsed !== "object" || parsed === null) return { status: "unreadable", raw };
   const record = parsed as Record<string, unknown>;
   const file: ReviewSettingsFile = {};
   const reviewer = normalizeFileTierSettings(record.reviewer);
   const light = normalizeFileTierSettings(record.light);
   if (reviewer) file.reviewer = reviewer;
   if (light) file.light = light;
-  return file.reviewer !== undefined || file.light !== undefined ? file : undefined;
+  if (file.reviewer === undefined && file.light === undefined) return { status: "unreadable", raw };
+  return { status: "ok", file, raw };
+}
+
+/** Tier names whose saved thinking value is a non-empty string no level normalizes. */
+export function findInvalidReviewFileThinking(repoRoot: string): string[] {
+  const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch {
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (typeof parsed !== "object" || parsed === null) return [];
+  const invalid: string[] = [];
+  for (const tier of ["reviewer", "light"] as const) {
+    const entry = (parsed as Record<string, unknown>)[tier];
+    if (typeof entry !== "object" || entry === null) continue;
+    const thinking = (entry as Record<string, unknown>).thinking;
+    if (typeof thinking === "string" && thinking.trim().length > 0 && !normalizeReviewThinking(thinking)) {
+      invalid.push(tier);
+    }
+  }
+  return invalid;
 }
 
 export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettingsFile): void {
@@ -140,7 +183,7 @@ export function resolveReviewAgentSettings(
   const thinkingEnv = tier === "light" ? LIGHT_THINKING_ENV : REVIEWER_THINKING_ENV;
   const tierFile = tier === "light" ? file?.light : file?.reviewer;
   return {
-    model: env[modelEnv]?.trim() || env[REVIEW_MODEL_ENV]?.trim() || tierFile?.model || DEFAULT_REVIEW_MODEL,
+    model: env[modelEnv]?.trim() || env[REVIEW_MODEL_ENV]?.trim() || tierFile?.model?.trim() || DEFAULT_REVIEW_MODEL,
     thinking: normalizeReviewThinking(env[thinkingEnv])
       ?? normalizeReviewThinking(env[REVIEW_THINKING_ENV])
       ?? (tierFile?.thinking !== undefined ? normalizeReviewThinking(tierFile.thinking) : undefined)

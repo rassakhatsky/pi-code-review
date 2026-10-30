@@ -24,6 +24,13 @@ export interface ReviewTodoScope {
   readonly changedFiles: readonly string[];
 }
 
+/** Intent flags captured so an unchanged-diff skip never reuses a review run under different flags. */
+export interface ReviewIntent {
+  nits: boolean;
+  deep: boolean;
+  prNumber?: number;
+}
+
 export interface ReviewTodoItem {
   id: string;
   label: string;
@@ -45,6 +52,8 @@ export interface ReviewTodoState {
   outcome?: ReviewTodoOutcome;
   /** Findings reported by the last completed review, used by the unchanged-diff skip. */
   findingsCount?: number;
+  /** Intent flags of the review run; missing (legacy) means a plain full review. */
+  reviewIntent?: ReviewIntent;
 }
 
 const MAX_TUI_DETAIL_CHARS = 500;
@@ -589,6 +598,19 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
     hasFindingsCount
     && (!Number.isSafeInteger(value.findingsCount) || (value.findingsCount as number) < 0)
   ) return undefined;
+  const hasReviewIntent = Object.prototype.hasOwnProperty.call(value, "reviewIntent");
+  let reviewIntent: ReviewIntent | undefined;
+  if (hasReviewIntent) {
+    const intent = value.reviewIntent;
+    if (!isRecord(intent) || typeof intent.nits !== "boolean" || typeof intent.deep !== "boolean") return undefined;
+    const hasPr = Object.prototype.hasOwnProperty.call(intent, "prNumber");
+    if (hasPr && (!Number.isInteger(intent.prNumber) || (intent.prNumber as number) < 1)) return undefined;
+    reviewIntent = {
+      nits: intent.nits,
+      deep: intent.deep,
+      ...(typeof intent.prNumber === "number" ? { prNumber: intent.prNumber as number } : {}),
+    };
+  }
 
   const items: ReviewTodoItem[] = [];
   for (const item of value.items) {
@@ -618,15 +640,23 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
     ...(hasCompletedAt ? { completedAt: value.completedAt as number } : {}),
     ...(hasOutcome ? { outcome: value.outcome as ReviewTodoOutcome } : {}),
     ...(hasFindingsCount ? { findingsCount: value.findingsCount as number } : {}),
+    ...(reviewIntent ? { reviewIntent } : {}),
   };
+}
+
+export function reviewIntentMatches(a?: ReviewIntent, b?: ReviewIntent): boolean {
+  return (a?.nits ?? false) === (b?.nits ?? false)
+    && (a?.deep ?? false) === (b?.deep ?? false)
+    && (a?.prNumber ?? undefined) === (b?.prNumber ?? undefined);
 }
 
 export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): number | undefined {
   const detail = state.items.find((item) => item.id === "report")?.detail;
   if (detail === undefined) return undefined;
-  const trimmed = detail.trim();
-  if (!/^\d+$/.test(trimmed)) return undefined;
-  const count = Number(trimmed);
+  // shortcut: tolerant of a short prose suffix ("3 findings") because the model authors free-form detail; still rejects decimals/negatives.
+  const match = detail.trim().match(/^(\d+)(?:\s+(?:findings?|issues?|todos?))?$/i);
+  if (!match) return undefined;
+  const count = Number(match[1]);
   return Number.isSafeInteger(count) ? count : undefined;
 }
 
