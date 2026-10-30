@@ -607,7 +607,7 @@ function formatReviewScope(scope: ReviewScope) {
     `HEAD SHA: ${scope.headSha}`,
     `Merge-base SHA: ${scope.mergeBase}`,
     ...(scope.staleMainCommits !== undefined && scope.staleMainCommits > 0
-      ? [`WARNING: local main is ${scope.staleMainCommits} commits behind origin/main; baseline may be stale. Run git fetch && git rebase origin/main first. (--pr only adds PR title/body as intent context; it does not refresh the baseline.)`]
+      ? [`WARNING: local main is ${scope.staleMainCommits} commits behind origin/main; the baseline may be stale. Do not fetch or rebase during the review; tell the user to refresh local main and re-run. (--pr only adds PR title/body as intent context; it does not refresh the baseline.)`]
       : []),
     ...(scope.newCommitsOnly && scope.lastReviewedHead
       ? [`Re-review: new commits since last review at ${scope.lastReviewedHead}; prioritize the new-commits diff below.`]
@@ -997,8 +997,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       );
     }
 
+    // A single-lens review does not cover the six lenses, so it cannot satisfy a full re-review.
     const previousCompleted = mode === "full"
       && reviewTodoState
+      && reviewTodoState.mode === "full"
       && !reviewTodoState.active
       && reviewTodoState.outcome === "complete"
       && reviewTodoState.scope
@@ -1982,7 +1984,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             "[pi-code-review] Apply review fixes.",
             `Branch ${fixScope.branch ?? "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
             `Changed files: ${fixScope.changedFiles.join(", ")}.`,
-            "Apply each validated suggestion from the last completed review report to the working tree. Keep fixes unstaged; do not commit.",
+            "Apply each validated fix from the last completed review report (suggestion blocks and the concrete fix directions under Findings) to the working tree. Keep fixes unstaged; do not commit.",
             "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
             "Review the unstaged result with plain `git diff` before finishing.",
           ].join("\n");

@@ -101,9 +101,9 @@ describe("code review workflow delegation", () => {
     expect(workflow).toContain("Validation pass for each unique issue");
   });
 
-  test("defines fix mode for applying validated suggestions", () => {
-    expect(workflow).toContain("Fix mode (--fix)");
-    expect(workflow).toContain("Keep fixes unstaged and do not commit");
+  test("defines nothing about fix mode in the review workflow prompt", () => {
+    // Fix turns are dispatched as plain user messages, so the workflow prompt is never injected for them.
+    expect(workflow).not.toContain("Fix mode (--fix)");
   });
 
   test("instructs incremental re-review and reports the findings count", () => {

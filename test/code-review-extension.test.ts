@@ -684,22 +684,41 @@ describe("code review extension foreground lifecycle", () => {
     expect(reviewSystemPrompt).not.toContain("$NITS_MODE_DIRECTIVE");
   });
 
-  test("a rejected review does not leak --nits/--deep flags into the next review", async () => {
+  test("a completed --nits/--deep review does not leak flags into the next review", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const busyContext = createReviewContext(repoRoot, harness, undefined, () => false);
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
-
-    await command.handler("--nits --deep", busyContext);
-    expect(harness.sentMessages).toHaveLength(0);
-
     const context = createReviewContext(repoRoot, harness);
-    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
-    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({ prompt, systemPrompt: "base system" }, context);
+
+    await startReviewTurn(harness, "code-review", "--nits --deep", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const completed = harness.appendedStates.at(-1);
+    const nextContext = createReviewContext(repoRoot, harness, completed);
+    const prompt = await startReviewTurn(harness, "code-review", "--full", nextContext, false);
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({ prompt, systemPrompt: "base system" }, nextContext);
     const reviewSystemPrompt = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
     expect(reviewSystemPrompt).toContain("Nitpicks are disabled for this review");
     expect(reviewSystemPrompt).toContain("Deep mode is disabled for this review");
+  });
+
+  test("a completed single-lens review does not skip a later full review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "--quick", context);
+    await emitSuccessfulReviewerFanout(harness, context, ["code-reviewer"]);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const completed = harness.appendedStates.at(-1);
+    expect(completed).toMatchObject({ active: false, outcome: "complete", mode: "single" });
+
+    const nextContext = createReviewContext(repoRoot, harness, completed);
+    const prompt = await startReviewTurn(harness, "code-review", "", nextContext, false);
+    expect(prompt).toContain("Review mode: full");
   });
 
   test("/code-review --quick runs only the code-reviewer lens", async () => {
@@ -738,7 +757,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.at(-1)?.message).toContain("mutually exclusive");
   });
 
-  test("/code-review --fix applies validated suggestions from the last completed review", async () => {
+  test("/code-review --fix applies validated fixes from the last completed review", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
     const headSha = runGit(repoRoot, "rev-parse", "HEAD");
@@ -760,7 +779,7 @@ describe("code review extension foreground lifecycle", () => {
     await command.handler("--fix", context);
 
     expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("Apply each validated suggestion");
+    expect(harness.sentMessages[0]).toContain("Apply each validated fix");
     expect(harness.sentMessages[0]).toContain("Keep fixes unstaged");
   });
 
@@ -786,7 +805,7 @@ describe("code review extension foreground lifecycle", () => {
     await command.handler("--fix", context);
 
     expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("Apply each validated suggestion");
+    expect(harness.sentMessages[0]).toContain("Apply each validated fix");
   });
 
   test("/code-review --fix reports no findings when the count is zero", async () => {

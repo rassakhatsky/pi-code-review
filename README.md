@@ -121,9 +121,9 @@ pi install npm:pi-code-review
 
 `--nits` re-enables the `nitpick` feedback lane, which is dropped from reports by default (nitpicks on an agent-authored commit mostly cost the author a round). `--full` and `--nits` can be combined in either order.
 
-`--fix` applies each validated suggestion from the last completed review to the working tree, unstaged and uncommitted, then verifies without `review_diff` (targeted checks such as `bun run typecheck` when available). It runs alone after a completed review with findings and cannot be combined with other flags.
+`--fix` applies each validated fix from the last completed review (suggestion blocks plus the concrete fix directions under Findings) to the working tree, unstaged and uncommitted, then verifies without `review_diff` (targeted checks such as `bun run typecheck` when available). It runs alone after a completed review whose Findings were non-empty and cannot be combined with other flags; a report with only Optional-feedback suggestions must be applied manually.
 
-Re-runs on an unchanged committed diff are skipped: if a completed review already covers the same `main`/`HEAD`/changed-file set, the command reports `No changes since last review at <headSha>; N findings stand.` instead of re-running. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review.
+Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same `main`/`HEAD`/changed-file set, the command reports `No changes since last review at <headSha>; N findings stand.` instead of re-running; a completed single-lens review never satisfies the skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review.
 
 Reviewer model routing can be configured before starting Pi:
 

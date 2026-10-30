@@ -2,7 +2,7 @@
 
 Assume all tools work. Do not test tools or make exploratory calls; every tool call needs a purpose. State this in every subagent task.
 
-Review the checked-out branch against the local `main` branch. Everything is local: use only the repository, local Git history, and available local Pi tools. Do not use GitHub, `gh`, pull-request metadata, web requests, or external issue trackers.
+Review the checked-out branch against the local `main` branch. Everything is local: use only the repository, local Git history, and available local Pi tools. Do not call `gh`, GitHub, or the network during the review; consume only the PR context the extension injects, if any.
 
 The appended user message may contain `Single-agent: <name>`. In that mode, run only the named reviewer. Otherwise, run the full reviewer set. The `/code-review` command bootstraps generation-specific reviewer definitions under `.pi/agents/pi-code-review/`, gives them unique runtime names, and includes a runtime-name-to-checklist-ID mapping. Use those exact runtime names for subagent calls and the stable IDs below for `review_todo`.
 
@@ -228,10 +228,6 @@ When the user message contains `Single-agent: <name>`, skip the full parallel fa
 - Proceed directly to the validation pass (step 6) using findings from that single agent only.
 - Report results using the same structure as a full review, but list only the one agent under **Checks performed**.
 - All other workflow rules (local baseline resolution, skip checks, AGENTS.md gathering, and high-signal standard) apply unchanged.
-
-## Fix mode (--fix)
-
-When the user message asks to apply review fixes, apply each validated `suggestion` block from the last completed review report to the working tree. Keep fixes unstaged and do not commit. Verify without `review_diff`: run targeted checks (`bun run typecheck` when available) and report files changed plus the verification run.
 
 ## High-signal standard
 
