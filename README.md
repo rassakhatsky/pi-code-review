@@ -193,7 +193,8 @@ The active review checklist is also available through the model-facing `review_t
 ```bash
 cd pi-code-review
 bun install
-bun run test
+bun run test          # full timing-sensitive suite (~70s)
+bun run test:fast     # same suite with scaled settlement timeouts
 bun run typecheck
 bun run pack-check
 ```

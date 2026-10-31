@@ -19,9 +19,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 import codeReviewExtension, {
   MAX_INLINE_PR_BODY_CHARS,
   REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
+  REVIEW_AGENT_SPECS,
   REVIEW_PROMPT_DISPATCH_TIMEOUT_MS,
   REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS,
   truncatePrBodyForPrompt,
@@ -387,6 +389,14 @@ async function finishReviewTurn(
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
   }
 }
+
+describe("code review extension reviewer specs", () => {
+  test("keeps agent specs in sync with the shared reviewer config", () => {
+    // A reviewer key missing from SPECS breaks single-agent lookup and
+    // foreground fan-out validation; an extra spec breaks the same checks.
+    expect(REVIEW_AGENT_SPECS.map(({ name }) => name)).toEqual(reviewerConfig.reviewerKeys);
+  });
+});
 
 describe("code review extension foreground lifecycle", () => {
   test("keeps review-only tools disabled outside an active review", async () => {
@@ -856,6 +866,11 @@ describe("code review extension foreground lifecycle", () => {
     expect(truncated.length).toBeLessThan(long.length);
     expect(truncated.startsWith(long.slice(0, MAX_INLINE_PR_BODY_CHARS))).toBe(true);
     expect(truncated).toContain("truncated from");
+
+    // A cut beside emoji must not halve a surrogate pair.
+    const emoji = `a${"\u{1F600}".repeat(MAX_INLINE_PR_BODY_CHARS)}b`;
+    const cut = truncatePrBodyForPrompt(emoji);
+    expect(/[\uD800-\uDBFF]$/.test(cut.split("\n")[0] ?? "")).toBe(false);
   });
 
   test("/code-review --nits enables the nitpick lane in the workflow prompt", async () => {
@@ -2218,8 +2233,11 @@ describe("code review extension foreground lifecycle", () => {
 
   test("does not expire a review while input processing is delayed", async () => {
     const { repoRoot } = createReviewRepository();
+    // Delay past the post-input settlement wait but inside the dispatch wait.
+    const inputDelayMs = REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS
+      + (REVIEW_PROMPT_DISPATCH_TIMEOUT_MS - REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS) / 2;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
-      delayInputHookMs: 5_050,
+      delayInputHookMs: inputDelayMs,
     });
     const context = createReviewContext(repoRoot, harness);
 
@@ -2227,7 +2245,7 @@ describe("code review extension foreground lifecycle", () => {
     if (!command) throw new Error("code-review was not registered.");
     await command.handler("", context);
 
-    await new Promise((resolve) => setTimeout(resolve, 5_100));
+    await new Promise((resolve) => setTimeout(resolve, inputDelayMs + 50));
     expect(harness.appendedStates.at(-1)?.active).toBe(true);
     expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
 

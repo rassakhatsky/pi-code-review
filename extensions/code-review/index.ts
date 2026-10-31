@@ -79,9 +79,16 @@ const MAX_FIX_REPORT_CHARS = 8_000;
 const STALE_REVIEW_AGENT_DIR_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
-export const REVIEW_PROMPT_DISPATCH_TIMEOUT_MS = 6_000;
-export const REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS = 5_000;
-export const REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS = 5_000;
+// Scale for the review settlement timeouts, so the timing-sensitive tests
+// can run fast (PI_CODE_REVIEW_TIMEOUT_SCALE=0.02 bun test). Defaults to 1.
+function reviewTimeoutScale(): number {
+  const parsed = Number(process.env.PI_CODE_REVIEW_TIMEOUT_SCALE);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+}
+const REVIEW_TIMEOUT_SCALE = reviewTimeoutScale();
+export const REVIEW_PROMPT_DISPATCH_TIMEOUT_MS = Math.max(1, Math.round(6_000 * REVIEW_TIMEOUT_SCALE));
+export const REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
+export const REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
 const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
 const GENERATED_AGENT_EXCLUDE_PATTERN = ".pi/agents/pi-code-review/";
 const REVIEW_FEEDBACK_EXCLUDE_PATTERN = ".pi/code-review-feedback.jsonl";
@@ -97,7 +104,7 @@ const WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../../internal/code-review-w
 const WORKFLOW_PROMPT = readFileSync(new URL("../../internal/code-review-workflow.md", import.meta.url), "utf8").trim();
 const FULL_REVIEW_SELECTION = "full";
 
-const REVIEW_AGENT_SPECS = [
+export const REVIEW_AGENT_SPECS = [
   {
     name: "code-reviewer",
     tier: "reviewer",
@@ -541,8 +548,10 @@ function collectPullRequestContext(repoRoot: string, prNumber: number): { contex
 }
 
 export function truncatePrBodyForPrompt(body: string): string {
-  if (body.length <= MAX_INLINE_PR_BODY_CHARS) return body;
-  return `${body.slice(0, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${body.length} chars)`;
+  // Array.from splits by code point so a cut never halves a surrogate pair.
+  const chars = Array.from(body);
+  if (chars.length <= MAX_INLINE_PR_BODY_CHARS) return body;
+  return `${chars.slice(0, MAX_INLINE_PR_BODY_CHARS).join("")}\n\u2026(truncated from ${chars.length} chars)`;
 }
 
 function resolveReviewScope(repoRoot: string, prNumber?: number): ReviewScope {
@@ -693,8 +702,9 @@ function ensureGitExclude(repoRoot: string) {
 
     const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
     // shortcut: append-only per-pattern so upgrading from an older install never duplicates existing lines.
+    const existingLines = new Set(existing.split("\n").map((line) => line.trim()));
     const missing = [GENERATED_AGENT_EXCLUDE_PATTERN, REVIEW_FEEDBACK_EXCLUDE_PATTERN, REVIEW_SETTINGS_EXCLUDE_PATTERN, REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN]
-      .filter((pattern) => !existing.includes(pattern));
+      .filter((pattern) => !existingLines.has(pattern));
     if (missing.length > 0) {
       const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
       const header = existing.includes("# pi-code-review generated subagents") ? "" : "# pi-code-review generated subagents\n";

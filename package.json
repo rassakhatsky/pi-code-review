@@ -17,6 +17,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun test",
+    "test:fast": "PI_CODE_REVIEW_TIMEOUT_SCALE=0.02 bun test",
     "pack-check": "bun pm pack --dry-run"
   },
   "peerDependencies": {
