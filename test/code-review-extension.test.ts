@@ -3463,7 +3463,7 @@ describe("code review extension foreground lifecycle", () => {
     const state = harness.appendedStates.at(-1);
 
     expect(state?.scope?.changedFiles).toHaveLength(50);
-    expect(prompt).toContain("... and 6 more files (showing first 50");
+    expect(prompt).toContain("... and 6 more files (showing first 50; included in the inline diff below");
 
     await finishReviewTurn(harness, context);
   });

@@ -474,7 +474,11 @@ function formatReviewScope(scope: ReviewScope) {
   const changedFiles = scope.changedFiles.length > 0
     ? scope.changedFiles.map((file) => `- ${file}`).join("\n")
       + (scope.changedFilesTruncated
-        ? `\n... and ${scope.changedFilesTruncated} more files (showing first ${scope.changedFiles.length}; prioritize these and the diff stat for the rest)`
+        ? `\n... and ${scope.changedFilesTruncated} more files (showing first ${scope.changedFiles.length}; ${
+          scope.committedDiff === undefined
+            ? "prioritize these and the diff stat for the rest"
+            : "included in the inline diff below and not callable through review_diff"
+        })`
         : "")
     : "(none)";
 
