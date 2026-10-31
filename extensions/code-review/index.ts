@@ -1119,6 +1119,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       );
     }
 
+    // Truncated tail files are unreachable via review_diff; when the diff is
+    // also too large to inline, say so instead of silently stat-only coverage.
+    if (scope.changedFilesTruncated && scope.committedDiff === undefined) {
+      ctx.ui.notify(
+        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} get diff-stat-only coverage; consider splitting the branch.`,
+        "warning",
+      );
+    }
+
     // A single-lens review does not cover the six lenses, so it cannot satisfy a full re-review.
     const previousCompleted = mode === "full"
       && reviewTodoState
