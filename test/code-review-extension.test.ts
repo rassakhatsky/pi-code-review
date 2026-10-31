@@ -1673,7 +1673,7 @@ describe("code review extension foreground lifecycle", () => {
       const content = (index: number) =>
         readFileSync(join(agentDir, `pcr-${generationKey.slice(0, 32)}-${index}.md`), "utf8");
 
-      for (const index of [1, 5, 6]) {
+      for (const index of [1, 5, 6, 7]) {
         expect(content(index)).toContain('model: "reviewer-model"');
         expect(content(index)).toContain('thinking: "xhigh"');
       }

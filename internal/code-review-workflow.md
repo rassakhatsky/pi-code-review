@@ -30,7 +30,7 @@ Use these checklist IDs:
 - `scope`: confirm the extension-provided `main...HEAD` scope
 - `guidance`: read applicable `AGENTS.md` and repository instructions
 - `diff`: inspect and summarize the committed diff
-- one row for each applicable specialized pass, using the stable checklist IDs `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, and `type-design-analyzer`; in single-agent mode, only the named row is present. Generated runtime agent names may differ; follow the mapping supplied by the extension.
+- one row for each applicable specialized pass, using the stable checklist IDs `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, and `scale-lean-reviewer`; in single-agent mode, only the named row is present. Generated runtime agent names may differ; follow the mapping supplied by the extension.
 - `validate`: deduplicate and validate candidate findings
 - `checks`: run targeted tests and checks when relevant; mark it skipped when none apply
 - `report`: publish the structured review report
