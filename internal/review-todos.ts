@@ -256,28 +256,21 @@ function reviewTodoStateIsIncomplete(state: Pick<ReviewTodoState, "mode" | "agen
   );
 }
 
-export function finalizeReviewTodoState(state: ReviewTodoState, now = Date.now()): ReviewTodoState {
-  const incomplete = reviewTodoStateIsIncomplete(state);
+export function finalizeReviewTodoState(state: ReviewTodoState, now = Date.now(), outcome?: ReviewTodoOutcome): ReviewTodoState {
+  const incomplete = outcome ?? (reviewTodoStateIsIncomplete(state) ? "incomplete" : "complete");
 
   return {
     ...state,
     active: false,
     updatedAt: now,
     completedAt: now,
-    outcome: incomplete ? "incomplete" : "complete",
+    outcome: incomplete,
     items: canonicalReviewTodoItems(state),
   };
 }
 
 export function invalidateReviewTodoState(state: ReviewTodoState, now = Date.now()): ReviewTodoState {
-  return {
-    ...state,
-    active: false,
-    updatedAt: now,
-    completedAt: now,
-    outcome: "incomplete",
-    items: canonicalReviewTodoItems(state),
-  };
+  return finalizeReviewTodoState(state, now, "incomplete");
 }
 
 /**
