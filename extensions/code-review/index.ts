@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -789,7 +789,7 @@ export function writeReviewAgentAssetIfChanged(agentDir: string, filename: strin
   // Atomic temp-file + rename: a crash between truncate and write must never
   // leave an empty prompt behind. The rename replaces hard links instead of
   // mutating through them, so linked outside files keep their content.
-  const tempPath = `${full}.tmp-${process.pid}`;
+  const tempPath = `${full}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
   writeFileSync(tempPath, content, "utf8");
   try {
     renameSync(tempPath, full);
