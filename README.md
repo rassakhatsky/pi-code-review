@@ -114,7 +114,10 @@ pi install npm:pi-code-review
 /code-review --nits
 /code-review --fix
 /code-review --pr 123
+/code-review --help
 ```
+
+`--help` prints the full option list, the review scope (committed `main...HEAD` only, no staged/unstaged/untracked files), and examples; `/code-review-one --help` lists every lens with its focus.
 
 `--quick` runs only the `code-reviewer` lens (the same path as `/code-review-one code-reviewer`). `--deep` runs the full seven-lens set and, for each candidate finding, requires a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it. `--quick` and `--deep` are mutually exclusive.
 
