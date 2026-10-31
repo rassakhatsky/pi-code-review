@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -161,7 +162,16 @@ export function findInvalidReviewFileThinking(repoRoot: string): string[] {
 export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettingsFile): void {
   const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+  // Atomic temp-file + rename: a crash between truncate and write must never
+  // leave an empty settings file behind.
+  const tempPath = `${path}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+  writeFileSync(tempPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+  try {
+    renameSync(tempPath, path);
+  } catch (error) {
+    rmSync(tempPath, { force: true });
+    throw error;
+  }
 }
 
 export function reviewSettingsSource(
