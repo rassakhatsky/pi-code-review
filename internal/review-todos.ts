@@ -699,6 +699,23 @@ export function publishedReviewFindingsCount(text: string): number | undefined {
   return undefined;
 }
 
+const PUBLISHED_OPTIONAL_HEADER = /^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?Optional feedback|\*\*Optional feedback\*\*)[ \t]*$/im;
+
+/**
+ * Optional-feedback suggestion count for `--fix`. Findings track
+ * issue/todo only, so a zero-Findings report can still hold actionable
+ * suggestion/nitpick/note entries. Returns 0 when absent.
+ */
+export function publishedReviewOptionalCount(text: string): number {
+  const header = PUBLISHED_OPTIONAL_HEADER.exec(text);
+  if (!header) return 0;
+  const rest = text.slice(header.index + header[0].length);
+  const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);
+  const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
+  const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:suggestion|nitpick|note)\b[ \t]*\(non-blocking\)/gim);
+  return entries?.length ?? 0;
+}
+
 function reviewTodoIcon(status: ReviewTodoStatus): string {
   return {
     pending: "○",
