@@ -434,6 +434,31 @@ describe("code review extension foreground lifecycle", () => {
     expect(prompt).not.toContain("or pass --pr");
   });
 
+  test("warns when local main is behind its configured upstream remote", async () => {
+    const { repoRoot } = createReviewRepository();
+    runGit(repoRoot, "switch", "main");
+    runGit(repoRoot, "switch", "-c", "upstream-tip");
+    writeFileSync(join(repoRoot, "upstream-1.txt"), "upstream one\n");
+    runGit(repoRoot, "add", "upstream-1.txt");
+    runGit(repoRoot, "commit", "-m", "upstream one");
+    writeFileSync(join(repoRoot, "upstream-2.txt"), "upstream two\n");
+    runGit(repoRoot, "add", "upstream-2.txt");
+    runGit(repoRoot, "commit", "-m", "upstream two");
+    const upstreamMainSha = runGit(repoRoot, "rev-parse", "HEAD");
+    runGit(repoRoot, "update-ref", "refs/remotes/upstream/main", upstreamMainSha);
+    runGit(repoRoot, "config", "remote.upstream.url", "https://example.com/upstream.git");
+    runGit(repoRoot, "config", "remote.upstream.fetch", "+refs/heads/*:refs/remotes/upstream/*");
+    runGit(repoRoot, "config", "branch.main.remote", "upstream");
+    runGit(repoRoot, "config", "branch.main.merge", "refs/heads/main");
+    runGit(repoRoot, "switch", "review-b");
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+    expect(prompt).toContain("WARNING: local main is 2 commits behind upstream/main");
+  });
+
   test("omits the stale-main warning when origin/main is absent", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));

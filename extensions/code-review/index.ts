@@ -175,6 +175,7 @@ type ReviewScope = {
   committedDiff: string | undefined;
   committedDiffBytes: number;
   staleMainCommits?: number;
+  staleMainRef?: string;
   newCommitsOnly?: boolean;
   lastReviewedHead?: string;
   incrementalDiff?: string;
@@ -564,6 +565,24 @@ export function truncatePrBodyForPrompt(body: string): string {
   return `${chars.slice(0, MAX_INLINE_PR_BODY_CHARS).join("")}\n\u2026(truncated from ${chars.length} chars)`;
 }
 
+function resolveStaleMainRef(repoRoot: string): string {
+  // Prefer the configured upstream of local main so forks tracking
+  // upstream/main (not origin/main) still get a stale-baseline warning.
+  // Local git only; failures fall back to the legacy origin/main check.
+  const upstream = spawnSync("git", ["rev-parse", "--symbolic-full-name", "main@{upstream}"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 120_000,
+    maxBuffer: 50 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (upstream.status === 0) {
+    const ref = upstream.stdout.trim();
+    if (/^refs\/remotes\//.test(ref)) return ref;
+  }
+  return "origin/main";
+}
+
 async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
   const branch = runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
   const mainSha = runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
@@ -587,7 +606,9 @@ async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<
     : { committedDiff: "", committedDiffBytes: 0 };
 
   let staleMainCommits: number | undefined;
-  const staleMainCount = spawnSync("git", ["rev-list", "--count", "main..origin/main"], {
+  let staleMainRef: string | undefined;
+  const staleMainUpstream = resolveStaleMainRef(repoRoot);
+  const staleMainCount = spawnSync("git", ["rev-list", "--count", `main..${staleMainUpstream}`], {
     cwd: repoRoot,
     encoding: "utf8",
     timeout: 120_000,
@@ -596,7 +617,10 @@ async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<
   });
   if (staleMainCount.status === 0) {
     const count = Number(staleMainCount.stdout.trim());
-    if (Number.isInteger(count) && count > 0) staleMainCommits = count;
+    if (Number.isInteger(count) && count > 0) {
+      staleMainCommits = count;
+      staleMainRef = staleMainUpstream.replace(/^refs\/remotes\//, "");
+    }
   }
 
   const prResult = prNumber !== undefined ? await collectPullRequestContext(repoRoot, prNumber) : undefined;
@@ -614,6 +638,7 @@ async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<
     committedDiff,
     committedDiffBytes,
     staleMainCommits,
+    staleMainRef,
     prNumber,
     prTitle: prContext?.title,
     prBody: prContext?.body,
@@ -638,7 +663,7 @@ function formatReviewScope(scope: ReviewScope) {
     `HEAD SHA: ${scope.headSha}`,
     `Merge-base SHA: ${scope.mergeBase}`,
     ...(scope.staleMainCommits !== undefined && scope.staleMainCommits > 0
-      ? [`WARNING: local main is ${scope.staleMainCommits} commits behind origin/main; the baseline may be stale. Do not fetch or rebase during the review; tell the user to refresh local main and re-run. (--pr only adds PR title/body as intent context; it does not refresh the baseline.)`]
+      ? [`WARNING: local main is ${scope.staleMainCommits} commits behind ${scope.staleMainRef ?? "origin/main"}; the baseline may be stale. Do not fetch or rebase during the review; tell the user to refresh local main and re-run. (--pr only adds PR title/body as intent context; it does not refresh the baseline.)`]
       : []),
     ...(scope.newCommitsOnly && scope.lastReviewedHead
       ? [`Re-review: new commits since last review at ${scope.lastReviewedHead}; prioritize the new-commits diff below.`]
