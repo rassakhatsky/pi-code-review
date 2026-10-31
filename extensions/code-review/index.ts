@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -14,6 +14,7 @@ import {
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import reviewerConfig from "../../internal/review-reviewer-config.json" with { type: "json" };
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
 import {
@@ -86,6 +87,7 @@ function reviewTimeoutScale(): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 }
 const REVIEW_TIMEOUT_SCALE = reviewTimeoutScale();
+const execFileAsync = promisify(execFile);
 export const REVIEW_PROMPT_DISPATCH_TIMEOUT_MS = Math.max(1, Math.round(6_000 * REVIEW_TIMEOUT_SCALE));
 export const REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
 export const REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
@@ -513,27 +515,35 @@ function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSha"> & {
     .digest("hex");
 }
 
-function prFailureReason(result: { status: number | null; signal: string | null; stderr?: unknown; error?: unknown }, parseError?: unknown): string | undefined {
-  if (result.error instanceof Error) return result.error.message.slice(0, 200);
-  if (result.signal) return `signal ${result.signal}`;
-  const stderr = typeof result.stderr === "string" ? result.stderr.trim() : "";
-  if (stderr) return stderr.slice(0, 200);
-  if (result.status !== 0 && result.status !== null) return `exit ${result.status}`;
+type ReviewPrExecError = Error & { code?: unknown; signal?: unknown; stderr?: unknown; killed?: unknown };
+
+function prFailureReason(error: unknown, parseError?: unknown): string | undefined {
+  if (error instanceof Error) {
+    const execError = error as ReviewPrExecError;
+    const stderr = typeof execError.stderr === "string" ? execError.stderr.trim() : "";
+    if (stderr) return stderr.slice(0, 200);
+    if (execError.killed || typeof execError.signal === "string") return `signal ${execError.signal ?? "terminated"}`;
+    if (typeof execError.code === "number" && execError.code !== 0) return `exit ${execError.code}`;
+    return error.message.slice(0, 200);
+  }
   return parseError instanceof Error ? parseError.message.slice(0, 200) : undefined;
 }
 
-function collectPullRequestContext(repoRoot: string, prNumber: number): { context?: { title?: string; body?: string; baseRefName?: string }; reason?: string } {
-  const result = spawnSync("gh", ["pr", "view", String(prNumber), "--json", "title,body,baseRefName"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    // PR context is optional enrichment; never freeze the TUI long on a hung network.
-    timeout: 15_000,
-    maxBuffer: 50 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  if (result.status !== 0) return { reason: prFailureReason(result) };
+async function collectPullRequestContext(repoRoot: string, prNumber: number): Promise<{ context?: { title?: string; body?: string; baseRefName?: string }; reason?: string }> {
+  let stdout: string;
   try {
-    const parsed = JSON.parse(result.stdout);
+    // PR context is optional enrichment; await it without blocking the event loop so a hung network never freezes the TUI.
+    ({ stdout } = await execFileAsync("gh", ["pr", "view", String(prNumber), "--json", "title,body,baseRefName"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      timeout: 15_000,
+      maxBuffer: 50 * 1024 * 1024,
+    }));
+  } catch (error) {
+    return { reason: prFailureReason(error) };
+  }
+  try {
+    const parsed = JSON.parse(stdout);
     if (!isRecord(parsed)) return { reason: "unparseable response" };
     return {
       context: {
@@ -543,7 +553,7 @@ function collectPullRequestContext(repoRoot: string, prNumber: number): { contex
       },
     };
   } catch (error) {
-    return { reason: prFailureReason(result, error) };
+    return { reason: prFailureReason(undefined, error) };
   }
 }
 
@@ -554,7 +564,7 @@ export function truncatePrBodyForPrompt(body: string): string {
   return `${chars.slice(0, MAX_INLINE_PR_BODY_CHARS).join("")}\n\u2026(truncated from ${chars.length} chars)`;
 }
 
-function resolveReviewScope(repoRoot: string, prNumber?: number): ReviewScope {
+async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
   const branch = runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
   const mainSha = runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
   const headSha = runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]);
@@ -589,7 +599,7 @@ function resolveReviewScope(repoRoot: string, prNumber?: number): ReviewScope {
     if (Number.isInteger(count) && count > 0) staleMainCommits = count;
   }
 
-  const prResult = prNumber !== undefined ? collectPullRequestContext(repoRoot, prNumber) : undefined;
+  const prResult = prNumber !== undefined ? await collectPullRequestContext(repoRoot, prNumber) : undefined;
   const prContext = prResult?.context;
 
   return {
@@ -1126,9 +1136,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     return activeReviewScope;
   };
 
-  const prepareReview = (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName, fullReview = false, prNumber?: number): PreparedReview => {
+  const prepareReview = async (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName, fullReview = false, prNumber?: number): Promise<PreparedReview> => {
     const repoRoot = resolveRepoRoot(ctx.cwd);
-    let scope = resolveReviewScope(repoRoot, prNumber);
+    let scope = await resolveReviewScope(repoRoot, prNumber);
     if (!scope.branch) {
       throw new Error("Cannot review a detached HEAD; check out a topic branch first.");
     }
@@ -2314,9 +2324,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
         ctx.ui.notify(reviewRoutingNotice(setupRepoRoot, setupThinking), "info");
 
-        let preparedReview: ReturnType<typeof prepareReview>;
+        let preparedReview: PreparedReview;
         try {
-          preparedReview = prepareReview(ctx, mode, agent, fullReview, prNumber);
+          preparedReview = await prepareReview(ctx, mode, agent, fullReview, prNumber);
         } catch (error) {
           reviewScopeGuardActive = false;
           activeReviewScope = undefined;
