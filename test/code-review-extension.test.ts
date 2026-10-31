@@ -3633,7 +3633,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.activeTools()).toEqual(["bash"]);
   });
 
-  test("caps the in-scope file list for very large branches", async () => {
+  test("refuses a branch with more files than the review scope covers", async () => {
     const { repoRoot } = createReviewRepository();
     runGit(repoRoot, "switch", "review-b");
     for (let index = 0; index < 55; index += 1) {
@@ -3644,16 +3644,16 @@ describe("code review extension foreground lifecycle", () => {
 
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
-    const prompt = await startReviewTurn(harness, "code-review", "", context);
-    const state = harness.appendedStates.at(-1);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
 
-    expect(state?.scope?.changedFiles).toHaveLength(50);
-    expect(prompt).toContain("... and 6 more files (showing first 50; included in the inline diff below");
-
-    await finishReviewTurn(harness, context);
+    await command.handler("", context);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.appendedStates).toHaveLength(0);
+    expect(harness.notifications.at(-1)?.message).toContain("no reviewer coverage");
   });
 
-  test("refuses a large branch whose tail files would have no diff coverage", async () => {
+  test("refuses a large branch whose tail files would have no reviewer coverage", async () => {
     const { repoRoot } = createReviewRepository();
     runGit(repoRoot, "switch", "review-b");
     for (let index = 0; index < 55; index += 1) {
@@ -3670,7 +3670,7 @@ describe("code review extension foreground lifecycle", () => {
     await command.handler("", context);
     expect(harness.sentMessages).toHaveLength(0);
     expect(harness.appendedStates).toHaveLength(0);
-    expect(harness.notifications.at(-1)?.message).toContain("no diff coverage");
+    expect(harness.notifications.at(-1)?.message).toContain("no reviewer coverage");
   });
 
   test("resolves committed scope when local main advanced independently", async () => {

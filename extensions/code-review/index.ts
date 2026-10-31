@@ -486,9 +486,6 @@ export function truncatePrBodyForPrompt(body: string): string {
 function formatReviewScope(scope: ReviewScope) {
   const changedFiles = scope.changedFiles.length > 0
     ? scope.changedFiles.map((file) => `- ${file}`).join("\n")
-      + (scope.changedFilesTruncated
-        ? `\n... and ${scope.changedFilesTruncated} more files (showing first ${scope.changedFiles.length}; included in the inline diff below and not callable through review_diff)`
-        : "")
     : "(none)";
 
   return [
@@ -1018,20 +1015,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       );
     }
 
-    // Truncated tail files are unreachable via review_diff. When the diff is
-    // small enough to inline they are still covered; otherwise refuse rather
-    // than publish a green review with a blind spot.
-    if (scope.changedFilesTruncated && scope.committedDiff === undefined) {
+    // Truncated tail files are unreachable via review_diff and invisible to
+    // fresh reviewer children, so refuse rather than publish a green review
+    // with a blind spot, even when the diff is small enough to inline.
+    if (scope.changedFilesTruncated) {
       const total = scope.changedFiles.length + (scope.changedFilesTruncated ?? 0);
       throw new Error(
-        `Branch touches ${total} files with a committed diff too large to inline; ` +
-        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} would have no diff coverage. Split the branch and review in parts.`,
-      );
-    }
-    if (scope.changedFilesTruncated) {
-      ctx.ui.notify(
-        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} are covered by the inline diff only; consider splitting the branch.`,
-        "warning",
+        `Branch touches ${total} files; ` +
+        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} would have no reviewer coverage. Split the branch and review in parts.`,
       );
     }
 
