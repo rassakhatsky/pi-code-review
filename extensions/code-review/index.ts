@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -722,7 +722,6 @@ function ensureReviewAgentDirectory(repoRoot: string, agentDir: string): void {
     throw new Error(`Invalid review agent directory: ${agentDir}`);
   }
 
-  mkdirSync(dirname(agentDir), { recursive: true });
   // Walk the segments one at a time, refusing symlinks before creating
   // anything beneath them: nothing may be written through a symlinked path.
   let current = repoRoot;
@@ -790,7 +789,7 @@ export function writeReviewAgentAssetIfChanged(agentDir: string, filename: strin
   // Atomic temp-file + rename: a crash between truncate and write must never
   // leave an empty prompt behind. The rename replaces hard links instead of
   // mutating through them, so linked outside files keep their content.
-  const tempPath = `${full}.tmp-${process.pid}`;
+  const tempPath = `${full}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
   writeFileSync(tempPath, content, "utf8");
   try {
     renameSync(tempPath, full);
@@ -2197,9 +2196,16 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             ctx.ui.notify("No published review report found in this session; rerun /code-review before --fix.", "warning");
             return;
           }
-          const fixReport = lastReport.length > MAX_FIX_REPORT_CHARS
+          const fixReportTruncated = lastReport.length > MAX_FIX_REPORT_CHARS;
+          const fixReport = fixReportTruncated
             ? `${lastReport.slice(0, MAX_FIX_REPORT_CHARS)}\n\u2026(truncated from ${lastReport.length} chars)`
             : lastReport;
+          if (fixReportTruncated) {
+            ctx.ui.notify(
+              `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt omits tail findings.`,
+              "warning",
+            );
+          }
           const fixMessage = [
             "[pi-code-review] Apply review fixes.",
             `Branch ${fixScope.branch ?? "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,

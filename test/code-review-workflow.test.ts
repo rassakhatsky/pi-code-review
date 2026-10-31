@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 
 const workflow = readFileSync(new URL("../internal/code-review-workflow.md", import.meta.url), "utf8");
 const workflowScript = readFileSync(new URL("../internal/code-review-workflow.js", import.meta.url), "utf8");
@@ -138,6 +139,14 @@ describe("code review workflow delegation", () => {
     expect(workflow).toContain("not a security or policy gate");
     expect(workflow).toContain("README enumerates every workflow-level guard block");
     expect(workflowScript).toContain("Do not report these as issues.");
+  });
+
+  test("covers every configured reviewer with a dedicated lens", () => {
+    // A new reviewer key without a lens entry silently falls back to a
+    // generic lens; keep the workflow lens map in sync with the config.
+    for (const key of reviewerConfig.reviewerKeys) {
+      expect(workflowScript).toContain(`"${key}":`);
+    }
   });
 
   test("executes the full reviewer fan-out and projects results", async () => {
