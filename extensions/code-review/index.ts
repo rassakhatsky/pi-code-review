@@ -933,7 +933,9 @@ async function ensureReviewModelSetup(
   }
   try {
     if (settingsStatus.status === "unreadable" && settingsStatus.raw !== undefined) {
-      writeFileSync(join(repoRoot, ".pi", "code-review-settings.bak.json"), settingsStatus.raw, "utf8");
+      // Keep the first backup: repeated corrupt setups must not destroy the original evidence.
+      const backupPath = join(repoRoot, ".pi", "code-review-settings.bak.json");
+      if (!existsSync(backupPath)) writeFileSync(backupPath, settingsStatus.raw, "utf8");
     }
     writeReviewSettingsFile(repoRoot, file);
     ensureGitExclude(repoRoot);
