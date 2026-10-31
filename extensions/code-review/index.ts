@@ -1552,7 +1552,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const entry = entries[index] as unknown as { type?: string; message?: unknown };
       if (entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "assistant") continue;
       const text = assistantMessageText(entry.message);
-      if (text !== undefined) return text;
+      // Follow-up chat after the review must not pose as the report:
+      // only return a message shaped like a published review report
+      // (a Findings header), even when the findings count is not machine-readable.
+      if (text !== undefined && /^(?:#{1,6}[ \t]+|\*\*)Findings(?:\*\*)?[ \t]*$/im.test(text)) return text;
     }
     return undefined;
   };
