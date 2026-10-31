@@ -204,6 +204,13 @@ function diagnosticText(value: unknown): string | undefined {
   return normalized || undefined;
 }
 
+export function boundReviewFailureDetail(detail: string): string {
+  if (detail.length <= 450) return detail;
+  // Back up to a separator so the cut never halves a SHA, path, or token.
+  const head = detail.slice(0, 449).replace(/[\s;]+[^\s;]*$/, "");
+  return `${head.length > 0 ? head : detail.slice(0, 449)}…`;
+}
+
 function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): string {
   const parts: string[] = [];
   if (Array.isArray(content)) {
@@ -223,7 +230,7 @@ function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): 
     }
   }
   const detail = [...new Set(parts)].join("; ");
-  const boundedDetail = detail.length > 450 ? `${detail.slice(0, 449)}…` : detail;
+  const boundedDetail = boundReviewFailureDetail(detail);
   return boundedDetail
     ? `Reviewer workflow tool failed: ${boundedDetail}`
     : `Reviewer workflow tool failed: ${NO_REVIEW_FAILURE_REASON}`;
@@ -344,7 +351,7 @@ function formatReviewSubagentResultFailureDiagnostic(details: unknown, expectedK
       ?? NO_REVIEW_FAILURE_REASON;
     return `${key}: ${reason}`;
   }).join("; ");
-  const boundedDetail = detail.length > 450 ? `${detail.slice(0, 449)}…` : detail;
+  const boundedDetail = boundReviewFailureDetail(detail);
   return `Reviewer pass failed: ${boundedDetail}`;
 }
 

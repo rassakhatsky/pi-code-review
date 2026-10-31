@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 import codeReviewExtension, {
+  boundReviewFailureDetail,
   MAX_INLINE_PR_BODY_CHARS,
   REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
   REVIEW_AGENT_SPECS,
@@ -1092,6 +1093,17 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("Code overview (from full report):");
     expect(harness.sentMessages[0]).toContain("Adds auth middleware with new token pattern.");
     expect(harness.notifications.at(-1)?.message).toContain("keeps tail findings");
+  });
+
+  test("bounds failure diagnostics without halving tokens", () => {
+    expect(boundReviewFailureDetail("short failure")).toBe("short failure");
+    expect(boundReviewFailureDetail("x".repeat(450))).toBe("x".repeat(450));
+    const sha = "a".repeat(40);
+    const bounded = boundReviewFailureDetail(`first part ${sha} ${"y".repeat(500)}`);
+    expect(bounded.endsWith("…")).toBe(true);
+    expect(bounded.length).toBeLessThanOrEqual(450);
+    expect(bounded).toContain(sha);
+    expect(boundReviewFailureDetail("z".repeat(500))).toBe(`${"z".repeat(449)}…`);
   });
 
   test("/code-review --fix reports no findings when the count is zero", async () => {
