@@ -1104,6 +1104,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(bounded.length).toBeLessThanOrEqual(450);
     expect(bounded).toContain(sha);
     expect(boundReviewFailureDetail("z".repeat(500))).toBe(`${"z".repeat(449)}…`);
+    expect(boundReviewFailureDetail(`error: ${"z".repeat(500)}`)).toBe(`error: ${"z".repeat(442)}…`);
   });
 
   test("/code-review --fix reports no findings when the count is zero", async () => {

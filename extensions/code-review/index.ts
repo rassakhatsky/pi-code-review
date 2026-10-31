@@ -207,8 +207,9 @@ function diagnosticText(value: unknown): string | undefined {
 export function boundReviewFailureDetail(detail: string): string {
   if (detail.length <= 450) return detail;
   // Back up to a separator so the cut never halves a SHA, path, or token.
-  const head = detail.slice(0, 449).replace(/[\s;]+[^\s;]*$/, "");
-  return `${head.length > 0 ? head : detail.slice(0, 449)}…`;
+  const raw = detail.slice(0, 449);
+  const head = raw.replace(/[\s;]+[^\s;]*$/, "");
+  return `${head.length >= 400 ? head : raw}…`;
 }
 
 function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): string {
