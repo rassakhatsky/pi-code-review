@@ -2201,12 +2201,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             return;
           }
           const fixReportTruncated = lastReport.length > MAX_FIX_REPORT_CHARS;
+          // Findings live at the end of the report; keep the tail so no
+          // validated fix is silently dropped. Head overview is expendable here.
           const fixReport = fixReportTruncated
-            ? `${lastReport.slice(0, MAX_FIX_REPORT_CHARS)}\n\u2026(truncated from ${lastReport.length} chars)`
+            ? `\u2026(head omitted, truncated from ${lastReport.length} chars)\n${lastReport.slice(lastReport.length - MAX_FIX_REPORT_CHARS)}`
             : lastReport;
           if (fixReportTruncated) {
             ctx.ui.notify(
-              `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt omits tail findings.`,
+              `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt omits head overview but keeps tail findings.`,
               "warning",
             );
           }

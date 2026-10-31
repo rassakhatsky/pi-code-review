@@ -1046,7 +1046,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).toContain("truncated from");
-    expect(harness.notifications.at(-1)?.message).toContain("omits tail findings");
+    expect(harness.notifications.at(-1)?.message).toContain("keeps tail findings");
   });
 
   test("/code-review --fix reports no findings when the count is zero", async () => {
