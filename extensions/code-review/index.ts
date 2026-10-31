@@ -2131,15 +2131,29 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
               "warning",
             );
           }
+          let fixCommitPerFinding = false;
+          if (ctx.hasUI) {
+            const fixCommitChoice = await ctx.ui.select("How should review fixes land?", [
+              "Leave fixes unstaged",
+              "Commit each fix as you go (one commit per Finding)",
+            ]);
+            if (fixCommitChoice === undefined) return;
+            fixCommitPerFinding = fixCommitChoice.startsWith("Commit each fix");
+          }
+          const fixCommitInstruction = fixCommitPerFinding
+            ? "Commit each Finding as you fix it: immediately after a finding's fix is in place, create one commit for it before starting the next one. Use the finding's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings alike, dropping any list marker or bold wrapping) as the commit message. Commit only that finding's hunks when they are separable; when two findings share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave non-Finding edits (Optional-feedback suggestions) unstaged. Report each commit SHA and message, and every finding left uncommitted with the reason; never fold or drop a finding silently. Re-run the targeted checks after each per-Finding commit so every commit is verified on its own, not just the combined tree."
+            : "Keep fixes unstaged; do not commit.";
           const fixMessage = [
             "[pi-code-review] Apply review fixes.",
             `Branch ${fixScope.branch ?? "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
             `Changed files: ${fixScope.changedFiles.join(", ")}.`,
             "Last published review report (authoritative; apply only fixes validated here):",
             fixReport,
-            "Apply each validated fix from the last completed review report (suggestion blocks and the concrete fix directions under Findings) to the working tree. Keep fixes unstaged; do not commit.",
+            `Apply each validated fix from the last completed review report (suggestion blocks and the concrete fix directions under Findings) to the working tree. ${fixCommitInstruction}`,
             "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
-            "Review the unstaged result with plain `git diff` before finishing.",
+            fixCommitPerFinding
+              ? "Review the result with plain `git diff` (unstaged leftovers) and `git log` (fix commits) before finishing."
+              : "Review the unstaged result with plain `git diff` before finishing.",
           ].join("\n");
           try {
             const dispatch = pi.sendUserMessage(fixMessage) as unknown as Promise<void> | undefined;
