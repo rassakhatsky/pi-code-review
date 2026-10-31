@@ -519,7 +519,8 @@ function collectPullRequestContext(repoRoot: string, prNumber: number): { contex
   const result = spawnSync("gh", ["pr", "view", String(prNumber), "--json", "title,body,baseRefName"], {
     cwd: repoRoot,
     encoding: "utf8",
-    timeout: 120_000,
+    // PR context is optional enrichment; never freeze the TUI long on a hung network.
+    timeout: 15_000,
     maxBuffer: 50 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
