@@ -1462,7 +1462,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       // Follow-up chat after the review must not pose as the report:
       // only return a message shaped like a published review report
       // (a Findings header), even when the findings count is not machine-readable.
-      if (text !== undefined && /^(?:#{1,6}[ \t]+Findings|\*\*Findings(?:[ \t]*[^*\n]*)?\*\*)(?:[ \t]*[:\-(\u2013\u2014].*)?[ \t]*$/im.test(text)) return text;
+      if (text !== undefined && /^(?:#{1,6}[ \t]+Findings|\*\*Findings(?:[ \t]*[:\-(\u2013\u2014][^*\n]*)?\*\*)(?:[ \t]*[:\-(\u2013\u2014].*)?[ \t]*$/im.test(text)) return text;
     }
     return undefined;
   };

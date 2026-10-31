@@ -665,7 +665,7 @@ export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): numb
  * record the report row without trusting an arbitrary final message.
  */
 export function publishedReviewFindingsCount(text: string): number | undefined {
-  const header = /^(?:#{1,6}[ \t]+Findings|\*\*Findings(?:[ \t]*[^*\n]*)?\*\*)(?:[ \t]*[:\-(\u2013\u2014].*)?[ \t]*$/im.exec(text);
+  const header = /^(?:#{1,6}[ \t]+Findings|\*\*Findings(?:[ \t]*[:\-(\u2013\u2014][^*\n]*)?\*\*)(?:[ \t]*[:\-(\u2013\u2014].*)?[ \t]*$/im.exec(text);
   if (!header) return undefined;
   const rest = text.slice(header.index + header[0].length);
   const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);
