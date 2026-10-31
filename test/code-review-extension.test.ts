@@ -22,6 +22,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 import codeReviewExtension, {
   boundReviewFailureDetail,
+  extractFixReportOverview,
   MAX_INLINE_PR_BODY_CHARS,
   REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
   REVIEW_AGENT_SPECS,
@@ -1093,6 +1094,12 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("Code overview (from full report):");
     expect(harness.sentMessages[0]).toContain("Adds auth middleware with new token pattern.");
     expect(harness.notifications.at(-1)?.message).toContain("keeps tail findings");
+  });
+
+  test("extracts the Code overview from suffixed and numbered report headings", () => {
+    expect(extractFixReportOverview("## Code overview: auth\nSummary.\n\n## Findings\nx")).toBe("Summary.");
+    expect(extractFixReportOverview("1. **Code overview**\nSummary.\n2. **Checks performed**\nx")).toBe("Summary.");
+    expect(extractFixReportOverview("## Code overview\nSummary.")).toBeUndefined();
   });
 
   test("bounds failure diagnostics preferring separator boundaries", () => {
