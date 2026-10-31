@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
+import { isRecord } from "./review-todos.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -34,10 +35,6 @@ export const PR_CONTEXT_TIMEOUT_MS = 15_000;
 // Per-file review_diff calls cost one git spawn per file per lens; cap the
 // in-scope file list so very large branches cannot stall the review.
 const MAX_REVIEW_CHANGED_FILES = 50;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function runGitScopeCommand(cwd: string, args: string[], trimOutput = true) {
   const output = execFileSync("git", args, {

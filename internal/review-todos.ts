@@ -123,8 +123,8 @@ function isReviewTodoOutcome(value: unknown): value is ReviewTodoOutcome {
   return typeof value === "string" && (REVIEW_TODO_OUTCOMES as readonly string[]).includes(value);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function cloneItems(items: readonly ReviewTodoItem[]): ReviewTodoItem[] {

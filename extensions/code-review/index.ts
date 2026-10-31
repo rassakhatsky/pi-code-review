@@ -34,6 +34,7 @@ import {
   REVIEW_TODO_PARAMS,
   REVIEW_TODO_TOOL_NAME,
   REVIEW_AGENT_NAMES,
+  isRecord,
   type ReviewAgentName,
   type ReviewTodoMode,
   type ReviewTodoState,
@@ -189,10 +190,6 @@ type PendingReviewTodoPersistence = {
 type PreparedReview =
   | { kind: "skip"; message: string }
   | { kind: "review"; message: string; state: ReviewTodoState };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function diagnosticText(value: unknown): string | undefined {
   let text: string | undefined;
