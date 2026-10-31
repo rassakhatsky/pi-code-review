@@ -740,6 +740,22 @@ function ensureReviewAgentDirectory(repoRoot: string, agentDir: string): void {
       throw new Error(`Refusing to use symlinked or non-directory review agent path: ${current}`);
     }
   }
+
+  // Crash leftovers: temp files from atomic writes are only removed on
+  // rename failure, so sweep them here before writing fresh prompts.
+  try {
+    for (const file of readdirSync(agentDir)) {
+      if (!file.includes(".tmp-")) continue;
+      try {
+        const target = join(agentDir, file);
+        if (!lstatSync(target).isSymbolicLink()) rmSync(target, { force: true });
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+    // Best-effort: stale temp files must never block review setup.
+  }
 }
 
 function assertReviewAgentDir(agentDir: string): void {
