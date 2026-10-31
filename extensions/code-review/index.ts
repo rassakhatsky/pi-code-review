@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -14,9 +14,9 @@ import {
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import reviewerConfig from "../../internal/review-reviewer-config.json" with { type: "json" };
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
+import { collectCommittedDiff, resolveReviewScope, reviewScopeIdentity, type ReviewScope } from "../../internal/review-scope.js";
 import {
   applyReviewTodoAction,
   completeSuccessfulReviewTodoState,
@@ -67,10 +67,6 @@ const REVIEW_ONLY_TOOL_NAMES = new Set([REVIEW_TODO_TOOL_NAME, REVIEW_DIFF_TOOL_
 const REVIEW_WORKFLOW_VERSION = "2026-09-24T16:11:10Z";
 const SUBAGENT_CALL_IN_PROGRESS_DIAGNOSTIC = "Rejected: a subagent call is already in progress.";
 const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
-const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
-// Per-file review_diff calls cost one git spawn per file per lens; cap the
-// in-scope file list so very large branches cannot stall the review.
-const MAX_REVIEW_CHANGED_FILES = 50;
 // Fix mode embeds the last published report so a fresh or compacted session
 // does not guess fixes from the checklist alone.
 const MAX_FIX_REPORT_CHARS = 8_000;
@@ -87,7 +83,6 @@ function reviewTimeoutScale(): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 }
 const REVIEW_TIMEOUT_SCALE = reviewTimeoutScale();
-const execFileAsync = promisify(execFile);
 export const REVIEW_PROMPT_DISPATCH_TIMEOUT_MS = Math.max(1, Math.round(6_000 * REVIEW_TIMEOUT_SCALE));
 export const REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
 export const REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
@@ -162,31 +157,6 @@ function reviewGenerationRuntimeAgents(generation: string | undefined): Record<s
     reviewGenerationAssets(generation).agents.map(({ name, runtimeName }) => [name, runtimeName]),
   );
 }
-
-type ReviewScope = {
-  repoRoot: string;
-  branch: string;
-  mainSha: string;
-  headSha: string;
-  mergeBase: string;
-  diffStat: string;
-  changedFiles: string[];
-  changedFilesTruncated?: number;
-  committedDiff: string | undefined;
-  committedDiffBytes: number;
-  staleMainCommits?: number;
-  staleMainRef?: string;
-  newCommitsOnly?: boolean;
-  lastReviewedHead?: string;
-  incrementalDiff?: string;
-  incrementalDiffBytes?: number;
-  prNumber?: number;
-  prTitle?: string;
-  prBody?: string;
-  prBaseRefName?: string;
-  prContextAvailable?: boolean;
-  prFailureReason?: string;
-};
 
 type PendingReviewTodoPersistence = {
   context: ExtensionContext;
@@ -475,177 +445,11 @@ function validateReviewSubagentFanout(
   return { valid: true, diagnostic: "" };
 }
 
-function runGitScopeCommand(cwd: string, args: string[], trimOutput = true) {
-  const output = execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    timeout: 120_000,
-    maxBuffer: 50 * 1024 * 1024,
-  });
-  return trimOutput ? output.trim() : output;
-}
-
-function collectCommittedDiff(cwd: string, args: string[]) {
-  let output: Buffer;
-  try {
-    output = execFileSync("git", args, {
-      cwd,
-      timeout: 120_000,
-      maxBuffer: 50 * 1024 * 1024,
-    });
-  } catch (error) {
-    const stderr = error instanceof Error && "stderr" in error
-      ? String((error as { stderr?: unknown }).stderr ?? "").trim()
-      : "";
-    throw new Error(stderr || `git ${args.join(" ")} failed`);
-  }
-  const committedDiffBytes = output.byteLength;
-  if (committedDiffBytes > MAX_INLINE_REVIEW_DIFF_BYTES) {
-    return { committedDiff: undefined, committedDiffBytes };
-  }
-  return { committedDiff: output.toString("utf8"), committedDiffBytes };
-}
-
-function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSha"> & { changedFiles: readonly string[] }): string {
-  return createHash("sha256")
-    .update(scope.mainSha)
-    .update("\0")
-    .update(scope.headSha)
-    .update("\0")
-    .update(scope.changedFiles.join("\0"))
-    .digest("hex");
-}
-
-type ReviewPrExecError = Error & { code?: unknown; signal?: unknown; stderr?: unknown; killed?: unknown };
-
-function prFailureReason(error: unknown, parseError?: unknown): string | undefined {
-  if (error instanceof Error) {
-    const execError = error as ReviewPrExecError;
-    const stderr = typeof execError.stderr === "string" ? execError.stderr.trim() : "";
-    if (stderr) return stderr.slice(0, 200);
-    if (execError.killed || typeof execError.signal === "string") return `signal ${execError.signal ?? "terminated"}`;
-    if (typeof execError.code === "number" && execError.code !== 0) return `exit ${execError.code}`;
-    return error.message.slice(0, 200);
-  }
-  return parseError instanceof Error ? parseError.message.slice(0, 200) : undefined;
-}
-
-async function collectPullRequestContext(repoRoot: string, prNumber: number): Promise<{ context?: { title?: string; body?: string; baseRefName?: string }; reason?: string }> {
-  let stdout: string;
-  try {
-    // PR context is optional enrichment; await it without blocking the event loop so a hung network never freezes the TUI.
-    ({ stdout } = await execFileAsync("gh", ["pr", "view", String(prNumber), "--json", "title,body,baseRefName"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      timeout: 15_000,
-      maxBuffer: 50 * 1024 * 1024,
-    }));
-  } catch (error) {
-    return { reason: prFailureReason(error) };
-  }
-  try {
-    const parsed = JSON.parse(stdout);
-    if (!isRecord(parsed)) return { reason: "unparseable response" };
-    return {
-      context: {
-        title: typeof parsed.title === "string" ? parsed.title : undefined,
-        body: typeof parsed.body === "string" ? parsed.body : undefined,
-        baseRefName: typeof parsed.baseRefName === "string" ? parsed.baseRefName : undefined,
-      },
-    };
-  } catch (error) {
-    return { reason: prFailureReason(undefined, error) };
-  }
-}
-
 export function truncatePrBodyForPrompt(body: string): string {
   // Array.from splits by code point so a cut never halves a surrogate pair.
   const chars = Array.from(body);
   if (chars.length <= MAX_INLINE_PR_BODY_CHARS) return body;
   return `${chars.slice(0, MAX_INLINE_PR_BODY_CHARS).join("")}\n\u2026(truncated from ${chars.length} chars)`;
-}
-
-function resolveStaleMainRef(repoRoot: string): string {
-  // Prefer the configured upstream of local main so forks tracking
-  // upstream/main (not origin/main) still get a stale-baseline warning.
-  // Local git only; failures fall back to the legacy origin/main check.
-  const upstream = spawnSync("git", ["rev-parse", "--symbolic-full-name", "main@{upstream}"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    timeout: 120_000,
-    maxBuffer: 50 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  if (upstream.status === 0) {
-    const ref = upstream.stdout.trim();
-    if (/^refs\/remotes\//.test(ref)) return ref;
-  }
-  return "origin/main";
-}
-
-async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
-  const branch = runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
-  const mainSha = runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
-  const headSha = runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]);
-  const baseline = `${mainSha}...${headSha}`;
-  const mergeBase = runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]);
-  const diffStat = runGitScopeCommand(repoRoot, ["diff", "--stat", baseline]);
-  const changedFiles = runGitScopeCommand(repoRoot, ["diff", "--name-only", "-z", baseline], false)
-    .split("\0")
-    .filter((file) => file.length > 0);
-  // Bound per-file review_diff fan-out: one git spawn per file per lens would
-  // stall very large branches, so review the first files and say so.
-  const changedFilesTruncated = changedFiles.length > MAX_REVIEW_CHANGED_FILES
-    ? changedFiles.length - MAX_REVIEW_CHANGED_FILES
-    : 0;
-  const scopedChangedFiles = changedFilesTruncated > 0
-    ? changedFiles.slice(0, MAX_REVIEW_CHANGED_FILES)
-    : changedFiles;
-  const { committedDiff, committedDiffBytes } = scopedChangedFiles.length > 0
-    ? collectCommittedDiff(repoRoot, ["diff", baseline])
-    : { committedDiff: "", committedDiffBytes: 0 };
-
-  let staleMainCommits: number | undefined;
-  let staleMainRef: string | undefined;
-  const staleMainUpstream = resolveStaleMainRef(repoRoot);
-  const staleMainCount = spawnSync("git", ["rev-list", "--count", `main..${staleMainUpstream}`], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    timeout: 120_000,
-    maxBuffer: 50 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  if (staleMainCount.status === 0) {
-    const count = Number(staleMainCount.stdout.trim());
-    if (Number.isInteger(count) && count > 0) {
-      staleMainCommits = count;
-      staleMainRef = staleMainUpstream.replace(/^refs\/remotes\//, "");
-    }
-  }
-
-  const prResult = prNumber !== undefined ? await collectPullRequestContext(repoRoot, prNumber) : undefined;
-  const prContext = prResult?.context;
-
-  return {
-    repoRoot,
-    branch,
-    mainSha,
-    headSha,
-    mergeBase,
-    diffStat,
-    changedFiles: scopedChangedFiles,
-    ...(changedFilesTruncated > 0 ? { changedFilesTruncated } : {}),
-    committedDiff,
-    committedDiffBytes,
-    staleMainCommits,
-    staleMainRef,
-    prNumber,
-    prTitle: prContext?.title,
-    prBody: prContext?.body,
-    prBaseRefName: prContext?.baseRefName,
-    prContextAvailable: prContext !== undefined,
-    prFailureReason: prResult?.reason,
-  };
 }
 
 function formatReviewScope(scope: ReviewScope) {
