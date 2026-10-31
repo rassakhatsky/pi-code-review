@@ -14,7 +14,7 @@ Own the user-facing commands and the review lifecycle end to end: repository and
 
 ## Boundary
 
-- Imports `mod-review-todos`, `mod-review-git-scope-guard`, and `mod-reviewer-agents`; reads the workflow prompt and workflow script paths.
+- Imports `internal/review-scope.ts` for scope resolution, `mod-review-todos`, `mod-review-git-scope-guard`, and `mod-reviewer-agents`; reads the workflow prompt and workflow script paths.
 - Does not implement review judgment, finding validation, or report phrasing — the workflow prompt owns those.
 - Does not parse Git beyond resolving the pinned scope, and never widens or re-derives it later.
 - Never inspects Pi session or subagent-artifact directories; the `subagent` tool result is the only evidence.
