@@ -1078,7 +1078,7 @@ describe("code review extension foreground lifecycle", () => {
       findingsCount: 2,
       items: base.items.map((item) => ({ ...item, status: "completed" as const })),
     }, 456);
-    const longReport = `## Findings\n${"1. issue (blocking): fix the leak in module\n".repeat(300)}`;
+    const longReport = `## Code overview\nAdds auth middleware with new token pattern.\n\n## Findings\n${"1. issue (blocking): fix the leak in module\n".repeat(300)}`;
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
     await harness.lifecycle.get("session_start")?.(undefined, context);
@@ -1089,6 +1089,8 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).toContain("truncated from");
+    expect(harness.sentMessages[0]).toContain("Code overview (from full report):");
+    expect(harness.sentMessages[0]).toContain("Adds auth middleware with new token pattern.");
     expect(harness.notifications.at(-1)?.message).toContain("keeps tail findings");
   });
 

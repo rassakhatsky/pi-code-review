@@ -70,6 +70,16 @@ const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
 // Fix mode embeds the last published report so a fresh or compacted session
 // does not guess fixes from the checklist alone.
 const MAX_FIX_REPORT_CHARS = 8_000;
+const MAX_FIX_OVERVIEW_CHARS = 2_000;
+
+function extractFixReportOverview(report: string): string | undefined {
+  // Fix mode keeps tail findings; prepend the short Code overview section so
+  // the fixer still sees what changed without the full head cost.
+  const match = /^(?:#{1,6}[ \t]+|\*\*)Code overview(?:\*\*)?[ \t]*\n([\s\S]*?)^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/im.exec(report);
+  const overview = match?.[1]?.trim();
+  if (!overview) return undefined;
+  return overview.length > MAX_FIX_OVERVIEW_CHARS ? `${overview.slice(0, MAX_FIX_OVERVIEW_CHARS)}\n…` : overview;
+}
 // Concurrent Pi sessions in one repo own different generation directories;
 // only prune directories idle longer than this so session B never deletes
 // session A's live review assets.
@@ -2087,13 +2097,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           }
           const fixReportTruncated = lastReport.length > MAX_FIX_REPORT_CHARS;
           // Findings live at the end of the report; keep the tail so no
-          // validated fix is silently dropped. Head overview is expendable here.
+          // validated fix is silently dropped. Prepend the Code overview
+          // excerpt when present so the fixer still sees what changed.
+          const fixOverview = fixReportTruncated ? extractFixReportOverview(lastReport) : undefined;
           const fixReport = fixReportTruncated
-            ? `\u2026(head omitted, truncated from ${lastReport.length} chars)\n${lastReport.slice(lastReport.length - MAX_FIX_REPORT_CHARS)}`
+            ? `${fixOverview ? `Code overview (from full report):\n${fixOverview}\n\n` : ""}\u2026(head omitted, truncated from ${lastReport.length} chars)\n${lastReport.slice(lastReport.length - MAX_FIX_REPORT_CHARS)}`
             : lastReport;
           if (fixReportTruncated) {
             ctx.ui.notify(
-              `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt omits head overview but keeps tail findings.`,
+              `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt keeps tail findings plus the Code overview excerpt.`,
               "warning",
             );
           }
