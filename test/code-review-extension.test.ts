@@ -1096,6 +1096,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("Leave non-Finding edits");
     expect(harness.sentMessages[0]).toContain("Report each commit SHA and message");
     expect(harness.sentMessages[0]).toContain("never fold or drop a finding silently");
+    expect(harness.sentMessages[0]).toContain("Re-run the targeted checks after each per-Finding commit");
     expect(harness.sentMessages[0]).not.toContain("Commit these fixes?");
     expect(harness.sentMessages[0]).not.toContain("Keep fixes unstaged");
   });
@@ -1129,6 +1130,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("Keep fixes unstaged");
     expect(harness.sentMessages[0]).not.toContain("Commit each Finding as you fix it");
     expect(harness.sentMessages[0]).not.toContain("Report each commit SHA");
+    expect(harness.sentMessages[0]).not.toContain("Re-run the targeted checks after each per-Finding commit");
   });
 
   test("/code-review --fix selector cancel dispatches nothing", async () => {
