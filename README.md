@@ -26,6 +26,7 @@ Internally, the package keeps separate source files for the workflow and special
 - `internal/review-agents/code-simplifier.md`
 - `internal/review-agents/comment-analyzer.md`
 - `internal/review-agents/pr-test-analyzer.md`
+- `internal/review-agents/scale-lean-reviewer.md`
 - `internal/review-agents/silent-failure-hunter.md`
 - `internal/review-agents/type-design-analyzer.md`
 
@@ -46,7 +47,7 @@ The review is intentionally local and compares the current branch with local `ma
 - do not include staged, unstaged, or untracked working-tree changes
 - gather relevant `AGENTS.md` files
 - summarize the local diff
-- run one file per specialized review agent, aligned with Claude's `pr-review-toolkit` (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`)
+- run one file per specialized review agent, aligned with Claude's `pr-review-toolkit` (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`) plus `scale-lean-reviewer` (ponytail-inspired load, speed, and lean waste)
 - load the review scope guard as a child-only extension so foreground reviewers retain ambient provider extensions and can resolve the configured model
 - validate findings and keep only high-confidence issues
 - format review feedback using [Conventional Comments](https://conventionalcomments.org/), for example `issue (blocking): ...` or `nitpick (non-blocking): ...`
@@ -115,7 +116,7 @@ pi install npm:pi-code-review
 /code-review --pr 123
 ```
 
-`--quick` runs only the `code-reviewer` lens (the same path as `/code-review-one code-reviewer`). `--deep` runs the full six-lens set and, for each candidate finding, requires a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it. `--quick` and `--deep` are mutually exclusive.
+`--quick` runs only the `code-reviewer` lens (the same path as `/code-review-one code-reviewer`). `--deep` runs the full seven-lens set and, for each candidate finding, requires a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it. `--quick` and `--deep` are mutually exclusive.
 
 `--pr <n>` fetches the pull request's title, body, and base ref with `gh pr view` and injects them as author-intent context (not ground truth). If `gh` is missing, unauthenticated, or the PR is not found, the command warns and continues with the local diff only. The PR base ref is cross-checked against local `main`, and a mismatch is flagged in the review scope.
 
@@ -131,12 +132,12 @@ First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier an
 
 Every run prints one line saying what the reviewers use and where it came from, for example `Review models (.pi/code-review-settings.json): reviewer anthropic/claude-opus-4-6 / xhigh, light github-copilot/gpt-5.1-mini / low.`
 
-The six lenses are split into two tiers, so you can spend a strong model on bug-finding and a cheap one on guidance:
+The seven lenses are split into two tiers, so you can spend a strong model on bug-finding and a cheap one on guidance:
 
 | Tier | Lenses | Model variable | Thinking variable |
 |---|---|---|---|
-| Shared default | all six | `PI_REVIEW_MODEL` | `PI_REVIEW_THINKING` |
-| Reviewer | `code-reviewer`, `silent-failure-hunter`, `type-design-analyzer` | `PI_REVIEW_MODEL_REVIEWER` | `PI_REVIEW_THINKING_REVIEWER` |
+| Shared default | all seven | `PI_REVIEW_MODEL` | `PI_REVIEW_THINKING` |
+| Reviewer | `code-reviewer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer` | `PI_REVIEW_MODEL_REVIEWER` | `PI_REVIEW_THINKING_REVIEWER` |
 | Light | `code-simplifier`, `comment-analyzer`, `pr-test-analyzer` | `PI_REVIEW_MODEL_LIGHT` | `PI_REVIEW_THINKING_LIGHT` |
 
 Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the saved repo file, then the current session's model or thinking level. Model defaults to `inherit` (the session model). Thinking defaults to the session level, then `off`. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
@@ -163,7 +164,7 @@ Models take a bare id or `provider/model`, and the value must resolve in `/model
 /code-review-one type-design-analyzer
 ```
 
-Available agents: `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`
+Available agents: `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer`
 
 ### Record finding outcomes
 

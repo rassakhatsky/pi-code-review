@@ -5,7 +5,8 @@
     "comment-analyzer",
     "pr-test-analyzer",
     "silent-failure-hunter",
-    "type-design-analyzer"
+    "type-design-analyzer",
+    "scale-lean-reviewer"
   ],
   "failureStates": [
     "failed",

@@ -93,6 +93,7 @@ type ReviewAgentNameTuple = readonly [
   "pr-test-analyzer",
   "silent-failure-hunter",
   "type-design-analyzer",
+  "scale-lean-reviewer",
 ];
 
 export const REVIEW_AGENT_NAMES = reviewerConfig.reviewerKeys as unknown as ReviewAgentNameTuple;

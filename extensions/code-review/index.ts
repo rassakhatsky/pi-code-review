@@ -153,6 +153,12 @@ export const REVIEW_AGENT_SPECS = [
     description: "Specialized reviewer for typing, interface safety, and type-design issues introduced by the change.",
     sourcePath: "../../internal/review-agents/type-design-analyzer.md",
   },
+  {
+    name: "scale-lean-reviewer",
+    tier: "reviewer",
+    description: "Specialized reviewer for load, speed, and lean waste: races, unbounded growth, and code that should not exist.",
+    sourcePath: "../../internal/review-agents/scale-lean-reviewer.md",
+  },
 ] as const;
 
 function reviewGenerationAssets(generation: string) {
@@ -804,7 +810,7 @@ async function ensureReviewModelSetup(
     return true;
   };
   if (missing.length > 1) {
-    const shareOne = await ctx.ui.confirm("Review models", "Use one model and thinking level for all six review lenses?");
+    const shareOne = await ctx.ui.confirm("Review models", "Use one model and thinking level for all seven review lenses?");
     if (shareOne) {
       const model = await promptForReviewModel(ctx, "Review model");
       if (model === undefined) return;
@@ -967,6 +973,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       .replaceAll("$RUNTIME_PR_TEST_ANALYZER", runtimeAgentName("pr-test-analyzer"))
       .replaceAll("$RUNTIME_SILENT_FAILURE_HUNTER", runtimeAgentName("silent-failure-hunter"))
       .replaceAll("$RUNTIME_TYPE_DESIGN_ANALYZER", runtimeAgentName("type-design-analyzer"))
+      .replaceAll("$RUNTIME_SCALE_LEAN_REVIEWER", runtimeAgentName("scale-lean-reviewer"))
       .replaceAll("$REVIEWER_STATES_JSON", JSON.stringify({ failure: reviewerConfig.failureStates, success: reviewerConfig.successStates }))
       .replaceAll("$NITS_MODE_DIRECTIVE", reviewNitsEnabled
         ? "Nitpicks are enabled for this review (--nits): a precise, local style preference may appear as `nitpick (non-blocking)` under Optional feedback."
@@ -1028,7 +1035,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       );
     }
 
-    // A single-lens review does not cover the six lenses, so it cannot satisfy a full re-review.
+    // A single-lens review does not cover the seven lenses, so it cannot satisfy a full re-review.
     const previousCompleted = mode === "full"
       && reviewTodoState
       && reviewTodoState.mode === "full"
