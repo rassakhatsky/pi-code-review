@@ -106,10 +106,10 @@ Run these specialized review passes. Prefer parallel subagents when available. I
 When subagents are available:
 
 - call `subagent({ action: "list" })` and confirm the generation-specific runtime agent names from the extension-provided mapping are available
-- use that runtime-name-to-checklist-ID mapping for the six specialized passes; the stable checklist IDs are `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, and `type-design-analyzer`
+- use that runtime-name-to-checklist-ID mapping for the seven specialized passes; the stable checklist IDs are `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, and `scale-lean-reviewer`
 - use stable IDs only for `review_todo`; never pass a checklist ID as the subagent `agent` name
 - do **not** substitute the builtin `reviewer` or a project-level agent with a stable checklist name for a mapped generation-specific runtime agent
-- launch one parallel fanout containing all six mapped runtime agents with role-specific tasks and the same shared review summary/scope
+- launch one parallel fanout containing all seven mapped runtime agents with role-specific tasks and the same shared review summary/scope
 - keep each reviewer child in-process and foreground with `async: false`; `runs.all` still fans them out in parallel. Detached reviewer runs are unsupported because the command must finish in the current session.
 - issue exactly one top-level `subagent` call for this fanout. The file-backed workflow's `runs.all` is the supported parallelism; do not emit one direct foreground `subagent` call per reviewer in the same reply or while another foreground call is active.
 - every task string **must** begin with `Return findings only.` regardless of how much context you add after it; this prevents Pi's mutation guard from misclassifying the review task as an implementation job
@@ -124,7 +124,7 @@ When subagents are available:
 - The package-owned workflow script already exists at the supplied path. Do not call `write`, `edit`, or `bash` to create or copy a workflow script, especially `/tmp/pi-code-review-workflow-*.js`; never substitute a generated temporary path. If the supplied path is unavailable, stop and report that instead of creating a replacement.
 - Do not pass legacy string-based workflow fields or the removed top-level `tasks`, `parallel`, or `concurrency` parameters to `subagent`.
 
-Use this exact extension-resolved mapping when constructing `args` (the placeholders are replaced before this prompt reaches you): `runtimeAgents`: `{ "code-reviewer": "$RUNTIME_CODE_REVIEWER", "code-simplifier": "$RUNTIME_CODE_SIMPLIFIER", "comment-analyzer": "$RUNTIME_COMMENT_ANALYZER", "pr-test-analyzer": "$RUNTIME_PR_TEST_ANALYZER", "silent-failure-hunter": "$RUNTIME_SILENT_FAILURE_HUNTER", "type-design-analyzer": "$RUNTIME_TYPE_DESIGN_ANALYZER" }`. Set `selectedChecklistId` to `"$SELECTED_CHECKLIST_ID"` and `selectedRuntimeAgent` to `"$SELECTED_RUNTIME_AGENT"`. In full mode, the extension supplies the non-empty sentinel `"full"` for both fields; in single-agent mode, it supplies the selected checklist ID and runtime agent name. Never pass empty string values in workflow args. The file-backed script treats the `"full"` pair as a full fan-out, and filters to exactly one mapping in single-agent mode.
+Use this exact extension-resolved mapping when constructing `args` (the placeholders are replaced before this prompt reaches you): `runtimeAgents`: `{ "code-reviewer": "$RUNTIME_CODE_REVIEWER", "code-simplifier": "$RUNTIME_CODE_SIMPLIFIER", "comment-analyzer": "$RUNTIME_COMMENT_ANALYZER", "pr-test-analyzer": "$RUNTIME_PR_TEST_ANALYZER", "silent-failure-hunter": "$RUNTIME_SILENT_FAILURE_HUNTER", "type-design-analyzer": "$RUNTIME_TYPE_DESIGN_ANALYZER", "scale-lean-reviewer": "$RUNTIME_SCALE_LEAN_REVIEWER" }`. Set `selectedChecklistId` to `"$SELECTED_CHECKLIST_ID"` and `selectedRuntimeAgent` to `"$SELECTED_RUNTIME_AGENT"`. In full mode, the extension supplies the non-empty sentinel `"full"` for both fields; in single-agent mode, it supplies the selected checklist ID and runtime agent name. Never pass empty string values in workflow args. The file-backed script treats the `"full"` pair as a full fan-out, and filters to exactly one mapping in single-agent mode.
 
 Pass the values resolved in step 1 and the summary from step 4 as structured JSON in the top-level `subagent` call's `args` object. Use these exact keys: `branch`, `mergeBase`, `head`, `changedFiles` (an array), `diffDelivery`, `summary`, `runtimeAgents` (an object), `selectedChecklistId`, `selectedRuntimeAgent`, and `reviewerStates` (`$REVIEWER_STATES_JSON`). Do not interpolate scope values or the summary into the workflow file.
 
@@ -138,7 +138,7 @@ Deduplicate overlapping findings across the specialized passes.
 
 For each remaining unique issue, run a focused validation pass. Prefer parallel subagents when available. When relevant, prefer the generation-specific runtime agent mapped to the issue's stable checklist ID (for example, use the runtime name mapped to `type-design-analyzer` for typing/design issues or to `silent-failure-hunter` for hidden-failure claims). Never invoke a stable checklist ID as the `agent` name or substitute another agent for the mapped runtime name.
 
-A parent turn may issue only one top-level `subagent` call. For multiple focused validations, validate the findings manually and serially in the parent session using the supplied committed diff or `review_diff`; use one direct foreground call only for a single validation. The file-backed workflow supports only the six fixed reviewer passes and is not a focused-validation task dispatcher. If a validation call is rejected because another foreground call is active, keep the active call, do not abort it, and validate the remaining issue directly in the main session after it settles.
+A parent turn may issue only one top-level `subagent` call. For multiple focused validations, validate the findings manually and serially in the parent session using the supplied committed diff or `review_diff`; use one direct foreground call only for a single validation. The file-backed workflow supports only the seven fixed reviewer passes and is not a focused-validation task dispatcher. If a validation call is rejected because another foreground call is active, keep the active call, do not abort it, and validate the remaining issue directly in the main session after it settles.
 
 <!-- shortcut: per-finding validation stays serial in parent; upgrade to a second runs.all validation workflow when Pi allows more than one top-level subagent call per parent turn. -->
 
@@ -190,7 +190,7 @@ When completing the `report` checklist row, pass `detail` as the decimal count o
    - scope reviewed
 2. **Checks performed**
    - the extension-resolved `main...HEAD` scope and diff delivery (`inline` or `review_diff` per-file); list any additional Git history commands actually used, rather than rerunning the full diff just to populate this checklist
-   - a row for each specialized pass by name (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`), with delegation status and outcome: issues found, no issues, not applicable, or manual fallback
+   - a row for each specialized pass by name (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer`), with delegation status and outcome: issues found, no issues, not applicable, or manual fallback
    - any unavailable or failed reviewer, including its terminal state, exact reason returned by the foreground result, and the manual fallback used; if no reason was exposed, say so explicitly
    - targeted commands or tests actually run, plus one sentence stating what those checks would *not* catch; if none ran, say what would have been worth running
    - the final checklist state: all required items completed, or the exact blocked/incomplete items and their diagnostic details
@@ -238,7 +238,7 @@ Flag findings only when one of these is true:
 - the code will fail to parse, compile, or type-check
 - the code will definitely behave incorrectly
 - there is a clear, scoped, unambiguous AGENTS.md violation you can quote
-- there is a concrete introduced security, silent-failure, test-coverage, comment-accuracy, or type-design issue that is visible in changed code and materially increases the risk of breakage
+- there is a concrete introduced security, silent-failure, test-coverage, comment-accuracy, type-design, or scale/lean issue that is visible in changed code and materially increases the risk of breakage (scale/lean needs a concrete triggering input or load, plus the assumed load stated)
 
 Do **not** flag as issues:
 

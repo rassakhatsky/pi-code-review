@@ -10,7 +10,7 @@ parent: architecture
 
 ## Responsibility
 
-Define what a review *does*. `code-review-workflow.md` is the rule set the extension injects into the system prompt: scope discipline, skip conditions, AGENTS.md gathering, the six passes, validation, filtering, Conventional Comments vocabulary, report shape, single-agent mode, and the high-signal standard. `code-review-workflow.js` is the file-backed script that runs the fan-out: it validates its args, launches the mapped runtime agents in one parallel `runs.all`, retries each failed reviewer once, and returns results keyed by stable checklist ID with synthetic entries for passes that stay failed.
+Define what a review *does*. `code-review-workflow.md` is the rule set the extension injects into the system prompt: scope discipline, skip conditions, AGENTS.md gathering, the seven passes, validation, filtering, Conventional Comments vocabulary, report shape, single-agent mode, and the high-signal standard. `code-review-workflow.js` is the file-backed script that runs the fan-out: it validates its args, launches the mapped runtime agents in one parallel `runs.all`, retries each failed reviewer once, and returns results keyed by stable checklist ID with synthetic entries for passes that stay failed.
 
 ## Boundary
 

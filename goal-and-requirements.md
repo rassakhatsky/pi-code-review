@@ -17,11 +17,11 @@ Claude Code expresses that workflow as a markdown slash command, so scope resolu
 
 ## Audience
 
-Pi users reviewing a local topic branch before pushing: they want the six Claude `pr-review-toolkit` lenses without leaving the terminal, and without a remote, PR, or external service. (unconfirmed)
+Pi users reviewing a local topic branch before pushing: they want the six Claude `pr-review-toolkit` lenses plus a ponytail-inspired scale/lean lens without leaving the terminal, and without a remote, PR, or external service. (unconfirmed)
 
 ## Capabilities
 
-- `/code-review` — full review: six specialized passes in parallel.
+- `/code-review` — full review: seven specialized passes in parallel.
 - `/code-review-one <agent>` — one named pass, same scope and report shape.
 - Scope: the committed `main...HEAD` diff against the local `main` branch; refuses a detached HEAD, `main` itself, and an empty committed diff.
 - Diff delivery: inlined when small, otherwise per-file through the `review_diff` tool.

@@ -214,6 +214,7 @@ const REVIEWER_CHECKLIST_IDS = [
   "pr-test-analyzer",
   "silent-failure-hunter",
   "type-design-analyzer",
+  "scale-lean-reviewer",
 ] as const;
 const WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../internal/code-review-workflow.js", import.meta.url));
 
@@ -1321,7 +1322,7 @@ describe("code review extension foreground lifecycle", () => {
     await harness.lifecycle.get("session_start")?.(undefined, context);
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 0/12",
+      text: "review ! 0/13",
     });
 
     await startReviewTurn(harness, "code-review", "", context);
@@ -1329,7 +1330,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review 0/12",
+      text: "review 0/13",
     });
 
     const reviewTodo = harness.tools.get("review_todo");
@@ -1338,25 +1339,25 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review 1/12",
+      text: "review 1/13",
     });
 
     await reviewTodo.execute("tool-call", { action: "start", id: "guidance" }, undefined, undefined, context);
 
-    expect(harness.statusUpdates.at(-1)?.text).toBe("review 1/12");
+    expect(harness.statusUpdates.at(-1)?.text).toBe("review 1/13");
 
     await reviewTodo.execute("tool-call", { action: "complete", id: "guidance" }, undefined, undefined, context);
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review 2/12",
+      text: "review 2/13",
     });
 
     await finishReviewTurn(harness, context);
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 3/12",
+      text: "review ! 3/13",
     });
   });
 
@@ -1612,7 +1613,7 @@ describe("code review extension foreground lifecycle", () => {
         changedFiles: ["b.txt"],
       };
       const bridgePath = join(agentDir, "review-git-scope-guard.ts");
-      const expectedAgentFiles = Array.from({ length: 6 }, (_, index) =>
+      const expectedAgentFiles = Array.from({ length: 7 }, (_, index) =>
         `pcr-${generationKey.slice(0, 32)}-${index + 1}.md`,
       );
 
@@ -3737,7 +3738,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 3/12",
+      text: "review ! 3/13",
     });
     expect(harness.activeTools()).toEqual(["bash"]);
 
@@ -3747,7 +3748,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 3/12",
+      text: "review ! 3/13",
     });
   });
 

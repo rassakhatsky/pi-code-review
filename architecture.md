@@ -18,7 +18,7 @@ One Pi package. `package.json` (`pi.extensions`) loads a single extension, `exte
 | `internal/review-todos.ts` | checklist state machine, TUI status, session persistence | `mod-review-todos` |
 | `internal/review-git-scope-guard.ts` | `review_diff` tool, advisory Bash boundary, child-extension bridge | `mod-review-git-scope-guard` |
 | `internal/code-review-workflow.{md,js}` | review rules prompt, file-backed fan-out script | `mod-code-review-workflow` |
-| `internal/review-agents/*.md`, `internal/review-agent-settings.ts` | the six lenses, rendered into per-generation Pi agents | `mod-reviewer-agents` |
+| `internal/review-agents/*.md`, `internal/review-agent-settings.ts` | the seven lenses, rendered into per-generation Pi agents | `mod-reviewer-agents` |
 
 The extension imports the three internal TypeScript modules and reads the workflow and lens assets from disk. No internal module imports the extension, and the guard module imports nothing else from the package, so it can also load standalone in a reviewer child. Tests under `test/` mirror the modules one-to-one and are the only consumers of their exported surfaces.
 
