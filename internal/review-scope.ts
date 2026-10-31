@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -125,37 +125,42 @@ async function collectPullRequestContext(repoRoot: string, prNumber: number): Pr
   }
 }
 
-function resolveStaleMainRef(repoRoot: string): string {
+const STALE_MAIN_TIMEOUT_MS = 15_000;
+
+async function resolveStaleMainRef(repoRoot: string): Promise<string> {
   // Prefer the configured upstream of local main so forks tracking
   // upstream/main (not origin/main) still get a stale-baseline warning.
   // Local git only; failures fall back to the legacy origin/main check.
-  const upstream = spawnSync("git", ["rev-parse", "--symbolic-full-name", "main@{upstream}"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    timeout: 120_000,
-    maxBuffer: 50 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  if (upstream.status === 0) {
-    const ref = upstream.stdout.trim();
+  try {
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--symbolic-full-name", "main@{upstream}"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      timeout: STALE_MAIN_TIMEOUT_MS,
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    const ref = stdout.trim();
     if (/^refs\/remotes\//.test(ref)) return ref;
+  } catch {
+    // Fall through to the legacy origin/main check.
   }
   return "origin/main";
 }
 
-function countStaleMainCommits(repoRoot: string, ref: string): number | undefined {
+async function countStaleMainCommits(repoRoot: string, ref: string): Promise<number | undefined> {
   // undefined on git failure; otherwise the parsed count (0 when up to date).
-  const result = spawnSync("git", ["rev-list", "--count", `main..${ref}`], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    timeout: 120_000,
-    maxBuffer: 50 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  if (result.status !== 0) return undefined;
-  const count = Number(result.stdout.trim());
-  if (!Number.isInteger(count) || count < 0) return undefined;
-  return count;
+  try {
+    const { stdout } = await execFileAsync("git", ["rev-list", "--count", `main..${ref}`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      timeout: STALE_MAIN_TIMEOUT_MS,
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    const count = Number(stdout.trim());
+    if (!Number.isInteger(count) || count < 0) return undefined;
+    return count;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
@@ -182,13 +187,16 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
 
   let staleMainCommits: number | undefined;
   let staleMainRef: string | undefined;
-  const staleMainUpstream = resolveStaleMainRef(repoRoot);
-  let staleCount = countStaleMainCommits(repoRoot, staleMainUpstream);
+  // Start the optional PR fetch alongside the stale-main checks so a slow
+  // network never waits on local git, and local git never blocks the loop.
+  const prPromise = prNumber !== undefined ? collectPullRequestContext(repoRoot, prNumber) : undefined;
+  const staleMainUpstream = await resolveStaleMainRef(repoRoot);
+  let staleCount = await countStaleMainCommits(repoRoot, staleMainUpstream);
   let staleRef = staleMainUpstream;
   if (staleCount === undefined && staleMainUpstream !== "origin/main") {
     // Configured upstream ref never fetched or pruned: fall back to the
     // legacy origin/main check instead of silently losing the warning.
-    staleCount = countStaleMainCommits(repoRoot, "origin/main");
+    staleCount = await countStaleMainCommits(repoRoot, "origin/main");
     staleRef = "origin/main";
   }
   if (staleCount !== undefined && staleCount > 0) {
@@ -196,7 +204,7 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
     staleMainRef = staleRef.replace(/^refs\/remotes\//, "");
   }
 
-  const prResult = prNumber !== undefined ? await collectPullRequestContext(repoRoot, prNumber) : undefined;
+  const prResult = prPromise ? await prPromise : undefined;
   const prContext = prResult?.context;
 
   return {
