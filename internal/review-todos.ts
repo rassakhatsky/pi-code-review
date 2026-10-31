@@ -659,13 +659,22 @@ export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): numb
 }
 
 /**
+ * Match the published report's Findings header, including an optional
+ * count/status suffix. Shared by report detection and count parsing so the
+ * two cannot drift.
+ */
+export function findPublishedReviewFindingsHeader(text: string): RegExpExecArray | null {
+  return /^(?:#{1,6}[ \t]+Findings|\*\*Findings(?:[ \t]*[:\-(\u2013\u2014][^*\n]*)?\*\*)(?:[ \t]*[:\-(\u2013\u2014].*)?[ \t]*$/im.exec(text);
+}
+
+/**
  * Findings count when `text` is the structured report mandated by the review
  * workflow. The report is normally published as the final assistant message,
  * where the model can no longer call review_todo, so this lets settlement
  * record the report row without trusting an arbitrary final message.
  */
 export function publishedReviewFindingsCount(text: string): number | undefined {
-  const header = /^(?:#{1,6}[ \t]+Findings|\*\*Findings(?:[ \t]*[:\-(\u2013\u2014][^*\n]*)?\*\*)(?:[ \t]*[:\-(\u2013\u2014].*)?[ \t]*$/im.exec(text);
+  const header = findPublishedReviewFindingsHeader(text);
   if (!header) return undefined;
   const rest = text.slice(header.index + header[0].length);
   const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);

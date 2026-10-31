@@ -999,7 +999,7 @@ describe("code review extension foreground lifecycle", () => {
     }, 456);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
-      "## Findings\n1. issue (blocking): close the file handle in a.txt\n2. suggestion (non-blocking): rename for clarity",
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt\n2. suggestion (non-blocking): rename for clarity",
     ]);
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
