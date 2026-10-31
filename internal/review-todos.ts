@@ -670,9 +670,11 @@ export function publishedReviewFindingsCount(text: string): number | undefined {
   const rest = text.slice(header.index + header[0].length);
   const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);
   const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
-  if (/No issues found\.\s*Checked for bugs and AGENTS\.md compliance\./i.test(section)) return 0;
   const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:issue|todo)\b[ \t]*\((?:blocking|non-blocking)\)/gim);
-  return entries ? entries.length : undefined;
+  if (entries) return entries.length;
+  // Tolerant no-issues match: model may reword mandated sentence.
+  if (/no\s+(?:blocking\s+|non-blocking\s+)?issues?\s+found/i.test(section)) return 0;
+  return undefined;
 }
 
 function reviewTodoIcon(status: ReviewTodoStatus): string {
