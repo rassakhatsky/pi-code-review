@@ -2137,9 +2137,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             `Changed files: ${fixScope.changedFiles.join(", ")}.`,
             "Last published review report (authoritative; apply only fixes validated here):",
             fixReport,
-            "Apply each validated fix from the last completed review report (suggestion blocks and the concrete fix directions under Findings) to the working tree. Keep fixes unstaged; do not commit.",
+            "Apply each validated fix from the last completed review report (suggestion blocks and the concrete fix directions under Findings) to the working tree. Keep fixes unstaged for now; do not commit yet.",
             "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
             "Review the unstaged result with plain `git diff` before finishing.",
+            "Then ask the user \"Commit these fixes? (yes/no)\". If no, leave fixes unstaged and finish. If yes, create one commit per Finding: use the finding's subject (text after `issue ...: `) as the commit message, committing only that finding's hunks; report each commit SHA and message.",
           ].join("\n");
           try {
             const dispatch = pi.sendUserMessage(fixMessage) as unknown as Promise<void> | undefined;
