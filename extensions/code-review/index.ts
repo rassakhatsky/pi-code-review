@@ -519,7 +519,8 @@ function collectPullRequestContext(repoRoot: string, prNumber: number): { contex
   const result = spawnSync("gh", ["pr", "view", String(prNumber), "--json", "title,body,baseRefName"], {
     cwd: repoRoot,
     encoding: "utf8",
-    timeout: 120_000,
+    // PR context is optional enrichment; never freeze the TUI long on a hung network.
+    timeout: 15_000,
     maxBuffer: 50 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -739,6 +740,22 @@ function ensureReviewAgentDirectory(repoRoot: string, agentDir: string): void {
       throw new Error(`Refusing to use symlinked or non-directory review agent path: ${current}`);
     }
   }
+
+  // Crash leftovers: temp files from atomic writes are only removed on
+  // rename failure, so sweep them here before writing fresh prompts.
+  try {
+    for (const file of readdirSync(agentDir)) {
+      if (!file.includes(".tmp-")) continue;
+      try {
+        const target = join(agentDir, file);
+        if (!lstatSync(target).isSymbolicLink()) rmSync(target, { force: true });
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+    // Best-effort: stale temp files must never block review setup.
+  }
 }
 
 function assertReviewAgentDir(agentDir: string): void {
@@ -932,7 +949,9 @@ async function ensureReviewModelSetup(
   }
   try {
     if (settingsStatus.status === "unreadable" && settingsStatus.raw !== undefined) {
-      writeFileSync(join(repoRoot, ".pi", "code-review-settings.bak.json"), settingsStatus.raw, "utf8");
+      // Keep the first backup: repeated corrupt setups must not destroy the original evidence.
+      const backupPath = join(repoRoot, ".pi", "code-review-settings.bak.json");
+      if (!existsSync(backupPath)) writeFileSync(backupPath, settingsStatus.raw, "utf8");
     }
     writeReviewSettingsFile(repoRoot, file);
     ensureGitExclude(repoRoot);
@@ -1114,6 +1133,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const reason = scope.prFailureReason ? ` (${scope.prFailureReason})` : "";
       ctx.ui.notify(
         `Unable to load PR #${prNumber} context${reason}; continuing with the local diff only.`,
+        "warning",
+      );
+    }
+
+    // Truncated tail files are unreachable via review_diff; when the diff is
+    // also too large to inline, say so instead of silently stat-only coverage.
+    if (scope.changedFilesTruncated && scope.committedDiff === undefined) {
+      ctx.ui.notify(
+        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} get diff-stat-only coverage; consider splitting the branch.`,
         "warning",
       );
     }
@@ -1340,6 +1368,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     reviewWorkflowRetryEligible = false;
     reviewTurnActive = false;
     reviewNitsEnabled = false;
+    reviewDeepEnabled = false;
     reviewScopeGuardActive = false;
     activeReviewScope = undefined;
     restoreReviewTools();
@@ -1551,7 +1580,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const entry = entries[index] as unknown as { type?: string; message?: unknown };
       if (entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "assistant") continue;
       const text = assistantMessageText(entry.message);
-      if (text !== undefined) return text;
+      // Follow-up chat after the review must not pose as the report:
+      // only return a message shaped like a published review report
+      // (a Findings header), even when the findings count is not machine-readable.
+      if (text !== undefined && /^(?:#{1,6}[ \t]+|\*\*)Findings(?:\*\*)?[ \t]*$/im.test(text)) return text;
     }
     return undefined;
   };
@@ -2197,12 +2229,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             return;
           }
           const fixReportTruncated = lastReport.length > MAX_FIX_REPORT_CHARS;
+          // Findings live at the end of the report; keep the tail so no
+          // validated fix is silently dropped. Head overview is expendable here.
           const fixReport = fixReportTruncated
-            ? `${lastReport.slice(0, MAX_FIX_REPORT_CHARS)}\n\u2026(truncated from ${lastReport.length} chars)`
+            ? `\u2026(head omitted, truncated from ${lastReport.length} chars)\n${lastReport.slice(lastReport.length - MAX_FIX_REPORT_CHARS)}`
             : lastReport;
           if (fixReportTruncated) {
             ctx.ui.notify(
-              `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt omits tail findings.`,
+              `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt omits head overview but keeps tail findings.`,
               "warning",
             );
           }
@@ -2340,7 +2374,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       try {
         const entry = appendReviewFeedback(repoRoot, parsed.lens, parsed.outcome);
         ensureGitExclude(repoRoot);
-        ctx.ui.notify(`Recorded ${entry.lens} as ${entry.outcome} in ${REVIEW_FEEDBACK_RELATIVE_PATH}.`, "info");
+        const tuningNote = entry.lens.startsWith("finding-")
+          ? " Finding-number entries are log-only and do not tune per-lens accuracy; use a lens name to influence future reviews."
+          : "";
+        ctx.ui.notify(`Recorded ${entry.lens} as ${entry.outcome} in ${REVIEW_FEEDBACK_RELATIVE_PATH}.${tuningNote}`, "info");
       } catch (error) {
         ctx.ui.notify(
           `Unable to record review feedback: ${error instanceof Error ? error.message : String(error)}`,
