@@ -1062,24 +1062,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const entries = readdirSync(root, { withFileTypes: true });
       for (const entry of entries) {
         if (!entry.isDirectory() || entry.name === keepKey) continue;
-        // Directory mtime only moves on entry create/delete, so include
-        // file mtimes: an active session rewriting prompts must refresh idle age.
-        const dir = join(root, entry.name);
         let mtimeMs = 0;
         try {
-          mtimeMs = statSync(dir).mtimeMs;
-          for (const file of readdirSync(dir)) {
-            try {
-              mtimeMs = Math.max(mtimeMs, statSync(join(dir, file)).mtimeMs);
-            } catch {
-              continue;
-            }
-          }
+          mtimeMs = statSync(join(root, entry.name)).mtimeMs;
         } catch {
           continue;
         }
         if (now - mtimeMs < STALE_REVIEW_AGENT_DIR_MS) continue;
-        rmSync(dir, { recursive: true, force: true });
+        rmSync(join(root, entry.name), { recursive: true, force: true });
       }
     } catch {
       // Best-effort: never let stale-directory cleanup break review teardown.
