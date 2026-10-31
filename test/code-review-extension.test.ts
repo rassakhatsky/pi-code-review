@@ -1393,6 +1393,47 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("restore the boundary test");
   });
 
+  test("/code-review --fix commits Optional suggestions per suggestion", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 0,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const report = "## Findings\n\n`No issues found. Checked for bugs and AGENTS.md compliance.`\n\n## Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test\n\n2. suggestion (non-blocking): match the choice exactly";
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    const titles: string[] = [];
+    context.ui.select = async (title: string, options: string[]) => {
+      titles.push(title);
+      if (title.startsWith("No Findings")) return "Apply suggestions";
+      return "Commit each fix as you go (one commit per Finding)";
+    };
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(titles[0]).toContain("No Findings");
+    expect(titles[1]).toContain("How should review fixes land?");
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("suggestion blocks under Optional feedback");
+    expect(harness.sentMessages[0]).toContain("Commit each suggestion");
+    expect(harness.sentMessages[0]).toContain("per-suggestion commit");
+    expect(harness.sentMessages[0]).toContain("never fold or drop a suggestion");
+    expect(harness.sentMessages[0]).toContain("Re-run the targeted checks after each per-suggestion commit");
+    expect(harness.sentMessages[0]).toContain("restore the boundary test");
+    expect(harness.sentMessages[0]).not.toContain("Keep fixes unstaged");
+  });
+
   test("/code-review --fix stops when the Optional offer is declined", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
