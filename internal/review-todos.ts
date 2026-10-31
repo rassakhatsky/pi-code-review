@@ -256,28 +256,21 @@ function reviewTodoStateIsIncomplete(state: Pick<ReviewTodoState, "mode" | "agen
   );
 }
 
-export function finalizeReviewTodoState(state: ReviewTodoState, now = Date.now()): ReviewTodoState {
-  const incomplete = reviewTodoStateIsIncomplete(state);
+export function finalizeReviewTodoState(state: ReviewTodoState, now = Date.now(), outcome?: ReviewTodoOutcome): ReviewTodoState {
+  const incomplete = outcome ?? (reviewTodoStateIsIncomplete(state) ? "incomplete" : "complete");
 
   return {
     ...state,
     active: false,
     updatedAt: now,
     completedAt: now,
-    outcome: incomplete ? "incomplete" : "complete",
+    outcome: incomplete,
     items: canonicalReviewTodoItems(state),
   };
 }
 
 export function invalidateReviewTodoState(state: ReviewTodoState, now = Date.now()): ReviewTodoState {
-  return {
-    ...state,
-    active: false,
-    updatedAt: now,
-    completedAt: now,
-    outcome: "incomplete",
-    items: canonicalReviewTodoItems(state),
-  };
+  return finalizeReviewTodoState(state, now, "incomplete");
 }
 
 /**
@@ -678,7 +671,7 @@ export function publishedReviewFindingsCount(text: string): number | undefined {
   const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);
   const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
   if (/No issues found\.\s*Checked for bugs and AGENTS\.md compliance\./i.test(section)) return 0;
-  const entries = section.match(/^\s*(?:\*\*)?(?:\d+\.[ \t]+|[-*•][ \t]+)(?:\*\*)?(?:issue|todo)\b[ \t]*\((?:blocking|non-blocking)\)/gim);
+  const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:issue|todo)\b[ \t]*\((?:blocking|non-blocking)\)/gim);
   return entries ? entries.length : undefined;
 }
 

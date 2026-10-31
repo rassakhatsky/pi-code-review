@@ -140,7 +140,7 @@ For each remaining unique issue, run a focused validation pass. Prefer parallel 
 
 A parent turn may issue only one top-level `subagent` call. For multiple focused validations, validate the findings manually and serially in the parent session using the supplied committed diff or `review_diff`; use one direct foreground call only for a single validation. The file-backed workflow supports only the six fixed reviewer passes and is not a focused-validation task dispatcher. If a validation call is rejected because another foreground call is active, keep the active call, do not abort it, and validate the remaining issue directly in the main session after it settles.
 
-<!-- shortcut: per-finding validation stays serial in parent; upgrade to a second runs.all validation workflow when Pi allows more than one top-level subagent call per parent turn (see plan.md 3.3). -->
+<!-- shortcut: per-finding validation stays serial in parent; upgrade to a second runs.all validation workflow when Pi allows more than one top-level subagent call per parent turn. -->
 
 Validation rules:
 

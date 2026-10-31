@@ -678,6 +678,9 @@ describe("code review extension foreground lifecycle", () => {
 
     await command.handler("bogus-lens fixed", context);
     expect(harness.notifications.at(-1)?.level).toBe("warning");
+
+    await command.handler("3 wrong", context);
+    expect(harness.notifications.at(-1)?.message).toContain("log-only");
   });
 
   test("rejects unknown /code-review arguments", async () => {
@@ -1046,7 +1049,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).toContain("truncated from");
-    expect(harness.notifications.at(-1)?.message).toContain("omits tail findings");
+    expect(harness.notifications.at(-1)?.message).toContain("keeps tail findings");
   });
 
   test("/code-review --fix reports no findings when the count is zero", async () => {
