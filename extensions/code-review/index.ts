@@ -2113,7 +2113,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             : lastReport;
           if (fixReportTruncated) {
             ctx.ui.notify(
-              `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt keeps tail findings plus the Code overview excerpt.`,
+              `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt keeps tail findings plus the Code overview excerpt when present.`,
               "warning",
             );
           }
