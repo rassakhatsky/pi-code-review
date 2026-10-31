@@ -1340,6 +1340,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     reviewWorkflowRetryEligible = false;
     reviewTurnActive = false;
     reviewNitsEnabled = false;
+    reviewDeepEnabled = false;
     reviewScopeGuardActive = false;
     activeReviewScope = undefined;
     restoreReviewTools();
