@@ -1052,7 +1052,111 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).toContain("Apply each validated fix");
     expect(harness.sentMessages[0]).toContain("Keep fixes unstaged");
+    expect(harness.sentMessages[0]).not.toContain("Commit these fixes?");
+    expect(harness.sentMessages[0]).not.toContain("one commit per Finding");
     expect(harness.sentMessages[0]).toContain("close the file handle in a.txt");
+  });
+
+  test("/code-review --fix selector commits each finding as it is fixed", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 2,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt",
+    ]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    let selectTitle = "";
+    context.ui.select = async (title: string) => {
+      selectTitle = title;
+      return "Commit each fix as you go (one commit per Finding)";
+    };
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(selectTitle).toContain("How should review fixes land?");
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("Commit each Finding as you fix it");
+    expect(harness.sentMessages[0]).toContain("before starting the next one");
+    expect(harness.sentMessages[0]).toContain("Use the finding's subject");
+    expect(harness.sentMessages[0]).toContain("Commit only that finding's hunks when they are separable");
+    expect(harness.sentMessages[0]).toContain("share one hunk");
+    expect(harness.sentMessages[0]).toContain("Leave non-Finding edits");
+    expect(harness.sentMessages[0]).toContain("Report each commit SHA and message");
+    expect(harness.sentMessages[0]).toContain("never fold or drop a finding silently");
+    expect(harness.sentMessages[0]).not.toContain("Commit these fixes?");
+    expect(harness.sentMessages[0]).not.toContain("Keep fixes unstaged");
+  });
+
+  test("/code-review --fix selector can leave fixes unstaged", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 2,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt",
+    ]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    context.ui.select = async () => "Leave fixes unstaged";
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("Keep fixes unstaged");
+    expect(harness.sentMessages[0]).not.toContain("Commit each Finding as you fix it");
+    expect(harness.sentMessages[0]).not.toContain("Report each commit SHA");
+  });
+
+  test("/code-review --fix selector cancel dispatches nothing", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 2,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt",
+    ]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    context.ui.select = async () => undefined;
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
   });
 
   test("/code-review --fix proceeds when the findings count is unknown", async () => {
