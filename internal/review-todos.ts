@@ -678,7 +678,7 @@ export function publishedReviewFindingsCount(text: string): number | undefined {
   const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);
   const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
   if (/No issues found\.\s*Checked for bugs and AGENTS\.md compliance\./i.test(section)) return 0;
-  const entries = section.match(/^\s*(?:\*\*)?(?:\d+\.[ \t]+|[-*•][ \t]+)(?:\*\*)?(?:issue|todo)\b[ \t]*\((?:blocking|non-blocking)\)/gim);
+  const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:issue|todo)\b[ \t]*\((?:blocking|non-blocking)\)/gim);
   return entries ? entries.length : undefined;
 }
 
