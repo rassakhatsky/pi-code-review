@@ -2233,8 +2233,11 @@ describe("code review extension foreground lifecycle", () => {
 
   test("does not expire a review while input processing is delayed", async () => {
     const { repoRoot } = createReviewRepository();
+    // Delay past the post-input settlement wait but inside the dispatch wait.
+    const inputDelayMs = REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS
+      + (REVIEW_PROMPT_DISPATCH_TIMEOUT_MS - REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS) / 2;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
-      delayInputHookMs: 5_050,
+      delayInputHookMs: inputDelayMs,
     });
     const context = createReviewContext(repoRoot, harness);
 
@@ -2242,7 +2245,7 @@ describe("code review extension foreground lifecycle", () => {
     if (!command) throw new Error("code-review was not registered.");
     await command.handler("", context);
 
-    await new Promise((resolve) => setTimeout(resolve, 5_100));
+    await new Promise((resolve) => setTimeout(resolve, inputDelayMs + 50));
     expect(harness.appendedStates.at(-1)?.active).toBe(true);
     expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
 

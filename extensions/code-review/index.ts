@@ -79,9 +79,16 @@ const MAX_FIX_REPORT_CHARS = 8_000;
 const STALE_REVIEW_AGENT_DIR_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
-export const REVIEW_PROMPT_DISPATCH_TIMEOUT_MS = 6_000;
-export const REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS = 5_000;
-export const REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS = 5_000;
+// Scale for the review settlement timeouts, so the timing-sensitive tests
+// can run fast (PI_CODE_REVIEW_TIMEOUT_SCALE=0.02 bun test). Defaults to 1.
+function reviewTimeoutScale(): number {
+  const parsed = Number(process.env.PI_CODE_REVIEW_TIMEOUT_SCALE);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+}
+const REVIEW_TIMEOUT_SCALE = reviewTimeoutScale();
+export const REVIEW_PROMPT_DISPATCH_TIMEOUT_MS = Math.max(1, Math.round(6_000 * REVIEW_TIMEOUT_SCALE));
+export const REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
+export const REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
 const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
 const GENERATED_AGENT_EXCLUDE_PATTERN = ".pi/agents/pi-code-review/";
 const REVIEW_FEEDBACK_EXCLUDE_PATTERN = ".pi/code-review-feedback.jsonl";
