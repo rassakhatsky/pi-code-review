@@ -128,6 +128,11 @@ describe("review todo persistence", () => {
     expect(publishedReviewFindingsCount(report("- **issue (blocking):** a"))).toBe(1);
     expect(publishedReviewFindingsCount(report("issue (blocking): a\n\ntodo (non-blocking): b"))).toBe(2);
     expect(publishedReviewFindingsCount(report("**issue (blocking):** a"))).toBe(1);
+    expect(publishedReviewFindingsCount("## Findings (2 blocking)\n\n1. issue (blocking): a\n\n2. todo (non-blocking): b")).toBe(2);
+    expect(publishedReviewFindingsCount("## Findings: 2 issues\n\n1. issue (blocking): a\n\n2. todo (non-blocking): b")).toBe(2);
+    expect(publishedReviewFindingsCount("**Findings (1)**\n\n1. issue (blocking): a")).toBe(1);
+    expect(publishedReviewFindingsCount("**Findings** (1 blocking)\n\n1. issue (blocking): a")).toBe(1);
+    expect(publishedReviewFindingsCount("## Findings (none)\n\nNo issues found.")).toBe(0);
     expect(publishedReviewFindingsCount(report("No issues found. Checked for bugs and AGENTS.md compliance."))).toBe(0);
     expect(publishedReviewFindingsCount(report("No issues found."))).toBe(0);
     expect(publishedReviewFindingsCount("## Findings\n\nOnly prose.")).toBeUndefined();
