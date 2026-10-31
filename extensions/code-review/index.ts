@@ -693,8 +693,9 @@ function ensureGitExclude(repoRoot: string) {
 
     const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
     // shortcut: append-only per-pattern so upgrading from an older install never duplicates existing lines.
+    const existingLines = new Set(existing.split("\n").map((line) => line.trim()));
     const missing = [GENERATED_AGENT_EXCLUDE_PATTERN, REVIEW_FEEDBACK_EXCLUDE_PATTERN, REVIEW_SETTINGS_EXCLUDE_PATTERN, REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN]
-      .filter((pattern) => !existing.includes(pattern));
+      .filter((pattern) => !existingLines.has(pattern));
     if (missing.length > 0) {
       const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
       const header = existing.includes("# pi-code-review generated subagents") ? "" : "# pi-code-review generated subagents\n";
