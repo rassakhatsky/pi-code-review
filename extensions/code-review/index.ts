@@ -2140,7 +2140,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             "Apply each validated fix from the last completed review report (suggestion blocks and the concrete fix directions under Findings) to the working tree. Keep fixes unstaged for now; do not commit yet.",
             "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
             "Review the unstaged result with plain `git diff` before finishing.",
-            "Then ask the user \"Commit these fixes? (yes/no)\". If no, leave fixes unstaged and finish. If yes, create one commit per Finding: use the finding's subject (text after `issue ...: `) as the commit message, committing only that finding's hunks; report each commit SHA and message.",
+            "Then ask the user \"Commit these fixes? (yes/no)\". If no, leave fixes unstaged and finish. If yes, create one commit per Finding: use the finding's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings alike, dropping any list marker or bold wrapping) as the commit message. Commit only that finding's hunks when they are separable; when two findings share one hunk, commit them together under the blocking finding's subject and say so. Leave non-Finding edits (Optional-feedback suggestions) unstaged. Report each commit SHA and message, and every finding left uncommitted with the reason; never fold or drop a finding silently.",
           ].join("\n");
           try {
             const dispatch = pi.sendUserMessage(fixMessage) as unknown as Promise<void> | undefined;
