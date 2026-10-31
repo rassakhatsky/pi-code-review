@@ -104,6 +104,7 @@ const reviewerLenses = {
   "pr-test-analyzer": "High-signal missing test coverage likely to hide a real regression.",
   "silent-failure-hunter": "Swallowed errors, silent fallbacks, and misleading recovery behavior.",
   "type-design-analyzer": "Missing required typing, unsafe interfaces, and type-design issues introduced by the change.",
+  "scale-lean-reviewer": "Load, speed, and lean waste: races, unbounded growth, repeated work, and code that should not exist.",
 };
 
 const reviewerPasses = reviewerKeys.map((key) => ({

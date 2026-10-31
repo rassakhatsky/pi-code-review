@@ -10,6 +10,7 @@ const KNOWN_LENSES = [
   "pr-test-analyzer",
   "silent-failure-hunter",
   "type-design-analyzer",
+  "scale-lean-reviewer",
 ];
 
 type EvalFixture = {

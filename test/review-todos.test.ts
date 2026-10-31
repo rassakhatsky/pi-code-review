@@ -319,7 +319,7 @@ describe("review todo persistence", () => {
     expect(completed.items.find((item) => item.id === "checks")?.status).toBe("skipped");
     // Reviewer, validate, and report rows stay pending so the terminal state
     // reports incomplete coverage for lenses the model never finished.
-    for (const id of ["code-simplifier", "comment-analyzer", "pr-test-analyzer", "silent-failure-hunter", "type-design-analyzer", "validate", "report"]) {
+    for (const id of ["code-simplifier", "comment-analyzer", "pr-test-analyzer", "silent-failure-hunter", "type-design-analyzer", "scale-lean-reviewer", "validate", "report"]) {
       expect(completed.items.find((item) => item.id === id)?.status).toBe("pending");
     }
     expect(completed.items.filter((item) => item.status === "completed")).toHaveLength(3);
