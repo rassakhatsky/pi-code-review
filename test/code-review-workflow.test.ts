@@ -686,4 +686,31 @@ describe("code review workflow delegation", () => {
     });
     expect(calls[0]?.[0]?.task).toContain("Checklist ID: silent-failure-hunter");
   });
+
+  test("workflow fallback reviewer states match the shared reviewer config", async () => {
+    // The workflow only uses its hardcoded state lists when reviewerStates args
+    // are absent; this pins those fallbacks to internal/review-reviewer-config.json
+    // so a config change without a workflow update fails fast instead of drifting.
+    const runWorkflow = createWorkflowFunction();
+    const runWithReceipt = (receipt: WorkflowResult) =>
+      runWorkflow({
+        ...validScopeArgs,
+        summary: "state probe",
+        runtimeAgents: runtimeAgentNames,
+        selectedChecklistId: "code-reviewer",
+        selectedRuntimeAgent: runtimeAgentNames["code-reviewer"],
+      }, {
+        all: async (tasks) => tasks.map(({ key }) => ({ ...receipt, key })),
+      }) as Promise<WorkflowResult[]>;
+    // Unknown states project as not-ok without ok, but ok with ok:true, so the
+    // pair below distinguishes real set membership from an unknown fallback.
+    for (const state of reviewerConfig.failureStates) {
+      expect((await runWithReceipt({ state }))[0]?.ok).toBe(false);
+      expect((await runWithReceipt({ state, ok: true }))[0]?.ok).toBe(false);
+    }
+    for (const state of reviewerConfig.successStates) {
+      expect((await runWithReceipt({ state }))[0]?.ok).toBe(true);
+      expect((await runWithReceipt({ state, ok: true }))[0]?.ok).toBe(true);
+    }
+  });
 });

@@ -1,0 +1,222 @@
+import { createHash } from "node:crypto";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+export type ReviewScope = {
+  repoRoot: string;
+  branch: string;
+  mainSha: string;
+  headSha: string;
+  mergeBase: string;
+  diffStat: string;
+  changedFiles: string[];
+  changedFilesTruncated?: number;
+  committedDiff: string | undefined;
+  committedDiffBytes: number;
+  staleMainCommits?: number;
+  staleMainRef?: string;
+  newCommitsOnly?: boolean;
+  lastReviewedHead?: string;
+  incrementalDiff?: string;
+  incrementalDiffBytes?: number;
+  prNumber?: number;
+  prTitle?: string;
+  prBody?: string;
+  prBaseRefName?: string;
+  prContextAvailable?: boolean;
+  prFailureReason?: string;
+};
+
+const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
+export const PR_CONTEXT_TIMEOUT_MS = 15_000;
+// Per-file review_diff calls cost one git spawn per file per lens; cap the
+// in-scope file list so very large branches cannot stall the review.
+const MAX_REVIEW_CHANGED_FILES = 50;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function runGitScopeCommand(cwd: string, args: string[], trimOutput = true) {
+  const output = execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    timeout: 120_000,
+    maxBuffer: 50 * 1024 * 1024,
+  });
+  return trimOutput ? output.trim() : output;
+}
+
+export function collectCommittedDiff(cwd: string, args: string[]) {
+  let output: Buffer;
+  try {
+    output = execFileSync("git", args, {
+      cwd,
+      timeout: 120_000,
+      maxBuffer: 50 * 1024 * 1024,
+    });
+  } catch (error) {
+    const stderr = error instanceof Error && "stderr" in error
+      ? String((error as { stderr?: unknown }).stderr ?? "").trim()
+      : "";
+    throw new Error(stderr || `git ${args.join(" ")} failed`);
+  }
+  const committedDiffBytes = output.byteLength;
+  if (committedDiffBytes > MAX_INLINE_REVIEW_DIFF_BYTES) {
+    return { committedDiff: undefined, committedDiffBytes };
+  }
+  return { committedDiff: output.toString("utf8"), committedDiffBytes };
+}
+
+export function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSha"> & { changedFiles: readonly string[] }): string {
+  return createHash("sha256")
+    .update(scope.mainSha)
+    .update("\0")
+    .update(scope.headSha)
+    .update("\0")
+    .update(scope.changedFiles.join("\0"))
+    .digest("hex");
+}
+
+type ReviewPrExecError = Error & { code?: unknown; signal?: unknown; stderr?: unknown; killed?: unknown };
+
+export function prFailureReason(error: unknown, parseError?: unknown): string | undefined {
+  if (error instanceof Error) {
+    const execError = error as ReviewPrExecError;
+    const stderr = typeof execError.stderr === "string" ? execError.stderr.trim() : "";
+    if (stderr) return stderr.slice(0, 200);
+    // A killed child here is our own timeout; name it instead of reporting the
+    // bare signal, which reads like a crash or an external kill.
+    if (execError.killed) return `timed out after ${PR_CONTEXT_TIMEOUT_MS}ms`;
+    if (typeof execError.signal === "string") return `signal ${execError.signal}`;
+    if (typeof execError.code === "number" && execError.code !== 0) return `exit ${execError.code}`;
+    return error.message.slice(0, 200);
+  }
+  return parseError instanceof Error ? parseError.message.slice(0, 200) : undefined;
+}
+
+async function collectPullRequestContext(repoRoot: string, prNumber: number): Promise<{ context?: { title?: string; body?: string; baseRefName?: string }; reason?: string }> {
+  let stdout: string;
+  try {
+    // PR context is optional enrichment; await it without blocking the event loop so a hung network never freezes the TUI.
+    ({ stdout } = await execFileAsync("gh", ["pr", "view", String(prNumber), "--json", "title,body,baseRefName"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      timeout: PR_CONTEXT_TIMEOUT_MS,
+      maxBuffer: 50 * 1024 * 1024,
+    }));
+  } catch (error) {
+    return { reason: prFailureReason(error) };
+  }
+  try {
+    const parsed = JSON.parse(stdout);
+    if (!isRecord(parsed)) return { reason: "unparseable response" };
+    return {
+      context: {
+        title: typeof parsed.title === "string" ? parsed.title : undefined,
+        body: typeof parsed.body === "string" ? parsed.body : undefined,
+        baseRefName: typeof parsed.baseRefName === "string" ? parsed.baseRefName : undefined,
+      },
+    };
+  } catch (error) {
+    return { reason: prFailureReason(undefined, error) };
+  }
+}
+
+function resolveStaleMainRef(repoRoot: string): string {
+  // Prefer the configured upstream of local main so forks tracking
+  // upstream/main (not origin/main) still get a stale-baseline warning.
+  // Local git only; failures fall back to the legacy origin/main check.
+  const upstream = spawnSync("git", ["rev-parse", "--symbolic-full-name", "main@{upstream}"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 120_000,
+    maxBuffer: 50 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (upstream.status === 0) {
+    const ref = upstream.stdout.trim();
+    if (/^refs\/remotes\//.test(ref)) return ref;
+  }
+  return "origin/main";
+}
+
+function countStaleMainCommits(repoRoot: string, ref: string): number | undefined {
+  // undefined on git failure; otherwise the parsed count (0 when up to date).
+  const result = spawnSync("git", ["rev-list", "--count", `main..${ref}`], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 120_000,
+    maxBuffer: 50 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (result.status !== 0) return undefined;
+  const count = Number(result.stdout.trim());
+  if (!Number.isInteger(count) || count < 0) return undefined;
+  return count;
+}
+
+export async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
+  const branch = runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
+  const mainSha = runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
+  const headSha = runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]);
+  const baseline = `${mainSha}...${headSha}`;
+  const mergeBase = runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]);
+  const diffStat = runGitScopeCommand(repoRoot, ["diff", "--stat", baseline]);
+  const changedFiles = runGitScopeCommand(repoRoot, ["diff", "--name-only", "-z", baseline], false)
+    .split("\0")
+    .filter((file) => file.length > 0);
+  // Bound per-file review_diff fan-out: one git spawn per file per lens would
+  // stall very large branches, so review the first files and say so.
+  const changedFilesTruncated = changedFiles.length > MAX_REVIEW_CHANGED_FILES
+    ? changedFiles.length - MAX_REVIEW_CHANGED_FILES
+    : 0;
+  const scopedChangedFiles = changedFilesTruncated > 0
+    ? changedFiles.slice(0, MAX_REVIEW_CHANGED_FILES)
+    : changedFiles;
+  const { committedDiff, committedDiffBytes } = scopedChangedFiles.length > 0
+    ? collectCommittedDiff(repoRoot, ["diff", baseline])
+    : { committedDiff: "", committedDiffBytes: 0 };
+
+  let staleMainCommits: number | undefined;
+  let staleMainRef: string | undefined;
+  const staleMainUpstream = resolveStaleMainRef(repoRoot);
+  let staleCount = countStaleMainCommits(repoRoot, staleMainUpstream);
+  let staleRef = staleMainUpstream;
+  if (staleCount === undefined && staleMainUpstream !== "origin/main") {
+    // Configured upstream ref never fetched or pruned: fall back to the
+    // legacy origin/main check instead of silently losing the warning.
+    staleCount = countStaleMainCommits(repoRoot, "origin/main");
+    staleRef = "origin/main";
+  }
+  if (staleCount !== undefined && staleCount > 0) {
+    staleMainCommits = staleCount;
+    staleMainRef = staleRef.replace(/^refs\/remotes\//, "");
+  }
+
+  const prResult = prNumber !== undefined ? await collectPullRequestContext(repoRoot, prNumber) : undefined;
+  const prContext = prResult?.context;
+
+  return {
+    repoRoot,
+    branch,
+    mainSha,
+    headSha,
+    mergeBase,
+    diffStat,
+    changedFiles: scopedChangedFiles,
+    ...(changedFilesTruncated > 0 ? { changedFilesTruncated } : {}),
+    committedDiff,
+    committedDiffBytes,
+    staleMainCommits,
+    staleMainRef,
+    prNumber,
+    prTitle: prContext?.title,
+    prBody: prContext?.body,
+    prBaseRefName: prContext?.baseRefName,
+    prContextAvailable: prContext !== undefined,
+    prFailureReason: prResult?.reason,
+  };
+}
