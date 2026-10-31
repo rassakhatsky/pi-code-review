@@ -658,6 +658,27 @@ export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): numb
   return Number.isSafeInteger(count) ? count : undefined;
 }
 
+// Count/status suffix accepted after the Findings label. It is bounded to the
+// shapes reports actually use, so a chat line such as "**Findings** - I
+// disagree with the second one" cannot pose as the published report.
+const PUBLISHED_FINDINGS_STATUS = String.raw`(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))`;
+const PUBLISHED_FINDINGS_SUFFIX = String.raw`(?:[ \t]*[:\-(\u2013\u2014][ \t]*(?:${PUBLISHED_FINDINGS_STATUS})?[ \t]*\)?)?`;
+// The numbered prefix matches the report template's `3. **Findings**` and
+// `## 3. Findings` headings.
+const PUBLISHED_FINDINGS_HEADER = new RegExp(
+  String.raw`^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?Findings${PUBLISHED_FINDINGS_SUFFIX}|\*\*Findings${PUBLISHED_FINDINGS_SUFFIX}\*\*${PUBLISHED_FINDINGS_SUFFIX})[ \t]*$`,
+  "im",
+);
+
+/**
+ * Match the published report's Findings header, including an optional
+ * count/status suffix. Shared by report detection and count parsing so the
+ * two cannot drift.
+ */
+export function findPublishedReviewFindingsHeader(text: string): RegExpExecArray | null {
+  return PUBLISHED_FINDINGS_HEADER.exec(text);
+}
+
 /**
  * Findings count when `text` is the structured report mandated by the review
  * workflow. The report is normally published as the final assistant message,
@@ -665,7 +686,7 @@ export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): numb
  * record the report row without trusting an arbitrary final message.
  */
 export function publishedReviewFindingsCount(text: string): number | undefined {
-  const header = /^(?:#{1,6}[ \t]+|\*\*)Findings(?:\*\*)?[ \t]*$/im.exec(text);
+  const header = findPublishedReviewFindingsHeader(text);
   if (!header) return undefined;
   const rest = text.slice(header.index + header[0].length);
   const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);

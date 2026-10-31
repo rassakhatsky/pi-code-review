@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -16,6 +16,7 @@ import reviewerConfig from "../../internal/review-reviewer-config.json" with { t
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
+import { collectCommittedDiff, resolveReviewScope, reviewScopeIdentity, type ReviewScope } from "../../internal/review-scope.js";
 import {
   applyReviewTodoAction,
   completeSuccessfulReviewTodoState,
@@ -23,6 +24,7 @@ import {
   finalizeReviewTodoState,
   recordReviewTodoFailure,
   renderReviewTodo,
+  findPublishedReviewFindingsHeader,
   publishedReviewFindingsCount,
   restoreReviewTodoStateResult,
   reviewFindingsCount,
@@ -66,13 +68,23 @@ const REVIEW_ONLY_TOOL_NAMES = new Set([REVIEW_TODO_TOOL_NAME, REVIEW_DIFF_TOOL_
 const REVIEW_WORKFLOW_VERSION = "2026-09-24T16:11:10Z";
 const SUBAGENT_CALL_IN_PROGRESS_DIAGNOSTIC = "Rejected: a subagent call is already in progress.";
 const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
-const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
-// Per-file review_diff calls cost one git spawn per file per lens; cap the
-// in-scope file list so very large branches cannot stall the review.
-const MAX_REVIEW_CHANGED_FILES = 50;
 // Fix mode embeds the last published report so a fresh or compacted session
 // does not guess fixes from the checklist alone.
 const MAX_FIX_REPORT_CHARS = 8_000;
+const MAX_FIX_OVERVIEW_CHARS = 2_000;
+
+export function extractFixReportOverview(report: string): string | undefined {
+  // Fix mode keeps tail findings; prepend the short Code overview section so
+  // the fixer still sees what changed without the full head cost. Accept the
+  // numbered and suffixed headings reports actually use. Bold terminators
+  // accept the same bounded Findings suffix as review-todos, so
+  // "**Findings** (1 blocking)" still terminates without treating prose like
+  // "**Findings** \u2014 the two blockers" as a header.
+  const match = /^(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?|\d+\.[ \t]+)?(?:\*\*)?Code overview(?:[ \t]*[:\-(\u2013\u2014][^*\n]*)?(?:\*\*)?[ \t]*\n([\s\S]*?)^(?:#{1,6}[ \t]+|\d+\.[ \t]+\*\*[^*\n]+\*\*(?:[ \t]*[:\-(\u2013\u2014][ \t]*(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))?[ \t]*\)?)?[ \t]*$|\*\*[^*\n]+\*\*(?:[ \t]*[:\-(\u2013\u2014][ \t]*(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))?[ \t]*\)?)?[ \t]*$)/im.exec(report);
+  const overview = match?.[1]?.trim();
+  if (!overview) return undefined;
+  return overview.length > MAX_FIX_OVERVIEW_CHARS ? `${overview.slice(0, MAX_FIX_OVERVIEW_CHARS)}\n…` : overview;
+}
 // Concurrent Pi sessions in one repo own different generation directories;
 // only prune directories idle longer than this so session B never deletes
 // session A's live review assets.
@@ -161,30 +173,6 @@ function reviewGenerationRuntimeAgents(generation: string | undefined): Record<s
   );
 }
 
-type ReviewScope = {
-  repoRoot: string;
-  branch: string;
-  mainSha: string;
-  headSha: string;
-  mergeBase: string;
-  diffStat: string;
-  changedFiles: string[];
-  changedFilesTruncated?: number;
-  committedDiff: string | undefined;
-  committedDiffBytes: number;
-  staleMainCommits?: number;
-  newCommitsOnly?: boolean;
-  lastReviewedHead?: string;
-  incrementalDiff?: string;
-  incrementalDiffBytes?: number;
-  prNumber?: number;
-  prTitle?: string;
-  prBody?: string;
-  prBaseRefName?: string;
-  prContextAvailable?: boolean;
-  prFailureReason?: string;
-};
-
 type PendingReviewTodoPersistence = {
   context: ExtensionContext;
   state: ReviewTodoState;
@@ -221,6 +209,16 @@ function diagnosticText(value: unknown): string | undefined {
   return normalized || undefined;
 }
 
+export function boundReviewFailureDetail(detail: string): string {
+  if (detail.length <= 450) return detail;
+  // Back up to a separator only when the head stays at least 400 chars, so the
+  // dropped tail is a whole token (SHA, path) rather than a halved one. A
+  // separator further back is ignored: backing up that far loses too much.
+  const raw = detail.slice(0, 449);
+  const head = raw.replace(/[\s;]+[^\s;]*$/, "");
+  return `${head.length >= 400 ? head : raw}…`;
+}
+
 function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): string {
   const parts: string[] = [];
   if (Array.isArray(content)) {
@@ -240,7 +238,7 @@ function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): 
     }
   }
   const detail = [...new Set(parts)].join("; ");
-  const boundedDetail = detail.length > 450 ? `${detail.slice(0, 449)}…` : detail;
+  const boundedDetail = boundReviewFailureDetail(detail);
   return boundedDetail
     ? `Reviewer workflow tool failed: ${boundedDetail}`
     : `Reviewer workflow tool failed: ${NO_REVIEW_FAILURE_REASON}`;
@@ -361,7 +359,7 @@ function formatReviewSubagentResultFailureDiagnostic(details: unknown, expectedK
       ?? NO_REVIEW_FAILURE_REASON;
     return `${key}: ${reason}`;
   }).join("; ");
-  const boundedDetail = detail.length > 450 ? `${detail.slice(0, 449)}…` : detail;
+  const boundedDetail = boundReviewFailureDetail(detail);
   return `Reviewer pass failed: ${boundedDetail}`;
 }
 
@@ -472,81 +470,6 @@ function validateReviewSubagentFanout(
   return { valid: true, diagnostic: "" };
 }
 
-function runGitScopeCommand(cwd: string, args: string[], trimOutput = true) {
-  const output = execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    timeout: 120_000,
-    maxBuffer: 50 * 1024 * 1024,
-  });
-  return trimOutput ? output.trim() : output;
-}
-
-function collectCommittedDiff(cwd: string, args: string[]) {
-  let output: Buffer;
-  try {
-    output = execFileSync("git", args, {
-      cwd,
-      timeout: 120_000,
-      maxBuffer: 50 * 1024 * 1024,
-    });
-  } catch (error) {
-    const stderr = error instanceof Error && "stderr" in error
-      ? String((error as { stderr?: unknown }).stderr ?? "").trim()
-      : "";
-    throw new Error(stderr || `git ${args.join(" ")} failed`);
-  }
-  const committedDiffBytes = output.byteLength;
-  if (committedDiffBytes > MAX_INLINE_REVIEW_DIFF_BYTES) {
-    return { committedDiff: undefined, committedDiffBytes };
-  }
-  return { committedDiff: output.toString("utf8"), committedDiffBytes };
-}
-
-function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSha"> & { changedFiles: readonly string[] }): string {
-  return createHash("sha256")
-    .update(scope.mainSha)
-    .update("\0")
-    .update(scope.headSha)
-    .update("\0")
-    .update(scope.changedFiles.join("\0"))
-    .digest("hex");
-}
-
-function prFailureReason(result: { status: number | null; signal: string | null; stderr?: unknown; error?: unknown }, parseError?: unknown): string | undefined {
-  if (result.error instanceof Error) return result.error.message.slice(0, 200);
-  if (result.signal) return `signal ${result.signal}`;
-  const stderr = typeof result.stderr === "string" ? result.stderr.trim() : "";
-  if (stderr) return stderr.slice(0, 200);
-  if (result.status !== 0 && result.status !== null) return `exit ${result.status}`;
-  return parseError instanceof Error ? parseError.message.slice(0, 200) : undefined;
-}
-
-function collectPullRequestContext(repoRoot: string, prNumber: number): { context?: { title?: string; body?: string; baseRefName?: string }; reason?: string } {
-  const result = spawnSync("gh", ["pr", "view", String(prNumber), "--json", "title,body,baseRefName"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    // PR context is optional enrichment; never freeze the TUI long on a hung network.
-    timeout: 15_000,
-    maxBuffer: 50 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  if (result.status !== 0) return { reason: prFailureReason(result) };
-  try {
-    const parsed = JSON.parse(result.stdout);
-    if (!isRecord(parsed)) return { reason: "unparseable response" };
-    return {
-      context: {
-        title: typeof parsed.title === "string" ? parsed.title : undefined,
-        body: typeof parsed.body === "string" ? parsed.body : undefined,
-        baseRefName: typeof parsed.baseRefName === "string" ? parsed.baseRefName : undefined,
-      },
-    };
-  } catch (error) {
-    return { reason: prFailureReason(result, error) };
-  }
-}
-
 export function truncatePrBodyForPrompt(body: string): string {
   // Array.from splits by code point so a cut never halves a surrogate pair.
   const chars = Array.from(body);
@@ -554,70 +477,11 @@ export function truncatePrBodyForPrompt(body: string): string {
   return `${chars.slice(0, MAX_INLINE_PR_BODY_CHARS).join("")}\n\u2026(truncated from ${chars.length} chars)`;
 }
 
-function resolveReviewScope(repoRoot: string, prNumber?: number): ReviewScope {
-  const branch = runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
-  const mainSha = runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
-  const headSha = runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]);
-  const baseline = `${mainSha}...${headSha}`;
-  const mergeBase = runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]);
-  const diffStat = runGitScopeCommand(repoRoot, ["diff", "--stat", baseline]);
-  const changedFiles = runGitScopeCommand(repoRoot, ["diff", "--name-only", "-z", baseline], false)
-    .split("\0")
-    .filter((file) => file.length > 0);
-  // Bound per-file review_diff fan-out: one git spawn per file per lens would
-  // stall very large branches, so review the first files and say so.
-  const changedFilesTruncated = changedFiles.length > MAX_REVIEW_CHANGED_FILES
-    ? changedFiles.length - MAX_REVIEW_CHANGED_FILES
-    : 0;
-  const scopedChangedFiles = changedFilesTruncated > 0
-    ? changedFiles.slice(0, MAX_REVIEW_CHANGED_FILES)
-    : changedFiles;
-  const { committedDiff, committedDiffBytes } = scopedChangedFiles.length > 0
-    ? collectCommittedDiff(repoRoot, ["diff", baseline])
-    : { committedDiff: "", committedDiffBytes: 0 };
-
-  let staleMainCommits: number | undefined;
-  const staleMainCount = spawnSync("git", ["rev-list", "--count", "main..origin/main"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    timeout: 120_000,
-    maxBuffer: 50 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  if (staleMainCount.status === 0) {
-    const count = Number(staleMainCount.stdout.trim());
-    if (Number.isInteger(count) && count > 0) staleMainCommits = count;
-  }
-
-  const prResult = prNumber !== undefined ? collectPullRequestContext(repoRoot, prNumber) : undefined;
-  const prContext = prResult?.context;
-
-  return {
-    repoRoot,
-    branch,
-    mainSha,
-    headSha,
-    mergeBase,
-    diffStat,
-    changedFiles: scopedChangedFiles,
-    ...(changedFilesTruncated > 0 ? { changedFilesTruncated } : {}),
-    committedDiff,
-    committedDiffBytes,
-    staleMainCommits,
-    prNumber,
-    prTitle: prContext?.title,
-    prBody: prContext?.body,
-    prBaseRefName: prContext?.baseRefName,
-    prContextAvailable: prContext !== undefined,
-    prFailureReason: prResult?.reason,
-  };
-}
-
 function formatReviewScope(scope: ReviewScope) {
   const changedFiles = scope.changedFiles.length > 0
     ? scope.changedFiles.map((file) => `- ${file}`).join("\n")
       + (scope.changedFilesTruncated
-        ? `\n... and ${scope.changedFilesTruncated} more files (showing first ${scope.changedFiles.length}; prioritize these and the diff stat for the rest)`
+        ? `\n... and ${scope.changedFilesTruncated} more files (showing first ${scope.changedFiles.length}; included in the inline diff below and not callable through review_diff)`
         : "")
     : "(none)";
 
@@ -628,7 +492,7 @@ function formatReviewScope(scope: ReviewScope) {
     `HEAD SHA: ${scope.headSha}`,
     `Merge-base SHA: ${scope.mergeBase}`,
     ...(scope.staleMainCommits !== undefined && scope.staleMainCommits > 0
-      ? [`WARNING: local main is ${scope.staleMainCommits} commits behind origin/main; the baseline may be stale. Do not fetch or rebase during the review; tell the user to refresh local main and re-run. (--pr only adds PR title/body as intent context; it does not refresh the baseline.)`]
+      ? [`WARNING: local main is ${scope.staleMainCommits} commits behind ${scope.staleMainRef ?? "origin/main"}; the baseline may be stale. Do not fetch or rebase during the review; tell the user to refresh local main and re-run. (--pr only adds PR title/body as intent context; it does not refresh the baseline.)`]
       : []),
     ...(scope.newCommitsOnly && scope.lastReviewedHead
       ? [`Re-review: new commits since last review at ${scope.lastReviewedHead}; prioritize the new-commits diff below.`]
@@ -1126,9 +990,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     return activeReviewScope;
   };
 
-  const prepareReview = (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName, fullReview = false, prNumber?: number): PreparedReview => {
+  const prepareReview = async (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName, fullReview = false, prNumber?: number): Promise<PreparedReview> => {
     const repoRoot = resolveRepoRoot(ctx.cwd);
-    let scope = resolveReviewScope(repoRoot, prNumber);
+    let scope = await resolveReviewScope(repoRoot, prNumber);
     if (!scope.branch) {
       throw new Error("Cannot review a detached HEAD; check out a topic branch first.");
     }
@@ -1147,11 +1011,19 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       );
     }
 
-    // Truncated tail files are unreachable via review_diff; when the diff is
-    // also too large to inline, say so instead of silently stat-only coverage.
+    // Truncated tail files are unreachable via review_diff. When the diff is
+    // small enough to inline they are still covered; otherwise refuse rather
+    // than publish a green review with a blind spot.
     if (scope.changedFilesTruncated && scope.committedDiff === undefined) {
+      const total = scope.changedFiles.length + (scope.changedFilesTruncated ?? 0);
+      throw new Error(
+        `Branch touches ${total} files with a committed diff too large to inline; ` +
+        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} would have no diff coverage. Split the branch and review in parts.`,
+      );
+    }
+    if (scope.changedFilesTruncated) {
       ctx.ui.notify(
-        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} get diff-stat-only coverage; consider splitting the branch.`,
+        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} are covered by the inline diff only; consider splitting the branch.`,
         "warning",
       );
     }
@@ -1593,7 +1465,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       // Follow-up chat after the review must not pose as the report:
       // only return a message shaped like a published review report
       // (a Findings header), even when the findings count is not machine-readable.
-      if (text !== undefined && /^(?:#{1,6}[ \t]+|\*\*)Findings(?:\*\*)?[ \t]*$/im.test(text)) return text;
+      if (text !== undefined && findPublishedReviewFindingsHeader(text)) return text;
     }
     return undefined;
   };
@@ -2240,13 +2112,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           }
           const fixReportTruncated = lastReport.length > MAX_FIX_REPORT_CHARS;
           // Findings live at the end of the report; keep the tail so no
-          // validated fix is silently dropped. Head overview is expendable here.
+          // validated fix is silently dropped. Prepend the Code overview
+          // excerpt when present so the fixer still sees what changed.
+          const fixOverview = fixReportTruncated ? extractFixReportOverview(lastReport) : undefined;
           const fixReport = fixReportTruncated
-            ? `\u2026(head omitted, truncated from ${lastReport.length} chars)\n${lastReport.slice(lastReport.length - MAX_FIX_REPORT_CHARS)}`
+            ? `${fixOverview ? `Code overview (from full report):\n${fixOverview}\n\n` : ""}\u2026(head omitted, truncated from ${lastReport.length} chars)\n${lastReport.slice(lastReport.length - MAX_FIX_REPORT_CHARS)}`
             : lastReport;
           if (fixReportTruncated) {
             ctx.ui.notify(
-              `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt omits head overview but keeps tail findings.`,
+              `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt keeps tail findings plus the Code overview excerpt when present.`,
               "warning",
             );
           }
@@ -2306,9 +2180,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
         ctx.ui.notify(reviewRoutingNotice(setupRepoRoot, setupThinking), "info");
 
-        let preparedReview: ReturnType<typeof prepareReview>;
+        let preparedReview: PreparedReview;
         try {
-          preparedReview = prepareReview(ctx, mode, agent, fullReview, prNumber);
+          preparedReview = await prepareReview(ctx, mode, agent, fullReview, prNumber);
         } catch (error) {
           reviewScopeGuardActive = false;
           activeReviewScope = undefined;
