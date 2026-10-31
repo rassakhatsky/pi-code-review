@@ -208,7 +208,9 @@ function diagnosticText(value: unknown): string | undefined {
 
 export function boundReviewFailureDetail(detail: string): string {
   if (detail.length <= 450) return detail;
-  // Back up to a separator when one exists so the cut avoids halving a SHA, path, or token.
+  // Back up to a separator only when the head stays at least 400 chars, so the
+  // dropped tail is a whole token (SHA, path) rather than a halved one. A
+  // separator further back is ignored: backing up that far loses too much.
   const raw = detail.slice(0, 449);
   const head = raw.replace(/[\s;]+[^\s;]*$/, "");
   return `${head.length >= 400 ? head : raw}…`;
@@ -476,11 +478,7 @@ function formatReviewScope(scope: ReviewScope) {
   const changedFiles = scope.changedFiles.length > 0
     ? scope.changedFiles.map((file) => `- ${file}`).join("\n")
       + (scope.changedFilesTruncated
-        ? `\n... and ${scope.changedFilesTruncated} more files (showing first ${scope.changedFiles.length}; ${
-          scope.committedDiff === undefined
-            ? "prioritize these and the diff stat for the rest"
-            : "included in the inline diff below and not callable through review_diff"
-        })`
+        ? `\n... and ${scope.changedFilesTruncated} more files (showing first ${scope.changedFiles.length}; included in the inline diff below and not callable through review_diff)`
         : "")
     : "(none)";
 

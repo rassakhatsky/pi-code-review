@@ -30,6 +30,7 @@ export type ReviewScope = {
 };
 
 const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
+const PR_CONTEXT_TIMEOUT_MS = 15_000;
 // Per-file review_diff calls cost one git spawn per file per lens; cap the
 // in-scope file list so very large branches cannot stall the review.
 const MAX_REVIEW_CHANGED_FILES = 50;
@@ -86,7 +87,10 @@ function prFailureReason(error: unknown, parseError?: unknown): string | undefin
     const execError = error as ReviewPrExecError;
     const stderr = typeof execError.stderr === "string" ? execError.stderr.trim() : "";
     if (stderr) return stderr.slice(0, 200);
-    if (execError.killed || typeof execError.signal === "string") return `signal ${execError.signal ?? "terminated"}`;
+    // A killed child here is our own timeout; name it instead of reporting the
+    // bare signal, which reads like a crash or an external kill.
+    if (execError.killed) return `timed out after ${PR_CONTEXT_TIMEOUT_MS}ms`;
+    if (typeof execError.signal === "string") return `signal ${execError.signal}`;
     if (typeof execError.code === "number" && execError.code !== 0) return `exit ${execError.code}`;
     return error.message.slice(0, 200);
   }
@@ -100,7 +104,7 @@ async function collectPullRequestContext(repoRoot: string, prNumber: number): Pr
     ({ stdout } = await execFileAsync("gh", ["pr", "view", String(prNumber), "--json", "title,body,baseRefName"], {
       cwd: repoRoot,
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: PR_CONTEXT_TIMEOUT_MS,
       maxBuffer: 50 * 1024 * 1024,
     }));
   } catch (error) {

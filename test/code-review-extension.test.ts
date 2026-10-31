@@ -1100,6 +1100,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(extractFixReportOverview("## Code overview: auth\nSummary.\n\n## Findings\nx")).toBe("Summary.");
     expect(extractFixReportOverview("1. **Code overview**\nSummary.\n2. **Checks performed**\nx")).toBe("Summary.");
     expect(extractFixReportOverview("## Code overview\nSummary.")).toBeUndefined();
+    expect(extractFixReportOverview(`## Code overview\n${"x".repeat(2_500)}\n\n## Findings\nx`)).toBe(`${"x".repeat(2_000)}\n…`);
   });
 
   test("bounds failure diagnostics preferring separator boundaries", () => {
@@ -1112,6 +1113,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(bounded).toContain(sha);
     expect(boundReviewFailureDetail("z".repeat(500))).toBe(`${"z".repeat(449)}…`);
     expect(boundReviewFailureDetail(`error: ${"z".repeat(500)}`)).toBe(`error: ${"z".repeat(442)}…`);
+    expect(boundReviewFailureDetail(`${"a".repeat(420)} ${"b".repeat(200)}`)).toBe(`${"a".repeat(420)}…`);
   });
 
   test("/code-review --fix reports no findings when the count is zero", async () => {

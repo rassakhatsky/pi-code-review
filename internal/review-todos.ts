@@ -658,13 +658,24 @@ export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): numb
   return Number.isSafeInteger(count) ? count : undefined;
 }
 
+// Count/status suffix accepted after the Findings label. It is bounded to the
+// shapes reports actually use, so a chat line such as "**Findings** - I
+// disagree with the second one" cannot pose as the published report.
+const PUBLISHED_FINDINGS_STATUS = String.raw`(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))`;
+const PUBLISHED_FINDINGS_SUFFIX = String.raw`(?:[ \t]*[:\-(\u2013\u2014][ \t]*(?:${PUBLISHED_FINDINGS_STATUS})?[ \t]*\)?)?`;
+// The numbered prefix matches the report template's `3. **Findings**` heading.
+const PUBLISHED_FINDINGS_HEADER = new RegExp(
+  String.raw`^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+Findings${PUBLISHED_FINDINGS_SUFFIX}|\*\*Findings${PUBLISHED_FINDINGS_SUFFIX}\*\*${PUBLISHED_FINDINGS_SUFFIX})[ \t]*$`,
+  "im",
+);
+
 /**
  * Match the published report's Findings header, including an optional
  * count/status suffix. Shared by report detection and count parsing so the
  * two cannot drift.
  */
 export function findPublishedReviewFindingsHeader(text: string): RegExpExecArray | null {
-  return /^(?:#{1,6}[ \t]+Findings|\*\*Findings(?:[ \t]*[:\-(\u2013\u2014][^*\n]*)?\*\*)(?:[ \t]*[:\-(\u2013\u2014].*)?[ \t]*$/im.exec(text);
+  return PUBLISHED_FINDINGS_HEADER.exec(text);
 }
 
 /**
