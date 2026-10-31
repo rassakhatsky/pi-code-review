@@ -1095,7 +1095,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.at(-1)?.message).toContain("keeps tail findings");
   });
 
-  test("bounds failure diagnostics without halving tokens", () => {
+  test("bounds failure diagnostics preferring separator boundaries", () => {
     expect(boundReviewFailureDetail("short failure")).toBe("short failure");
     expect(boundReviewFailureDetail("x".repeat(450))).toBe("x".repeat(450));
     const sha = "a".repeat(40);
