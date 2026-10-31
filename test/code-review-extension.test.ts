@@ -19,9 +19,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 import codeReviewExtension, {
   MAX_INLINE_PR_BODY_CHARS,
   REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
+  REVIEW_AGENT_SPECS,
   REVIEW_PROMPT_DISPATCH_TIMEOUT_MS,
   REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS,
   truncatePrBodyForPrompt,
@@ -387,6 +389,14 @@ async function finishReviewTurn(
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
   }
 }
+
+describe("code review extension reviewer specs", () => {
+  test("keeps agent specs in sync with the shared reviewer config", () => {
+    // A reviewer key missing from SPECS breaks single-agent lookup and
+    // foreground fan-out validation; an extra spec breaks the same checks.
+    expect(REVIEW_AGENT_SPECS.map(({ name }) => name)).toEqual(reviewerConfig.reviewerKeys);
+  });
+});
 
 describe("code review extension foreground lifecycle", () => {
   test("keeps review-only tools disabled outside an active review", async () => {

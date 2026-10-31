@@ -97,7 +97,7 @@ const WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../../internal/code-review-w
 const WORKFLOW_PROMPT = readFileSync(new URL("../../internal/code-review-workflow.md", import.meta.url), "utf8").trim();
 const FULL_REVIEW_SELECTION = "full";
 
-const REVIEW_AGENT_SPECS = [
+export const REVIEW_AGENT_SPECS = [
   {
     name: "code-reviewer",
     tier: "reviewer",
