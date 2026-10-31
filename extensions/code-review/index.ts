@@ -2384,7 +2384,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       try {
         const entry = appendReviewFeedback(repoRoot, parsed.lens, parsed.outcome);
         ensureGitExclude(repoRoot);
-        ctx.ui.notify(`Recorded ${entry.lens} as ${entry.outcome} in ${REVIEW_FEEDBACK_RELATIVE_PATH}.`, "info");
+        const tuningNote = entry.lens.startsWith("finding-")
+          ? " Finding-number entries are log-only and do not tune per-lens accuracy; use a lens name to influence future reviews."
+          : "";
+        ctx.ui.notify(`Recorded ${entry.lens} as ${entry.outcome} in ${REVIEW_FEEDBACK_RELATIVE_PATH}.${tuningNote}`, "info");
       } catch (error) {
         ctx.ui.notify(
           `Unable to record review feedback: ${error instanceof Error ? error.message : String(error)}`,
