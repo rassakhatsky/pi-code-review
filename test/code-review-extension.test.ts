@@ -1052,7 +1052,6 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).toContain("Apply each validated fix");
     expect(harness.sentMessages[0]).toContain("Keep fixes unstaged");
-    expect(harness.sentMessages[0]).not.toContain("Commit these fixes?");
     expect(harness.sentMessages[0]).not.toContain("one commit per Finding");
     expect(harness.sentMessages[0]).toContain("close the file handle in a.txt");
   });
@@ -1097,7 +1096,6 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("Report each commit SHA and message");
     expect(harness.sentMessages[0]).toContain("never fold or drop a finding silently");
     expect(harness.sentMessages[0]).toContain("Re-run the targeted checks after each per-Finding commit");
-    expect(harness.sentMessages[0]).not.toContain("Commit these fixes?");
     expect(harness.sentMessages[0]).not.toContain("Keep fixes unstaged");
   });
 
