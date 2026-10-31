@@ -77,7 +77,7 @@ export function extractFixReportOverview(report: string): string | undefined {
   // Fix mode keeps tail findings; prepend the short Code overview section so
   // the fixer still sees what changed without the full head cost. Accept the
   // numbered and suffixed headings reports actually use.
-  const match = /^(?:#{1,6}[ \t]+|\d+\.[ \t]+)?(?:\*\*)?Code overview(?:[ \t]*[:\-(\u2013\u2014][^*\n]*)?(?:\*\*)?[ \t]*\n([\s\S]*?)^(?:#{1,6}[ \t]+|\d+\.[ \t]+\*\*[^*\n]+\*\*[ \t]*$|\*\*[^*\n]+\*\*[ \t]*$)/im.exec(report);
+  const match = /^(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?|\d+\.[ \t]+)?(?:\*\*)?Code overview(?:[ \t]*[:\-(\u2013\u2014][^*\n]*)?(?:\*\*)?[ \t]*\n([\s\S]*?)^(?:#{1,6}[ \t]+|\d+\.[ \t]+\*\*[^*\n]+\*\*[ \t]*$|\*\*[^*\n]+\*\*[ \t]*$)/im.exec(report);
   const overview = match?.[1]?.trim();
   if (!overview) return undefined;
   return overview.length > MAX_FIX_OVERVIEW_CHARS ? `${overview.slice(0, MAX_FIX_OVERVIEW_CHARS)}\n…` : overview;

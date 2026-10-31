@@ -663,9 +663,10 @@ export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): numb
 // disagree with the second one" cannot pose as the published report.
 const PUBLISHED_FINDINGS_STATUS = String.raw`(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))`;
 const PUBLISHED_FINDINGS_SUFFIX = String.raw`(?:[ \t]*[:\-(\u2013\u2014][ \t]*(?:${PUBLISHED_FINDINGS_STATUS})?[ \t]*\)?)?`;
-// The numbered prefix matches the report template's `3. **Findings**` heading.
+// The numbered prefix matches the report template's `3. **Findings**` and
+// `## 3. Findings` headings.
 const PUBLISHED_FINDINGS_HEADER = new RegExp(
-  String.raw`^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+Findings${PUBLISHED_FINDINGS_SUFFIX}|\*\*Findings${PUBLISHED_FINDINGS_SUFFIX}\*\*${PUBLISHED_FINDINGS_SUFFIX})[ \t]*$`,
+  String.raw`^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?Findings${PUBLISHED_FINDINGS_SUFFIX}|\*\*Findings${PUBLISHED_FINDINGS_SUFFIX}\*\*${PUBLISHED_FINDINGS_SUFFIX})[ \t]*$`,
   "im",
 );
 
