@@ -1168,6 +1168,8 @@ describe("code review extension foreground lifecycle", () => {
     expect(extractFixReportOverview("## Code overview: auth\nSummary.\n\n## Findings\nx")).toBe("Summary.");
     expect(extractFixReportOverview("1. **Code overview**\nSummary.\n2. **Checks performed**\nx")).toBe("Summary.");
     expect(extractFixReportOverview("## 1. Code overview\nSummary.\n\n## 3. Findings\nx")).toBe("Summary.");
+    expect(extractFixReportOverview("## Code overview\nSummary.\n\n**Findings** (1 blocking)\n1. issue (blocking): a")).toBe("Summary.");
+    expect(extractFixReportOverview("## Code overview\nSummary.\n\n3. **Findings** (1 blocking)\n1. issue (blocking): a")).toBe("Summary.");
     expect(extractFixReportOverview("## Code overview\nSummary.")).toBeUndefined();
     expect(extractFixReportOverview(`## Code overview\n${"x".repeat(2_500)}\n\n## Findings\nx`)).toBe(`${"x".repeat(2_000)}\n…`);
   });

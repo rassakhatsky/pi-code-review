@@ -76,8 +76,11 @@ const MAX_FIX_OVERVIEW_CHARS = 2_000;
 export function extractFixReportOverview(report: string): string | undefined {
   // Fix mode keeps tail findings; prepend the short Code overview section so
   // the fixer still sees what changed without the full head cost. Accept the
-  // numbered and suffixed headings reports actually use.
-  const match = /^(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?|\d+\.[ \t]+)?(?:\*\*)?Code overview(?:[ \t]*[:\-(\u2013\u2014][^*\n]*)?(?:\*\*)?[ \t]*\n([\s\S]*?)^(?:#{1,6}[ \t]+|\d+\.[ \t]+\*\*[^*\n]+\*\*[ \t]*$|\*\*[^*\n]+\*\*[ \t]*$)/im.exec(report);
+  // numbered and suffixed headings reports actually use. Bold terminators
+  // accept the same bounded Findings suffix as review-todos, so
+  // "**Findings** (1 blocking)" still terminates without treating prose like
+  // "**Findings** \u2014 the two blockers" as a header.
+  const match = /^(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?|\d+\.[ \t]+)?(?:\*\*)?Code overview(?:[ \t]*[:\-(\u2013\u2014][^*\n]*)?(?:\*\*)?[ \t]*\n([\s\S]*?)^(?:#{1,6}[ \t]+|\d+\.[ \t]+\*\*[^*\n]+\*\*(?:[ \t]*[:\-(\u2013\u2014][ \t]*(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))?[ \t]*\)?)?[ \t]*$|\*\*[^*\n]+\*\*(?:[ \t]*[:\-(\u2013\u2014][ \t]*(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))?[ \t]*\)?)?[ \t]*$)/im.exec(report);
   const overview = match?.[1]?.trim();
   if (!overview) return undefined;
   return overview.length > MAX_FIX_OVERVIEW_CHARS ? `${overview.slice(0, MAX_FIX_OVERVIEW_CHARS)}\n…` : overview;
