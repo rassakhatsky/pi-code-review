@@ -541,8 +541,10 @@ function collectPullRequestContext(repoRoot: string, prNumber: number): { contex
 }
 
 export function truncatePrBodyForPrompt(body: string): string {
-  if (body.length <= MAX_INLINE_PR_BODY_CHARS) return body;
-  return `${body.slice(0, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${body.length} chars)`;
+  // Array.from splits by code point so a cut never halves a surrogate pair.
+  const chars = Array.from(body);
+  if (chars.length <= MAX_INLINE_PR_BODY_CHARS) return body;
+  return `${chars.slice(0, MAX_INLINE_PR_BODY_CHARS).join("")}\n\u2026(truncated from ${chars.length} chars)`;
 }
 
 function resolveReviewScope(repoRoot: string, prNumber?: number): ReviewScope {

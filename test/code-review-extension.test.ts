@@ -866,6 +866,11 @@ describe("code review extension foreground lifecycle", () => {
     expect(truncated.length).toBeLessThan(long.length);
     expect(truncated.startsWith(long.slice(0, MAX_INLINE_PR_BODY_CHARS))).toBe(true);
     expect(truncated).toContain("truncated from");
+
+    // A cut beside emoji must not halve a surrogate pair.
+    const emoji = `a${"\u{1F600}".repeat(MAX_INLINE_PR_BODY_CHARS)}b`;
+    const cut = truncatePrBodyForPrompt(emoji);
+    expect(/[\uD800-\uDBFF]$/.test(cut.split("\n")[0] ?? "")).toBe(false);
   });
 
   test("/code-review --nits enables the nitpick lane in the workflow prompt", async () => {
