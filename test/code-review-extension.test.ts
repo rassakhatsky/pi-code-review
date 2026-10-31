@@ -1022,6 +1022,33 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.at(-1)?.message).toContain("No published review report");
   });
 
+  test("/code-review --fix warns when the published report is truncated", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 2,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const longReport = `## Findings\n${"1. issue (blocking): fix the leak in module\n".repeat(300)}`;
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("truncated from");
+    expect(harness.notifications.at(-1)?.message).toContain("omits tail findings");
+  });
+
   test("/code-review --fix reports no findings when the count is zero", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");

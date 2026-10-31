@@ -2196,9 +2196,16 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             ctx.ui.notify("No published review report found in this session; rerun /code-review before --fix.", "warning");
             return;
           }
-          const fixReport = lastReport.length > MAX_FIX_REPORT_CHARS
+          const fixReportTruncated = lastReport.length > MAX_FIX_REPORT_CHARS;
+          const fixReport = fixReportTruncated
             ? `${lastReport.slice(0, MAX_FIX_REPORT_CHARS)}\n\u2026(truncated from ${lastReport.length} chars)`
             : lastReport;
+          if (fixReportTruncated) {
+            ctx.ui.notify(
+              `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt omits tail findings.`,
+              "warning",
+            );
+          }
           const fixMessage = [
             "[pi-code-review] Apply review fixes.",
             `Branch ${fixScope.branch ?? "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
