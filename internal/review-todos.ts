@@ -704,11 +704,12 @@ const PUBLISHED_OPTIONAL_HEADER = /^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+(?:\d+\.[ \t]
 /**
  * Optional-feedback suggestion count for `--fix`. Findings track
  * issue/todo only, so a zero-Findings report can still hold actionable
- * suggestion/nitpick/note entries. Returns 0 when absent.
+ * suggestion/nitpick/note entries. Returns undefined when absent/unparseable,
+ * 0 when the section is present but empty.
  */
-export function publishedReviewOptionalCount(text: string): number {
+export function publishedReviewOptionalCount(text: string): number | undefined {
   const header = PUBLISHED_OPTIONAL_HEADER.exec(text);
-  if (!header) return 0;
+  if (!header) return undefined;
   const rest = text.slice(header.index + header[0].length);
   const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);
   const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;

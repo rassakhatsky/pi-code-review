@@ -153,8 +153,8 @@ describe("review todo persistence", () => {
   test("counts Optional feedback suggestions separately from Findings", () => {
     const report = "## Findings\n\n`No issues found. Checked for bugs and AGENTS.md compliance.`\n\n## Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test\n\n2. suggestion (non-blocking): match the choice exactly";
     expect(publishedReviewOptionalCount(report)).toBe(2);
-    expect(publishedReviewOptionalCount("## Findings\n\n1. issue (blocking): a")).toBe(0);
-    expect(publishedReviewOptionalCount("## Code overview\nsummary")).toBe(0);
+    expect(publishedReviewOptionalCount("## Findings\n\n1. issue (blocking): a")).toBeUndefined();
+    expect(publishedReviewOptionalCount("## Code overview\nsummary")).toBeUndefined();
     expect(publishedReviewOptionalCount("## Optional feedback\n\nNo suggestions.")).toBe(0);
     expect(publishedReviewOptionalCount("**Optional feedback**\n\n1. nitpick (non-blocking): comma"))
       .toBe(1);

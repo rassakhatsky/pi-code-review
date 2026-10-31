@@ -2152,6 +2152,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           let fixOptionalOnly = false;
           if (completed.findingsCount === 0) {
             const optionalCount = publishedReviewOptionalCount(lastReport);
+            if (optionalCount === undefined) {
+              ctx.ui.notify("Could not parse Optional feedback; apply manually.", "warning");
+              return;
+            }
             if (optionalCount === 0) {
               ctx.ui.notify("Last review reported no findings to fix.", "info");
               return;
