@@ -1147,11 +1147,19 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       );
     }
 
-    // Truncated tail files are unreachable via review_diff; when the diff is
-    // also too large to inline, say so instead of silently stat-only coverage.
+    // Truncated tail files are unreachable via review_diff. When the diff is
+    // small enough to inline they are still covered; otherwise refuse rather
+    // than publish a green review with a blind spot.
     if (scope.changedFilesTruncated && scope.committedDiff === undefined) {
+      const total = scope.changedFiles.length + (scope.changedFilesTruncated ?? 0);
+      throw new Error(
+        `Branch touches ${total} files with a committed diff too large to inline; ` +
+        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} would have no diff coverage. Split the branch and review in parts.`,
+      );
+    }
+    if (scope.changedFilesTruncated) {
       ctx.ui.notify(
-        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} get diff-stat-only coverage; consider splitting the branch.`,
+        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} are covered by the inline diff only; consider splitting the branch.`,
         "warning",
       );
     }

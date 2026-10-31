@@ -3428,6 +3428,26 @@ describe("code review extension foreground lifecycle", () => {
     await finishReviewTurn(harness, context);
   });
 
+  test("refuses a large branch whose tail files would have no diff coverage", async () => {
+    const { repoRoot } = createReviewRepository();
+    runGit(repoRoot, "switch", "review-b");
+    for (let index = 0; index < 55; index += 1) {
+      writeFileSync(join(repoRoot, `bulk-${index}.txt`), `${"x".repeat(3000)} ${index}\n`);
+    }
+    runGit(repoRoot, "add", ".");
+    runGit(repoRoot, "commit", "-m", "bulk change");
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+
+    await command.handler("", context);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.appendedStates).toHaveLength(0);
+    expect(harness.notifications.at(-1)?.message).toContain("no diff coverage");
+  });
+
   test("resolves committed scope when local main advanced independently", async () => {
     const { repoRoot, mainSha } = createReviewRepository();
     runGit(repoRoot, "switch", "main");
