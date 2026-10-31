@@ -30,7 +30,7 @@ export type ReviewScope = {
 };
 
 const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
-const PR_CONTEXT_TIMEOUT_MS = 15_000;
+export const PR_CONTEXT_TIMEOUT_MS = 15_000;
 // Per-file review_diff calls cost one git spawn per file per lens; cap the
 // in-scope file list so very large branches cannot stall the review.
 const MAX_REVIEW_CHANGED_FILES = 50;
@@ -82,7 +82,7 @@ export function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSh
 
 type ReviewPrExecError = Error & { code?: unknown; signal?: unknown; stderr?: unknown; killed?: unknown };
 
-function prFailureReason(error: unknown, parseError?: unknown): string | undefined {
+export function prFailureReason(error: unknown, parseError?: unknown): string | undefined {
   if (error instanceof Error) {
     const execError = error as ReviewPrExecError;
     const stderr = typeof execError.stderr === "string" ? execError.stderr.trim() : "";
@@ -143,6 +143,21 @@ function resolveStaleMainRef(repoRoot: string): string {
   return "origin/main";
 }
 
+function countStaleMainCommits(repoRoot: string, ref: string): number | undefined {
+  // undefined on git failure; otherwise the parsed count (0 when up to date).
+  const result = spawnSync("git", ["rev-list", "--count", `main..${ref}`], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 120_000,
+    maxBuffer: 50 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (result.status !== 0) return undefined;
+  const count = Number(result.stdout.trim());
+  if (!Number.isInteger(count) || count < 0) return undefined;
+  return count;
+}
+
 export async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
   const branch = runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
   const mainSha = runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
@@ -168,19 +183,17 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
   let staleMainCommits: number | undefined;
   let staleMainRef: string | undefined;
   const staleMainUpstream = resolveStaleMainRef(repoRoot);
-  const staleMainCount = spawnSync("git", ["rev-list", "--count", `main..${staleMainUpstream}`], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    timeout: 120_000,
-    maxBuffer: 50 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  if (staleMainCount.status === 0) {
-    const count = Number(staleMainCount.stdout.trim());
-    if (Number.isInteger(count) && count > 0) {
-      staleMainCommits = count;
-      staleMainRef = staleMainUpstream.replace(/^refs\/remotes\//, "");
-    }
+  let staleCount = countStaleMainCommits(repoRoot, staleMainUpstream);
+  let staleRef = staleMainUpstream;
+  if (staleCount === undefined && staleMainUpstream !== "origin/main") {
+    // Configured upstream ref never fetched or pruned: fall back to the
+    // legacy origin/main check instead of silently losing the warning.
+    staleCount = countStaleMainCommits(repoRoot, "origin/main");
+    staleRef = "origin/main";
+  }
+  if (staleCount !== undefined && staleCount > 0) {
+    staleMainCommits = staleCount;
+    staleMainRef = staleRef.replace(/^refs\/remotes\//, "");
   }
 
   const prResult = prNumber !== undefined ? await collectPullRequestContext(repoRoot, prNumber) : undefined;

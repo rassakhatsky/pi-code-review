@@ -39,6 +39,7 @@ import {
   type ReviewTodoScope,
   type ReviewTodoState,
 } from "../internal/review-todos.ts";
+import { PR_CONTEXT_TIMEOUT_MS, prFailureReason } from "../internal/review-scope.ts";
 
 type Handler = (...args: unknown[]) => unknown;
 
@@ -459,6 +460,34 @@ describe("code review extension foreground lifecycle", () => {
 
     const prompt = await startReviewTurn(harness, "code-review", "", context, false);
     expect(prompt).toContain("WARNING: local main is 2 commits behind upstream/main");
+  });
+
+  test("falls back to origin/main when the configured upstream ref is missing", async () => {
+    // Upstream configured but never fetched: main@{upstream} resolves to a
+    // ref rev-list cannot count, so the stale-baseline warning must fall
+    // back to the legacy origin/main check instead of staying silent.
+    const { repoRoot } = createReviewRepository();
+    runGit(repoRoot, "switch", "main");
+    runGit(repoRoot, "switch", "-c", "remote-tip");
+    writeFileSync(join(repoRoot, "remote-1.txt"), "remote one\n");
+    runGit(repoRoot, "add", "remote-1.txt");
+    runGit(repoRoot, "commit", "-m", "remote one");
+    writeFileSync(join(repoRoot, "remote-2.txt"), "remote two\n");
+    runGit(repoRoot, "add", "remote-2.txt");
+    runGit(repoRoot, "commit", "-m", "remote two");
+    const originMainSha = runGit(repoRoot, "rev-parse", "HEAD");
+    runGit(repoRoot, "update-ref", "refs/remotes/origin/main", originMainSha);
+    runGit(repoRoot, "config", "remote.upstream.url", "https://example.com/upstream.git");
+    runGit(repoRoot, "config", "remote.upstream.fetch", "+refs/heads/*:refs/remotes/upstream/*");
+    runGit(repoRoot, "config", "branch.main.remote", "upstream");
+    runGit(repoRoot, "config", "branch.main.merge", "refs/heads/main");
+    runGit(repoRoot, "switch", "review-b");
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+    expect(prompt).toContain("WARNING: local main is 2 commits behind origin/main");
   });
 
   test("omits the stale-main warning when origin/main is absent", async () => {
@@ -884,6 +913,17 @@ describe("code review extension foreground lifecycle", () => {
     }
   });
 
+  test("names PR-context timeouts instead of reporting a bare signal", () => {
+    // A killed child here is our own execFile timeout; the branch pins the
+    // mapping so a reorder cannot regress it to `signal SIGTERM`.
+    expect(prFailureReason(Object.assign(new Error("Command failed"), { killed: true }))).toBe(
+      `timed out after ${PR_CONTEXT_TIMEOUT_MS}ms`,
+    );
+    expect(prFailureReason(Object.assign(new Error("x"), { killed: true, stderr: "auth failed\n" }))).toBe(
+      "auth failed",
+    );
+  });
+
   test("truncates long PR bodies for the review prompt", () => {
     const short = "x".repeat(100);
     expect(truncatePrBodyForPrompt(short)).toBe(short);
@@ -1094,6 +1134,34 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("Code overview (from full report):");
     expect(harness.sentMessages[0]).toContain("Adds auth middleware with new token pattern.");
     expect(harness.notifications.at(-1)?.message).toContain("keeps tail findings");
+  });
+
+  test("/code-review --fix omits the overview excerpt when the truncated report has none", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 2,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const longReport = `## Findings\n${"1. issue (blocking): fix the leak in module\n".repeat(300)}`;
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("truncated from");
+    expect(harness.sentMessages[0]).not.toContain("Code overview (from full report):");
+    expect(harness.sentMessages[0]).toContain("1. issue (blocking): fix the leak in module");
   });
 
   test("extracts the Code overview from suffixed and numbered report headings", () => {
