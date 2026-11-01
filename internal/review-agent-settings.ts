@@ -165,8 +165,8 @@ export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettin
   // Atomic temp-file + rename: a crash between truncate and write must never
   // leave an empty settings file behind.
   const tempPath = `${path}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
-  writeFileSync(tempPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
   try {
+    writeFileSync(tempPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
     renameSync(tempPath, path);
   } catch (error) {
     rmSync(tempPath, { force: true });
