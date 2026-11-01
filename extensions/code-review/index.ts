@@ -25,8 +25,8 @@ import {
   recordReviewTodoFailure,
   renderReviewTodo,
   findPublishedReviewFindingsHeader,
+  describePublishedReviewOptional,
   publishedReviewFindingsCount,
-  publishedReviewOptionalCount,
   restoreReviewTodoStateResult,
   reviewFindingsCount,
   reviewIntentMatches,
@@ -2159,27 +2159,26 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           let fixOptionalOnly = false;
           let fixIncludeOptional = false;
           if (completed.findingsCount === 0) {
-            const optionalCount = publishedReviewOptionalCount(lastReport);
+            const optional = describePublishedReviewOptional(lastReport);
             // Absent Optional section means no suggestions (workflow omits empty section).
-            // Present-but-unparsable (undefined with header) must not pose as empty.
-            if (optionalCount === undefined) {
-              if (/optional feedback/i.test(lastReport)) {
-                ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
-              } else {
-                ctx.ui.notify("Last review reported no findings to fix.", "info");
-              }
+            if (optional.kind === "absent") {
+              ctx.ui.notify("Last review reported no findings to fix.", "info");
               return;
             }
-            if (optionalCount === 0) {
+            if (optional.kind === "unparsable") {
+              ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
+              return;
+            }
+            if (optional.kind === "empty") {
               ctx.ui.notify("Optional feedback is present but has no actionable suggestions to apply; apply any remaining items manually.", "info");
               return;
             }
             // shortcut: non-UI cannot ask, so stop with an actionable message.
             if (!ctx.hasUI) {
-              ctx.ui.notify(`Last review reported no Findings, but ${optionalCount} suggestions in Optional feedback. Rerun with UI to apply them.`, "info");
+              ctx.ui.notify(`Last review reported no Findings, but ${optional.count} suggestions in Optional feedback. Rerun with UI to apply them.`, "info");
               return;
             }
-            const optionalChoice = await ctx.ui.select(`No Findings, ${optionalCount} suggestions in Optional feedback. Apply them?`, [
+            const optionalChoice = await ctx.ui.select(`No Findings, ${optional.count} suggestions in Optional feedback. Apply them?`, [
               "Apply suggestions",
               "Stop",
             ]);
@@ -2187,16 +2186,16 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             fixOptionalOnly = true;
           } else {
             // Findings and actionable Optional feedback coexist: let the user pick the fix scope, like the commit landing menu below.
-            const optionalCount = publishedReviewOptionalCount(lastReport);
-            if (optionalCount === undefined && /optional feedback/i.test(lastReport)) {
+            const optional = describePublishedReviewOptional(lastReport);
+            if (optional.kind === "unparsable") {
               ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
             }
-            if (optionalCount !== undefined && optionalCount > 0) {
+            if (optional.kind === "count" && optional.count > 0) {
               if (!ctx.hasUI) {
-                ctx.ui.notify(`${optionalCount} optional suggestions skipped; rerun with UI for Findings + optional.`, "info");
+                ctx.ui.notify(`${optional.count} optional suggestions skipped; rerun with UI for Findings + optional.`, "info");
               } else {
               const findingsOnlyOption = "Findings only";
-              const findingsAndOptionalOption = `Findings + optional (${optionalCount} suggestions)`;
+              const findingsAndOptionalOption = `Findings + optional (${optional.count} suggestions)`;
               const scopeChoice = await ctx.ui.select("What should review fixes cover?", [
                 findingsOnlyOption,
                 findingsAndOptionalOption,

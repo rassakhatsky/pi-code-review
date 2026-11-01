@@ -12,6 +12,7 @@ import {
   restoreReviewTodoStateResult,
   reviewFindingsCount,
   publishedReviewFindingsCount,
+  describePublishedReviewOptional,
   publishedReviewOptionalCount,
   reviewTodoStateNeedsPersistence,
   REVIEW_AGENT_NAMES,
@@ -176,6 +177,20 @@ describe("review todo persistence", () => {
     expect(publishedReviewOptionalCount("## Optional feedback\n\n1. note (non-blocking): context\n\n2. suggestion (non-blocking): act")).toBe(1);
     expect(publishedReviewOptionalCount("## Optional feedback\n\n**1. suggestion (non-blocking): a**\n\n**2. suggestion (non-blocking): b**")).toBe(2);
     expect(publishedReviewOptionalCount("## Optional feedback\n\nA suggestion was discussed here")).toBeUndefined();
+  });
+
+  test("distinguishes absent Optional feedback from present-but-unparsable", () => {
+    // Incidental prose mention must not pose as an unparsable section.
+    expect(describePublishedReviewOptional("## Findings\n\n`No issues found.`\n\n## Code overview\nOptional feedback was great"))
+      .toEqual({ kind: "absent" });
+    expect(describePublishedReviewOptional("## Findings\n\n1. issue (blocking): a"))
+      .toEqual({ kind: "absent" });
+    expect(describePublishedReviewOptional("## Optional feedback\n\nA suggestion was discussed here"))
+      .toEqual({ kind: "unparsable" });
+    expect(describePublishedReviewOptional("## Optional feedback\n\nNo suggestions."))
+      .toEqual({ kind: "empty" });
+    expect(describePublishedReviewOptional("## Optional feedback\n\n1. suggestion (non-blocking): act"))
+      .toEqual({ kind: "count", count: 1 });
   });
 
   test("reports malformed persisted scopes instead of treating them as missing", () => {
