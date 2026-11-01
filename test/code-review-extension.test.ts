@@ -1884,6 +1884,80 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).toContain("suggestion blocks and the concrete fix directions under Findings");
+    expect(harness.notifications.some((notification) => notification.message.includes("optional suggestions skipped"))).toBe(true);
+  });
+
+  test("/code-review --fix warns and stays Findings only when Optional is unparsable with Findings", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt\n\n## Optional feedback\n\nA suggestion was discussed here",
+    ]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    let asked = false;
+    context.ui.select = async (title: string) => {
+      asked = title.startsWith("What should review fixes cover?");
+      return "Leave fixes unstaged";
+    };
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(asked).toBe(false);
+    expect(harness.notifications.some((notification) => notification.message.includes("could not be parsed"))).toBe(true);
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("suggestion blocks and the concrete fix directions under Findings");
+  });
+
+  test("/code-review --fix skips scope menu when Optional is empty with Findings", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt\n\n## Optional feedback\n\nNo actionable suggestions.",
+    ]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    let scopeAsked = false;
+    context.ui.select = async () => {
+      return "Leave fixes unstaged";
+    };
+    const origSelect = context.ui.select;
+    context.ui.select = async (title: string, options?: string[]) => {
+      if (title.startsWith("What should review fixes cover?")) scopeAsked = true;
+      return origSelect(title, options as string[]);
+    };
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(scopeAsked).toBe(false);
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("suggestion blocks and the concrete fix directions under Findings");
   });
 
   test("runs the review in the foreground and finalizes after the matching prompt turn", async () => {
