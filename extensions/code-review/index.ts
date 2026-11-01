@@ -25,6 +25,7 @@ import {
   recordReviewTodoFailure,
   renderReviewTodo,
   findPublishedReviewFindingsHeader,
+  describePublishedReviewOptional,
   publishedReviewFindingsCount,
   restoreReviewTodoStateResult,
   reviewFindingsCount,
@@ -34,6 +35,7 @@ import {
   REVIEW_TODO_PARAMS,
   REVIEW_TODO_TOOL_NAME,
   REVIEW_AGENT_NAMES,
+  isRecord,
   type ReviewAgentName,
   type ReviewTodoMode,
   type ReviewTodoState,
@@ -189,10 +191,6 @@ type PendingReviewTodoPersistence = {
 type PreparedReview =
   | { kind: "skip"; message: string }
   | { kind: "review"; message: string; state: ReviewTodoState };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function diagnosticText(value: unknown): string | undefined {
   let text: string | undefined;
@@ -486,9 +484,6 @@ export function truncatePrBodyForPrompt(body: string): string {
 function formatReviewScope(scope: ReviewScope) {
   const changedFiles = scope.changedFiles.length > 0
     ? scope.changedFiles.map((file) => `- ${file}`).join("\n")
-      + (scope.changedFilesTruncated
-        ? `\n... and ${scope.changedFilesTruncated} more files (showing first ${scope.changedFiles.length}; included in the inline diff below and not callable through review_diff)`
-        : "")
     : "(none)";
 
   return [
@@ -1018,20 +1013,21 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       );
     }
 
-    // Truncated tail files are unreachable via review_diff. When the diff is
-    // small enough to inline they are still covered; otherwise refuse rather
-    // than publish a green review with a blind spot.
-    if (scope.changedFilesTruncated && scope.committedDiff === undefined) {
-      const total = scope.changedFiles.length + (scope.changedFilesTruncated ?? 0);
-      throw new Error(
-        `Branch touches ${total} files with a committed diff too large to inline; ` +
-        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} would have no diff coverage. Split the branch and review in parts.`,
+    if (scope.staleMainFailureReason && scope.staleMainCommits === undefined) {
+      ctx.ui.notify(
+        `Unable to verify local main freshness (${scope.staleMainFailureReason}); continuing without a stale-baseline warning.`,
+        "warning",
       );
     }
+
+    // Truncated tail files are unreachable via review_diff and invisible to
+    // fresh reviewer children, so refuse rather than publish a green review
+    // with a blind spot, even when the diff is small enough to inline.
     if (scope.changedFilesTruncated) {
-      ctx.ui.notify(
-        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} are covered by the inline diff only; consider splitting the branch.`,
-        "warning",
+      const total = scope.changedFiles.length + (scope.changedFilesTruncated ?? 0);
+      throw new Error(
+        `Branch touches ${total} files; ` +
+        `${scope.changedFilesTruncated} files beyond the first ${scope.changedFiles.length} would have no reviewer coverage. Split the branch and review in parts.`,
       );
     }
 
@@ -2023,6 +2019,42 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     retryPendingReviewTodoPersistence(ctx);
   });
 
+  const reviewHelpText = () => [
+    "/code-review [options]",
+    "",
+    "Review the committed diff of the current branch against local main.",
+    "Staged, unstaged, and untracked files are not reviewed.",
+    "",
+    "Options:",
+    "  (none)      Full review with all seven lenses",
+    "  --quick     Run only the code-reviewer lens",
+    "  --deep      Full reviewer set plus per-finding history lookups",
+    "  --full      Force a whole-diff re-review even when the diff is unchanged",
+    "  --nits      Include nitpick (non-blocking) feedback; dropped by default",
+    "  --pr <n>    Add PR #n title/body as author-intent context (uses gh)",
+    "  --fix       Apply fixes from the last completed review; run alone",
+    "  --help      Show this help",
+    "",
+    "Examples:",
+    "  /code-review",
+    "  /code-review --quick --nits",
+    "  /code-review --pr 123",
+    "  /code-review --fix",
+  ].join("\n");
+
+  const reviewOneHelpText = () => [
+    "/code-review-one <agent>",
+    "",
+    "Run one named review agent against the committed diff of the current branch",
+    "against local main.",
+    "",
+    "Agents:",
+    ...REVIEW_AGENT_SPECS.map((spec) => `  ${spec.name} — ${spec.description}`),
+    "",
+    "Example: /code-review-one code-reviewer",
+    "Run /code-review --help for the full review options.",
+  ].join("\n");
+
   const registerReviewCommand = (name: "code-review" | "code-review-one") => {
     pi.registerCommand(name, {
       description: name === "code-review"
@@ -2035,6 +2067,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         let deepReview = false;
         let fixReview = false;
         let prNumber: number | undefined;
+        const requestedHelp = name === "code-review"
+          ? args.trim().split(/\s+/).includes("--help")
+          : args.trim() === "--help";
+        if (requestedHelp) {
+          ctx.ui.notify(name === "code-review" ? reviewHelpText() : reviewOneHelpText(), "info");
+          return;
+        }
         if (name === "code-review") {
           const tokens = args.trim().split(/\s+/).filter((token) => token.length > 0);
           const unknownTokens: string[] = [];
@@ -2074,7 +2113,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             unknownTokens.push(token);
           }
           if (unknownTokens.length > 0) {
-            ctx.ui.notify("/code-review accepts only --quick, --deep, --full, --nits, --fix, and --pr <n>; it reviews the current branch against local main.", "warning");
+            ctx.ui.notify("/code-review accepts only --quick, --deep, --full, --nits, --fix, --pr <n>, and --help; it reviews the current branch against local main.", "warning");
             return;
           }
           if (fixReview && (quickReview || deepReview || fullReview || nitsReview || prNumber !== undefined)) {
@@ -2105,17 +2144,66 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             ctx.ui.notify("No completed review to fix; run /code-review first.", "warning");
             return;
           }
-          if (completed.findingsCount === 0) {
-            ctx.ui.notify("Last review reported no findings to fix.", "info");
-            return;
-          }
           const fixScope = completed.scope;
           // A fresh or compacted session has no report in model context;
           // refuse rather than let fix mode guess from the checklist alone.
           const lastReport = lastAssistantMessageBeforeLatestTodo(ctx);
           if (lastReport === undefined) {
+            if (completed.findingsCount === 0) {
+              ctx.ui.notify("Last review reported no findings to fix.", "info");
+              return;
+            }
             ctx.ui.notify("No published review report found in this session; rerun /code-review before --fix.", "warning");
             return;
+          }
+          let fixOptionalOnly = false;
+          let fixIncludeOptional = false;
+          if (completed.findingsCount === 0) {
+            const optional = describePublishedReviewOptional(lastReport);
+            // Absent Optional section means no suggestions (workflow omits empty section).
+            if (optional.kind === "absent") {
+              ctx.ui.notify("Last review reported no findings to fix.", "info");
+              return;
+            }
+            if (optional.kind === "unparsable") {
+              ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
+              return;
+            }
+            if (optional.kind === "empty") {
+              ctx.ui.notify("Optional feedback is present but has no actionable suggestions to apply; apply any remaining items manually.", "info");
+              return;
+            }
+            // shortcut: non-UI cannot ask, so stop with an actionable message.
+            if (!ctx.hasUI) {
+              ctx.ui.notify(`Last review reported no Findings, but ${optional.count} suggestions in Optional feedback. Rerun with UI to apply them.`, "info");
+              return;
+            }
+            const optionalChoice = await ctx.ui.select(`No Findings, ${optional.count} suggestions in Optional feedback. Apply them?`, [
+              "Apply suggestions",
+              "Stop",
+            ]);
+            if (optionalChoice !== "Apply suggestions") return;
+            fixOptionalOnly = true;
+          } else {
+            // Findings and actionable Optional feedback coexist: let the user pick the fix scope, like the commit landing menu below.
+            const optional = describePublishedReviewOptional(lastReport);
+            if (optional.kind === "unparsable") {
+              ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
+            }
+            if (optional.kind === "count" && optional.count > 0) {
+              if (!ctx.hasUI) {
+                ctx.ui.notify(`${optional.count} optional suggestions skipped; rerun with UI for Findings + optional.`, "info");
+              } else {
+              const findingsOnlyOption = "Findings only";
+              const findingsAndOptionalOption = `Findings + optional (${optional.count} suggestions)`;
+              const scopeChoice = await ctx.ui.select("What should review fixes cover?", [
+                findingsOnlyOption,
+                findingsAndOptionalOption,
+              ]);
+              if (scopeChoice === undefined) return;
+              fixIncludeOptional = scopeChoice === findingsAndOptionalOption;
+              }
+            }
           }
           const fixReportTruncated = lastReport.length > MAX_FIX_REPORT_CHARS;
           // Findings live at the end of the report; keep the tail so no
@@ -2135,13 +2223,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           if (ctx.hasUI) {
             const fixCommitChoice = await ctx.ui.select("How should review fixes land?", [
               "Leave fixes unstaged",
-              "Commit each fix as you go (one commit per Finding)",
+              "Commit each fix as you go (one commit per fix)",
             ]);
             if (fixCommitChoice === undefined) return;
             fixCommitPerFinding = fixCommitChoice.startsWith("Commit each fix");
           }
           const fixCommitInstruction = fixCommitPerFinding
-            ? "Commit each Finding as you fix it: immediately after a finding's fix is in place, create one commit for it before starting the next one. Use the finding's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings alike, dropping any list marker or bold wrapping) as the commit message. Commit only that finding's hunks when they are separable; when two findings share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave non-Finding edits (Optional-feedback suggestions) unstaged. Report each commit SHA and message, and every finding left uncommitted with the reason; never fold or drop a finding silently. Re-run the targeted checks after each per-Finding commit so every commit is verified on its own, not just the combined tree."
+            ? fixOptionalOnly
+              ? "Commit each suggestion as you fix it: immediately after a suggestion's fix is in place, create one commit for it before starting the next one. Use the suggestion's subject (text after the leading `<label> (non-blocking):` prefix, dropping any list marker or bold wrapping) as the commit message. Commit only that suggestion's hunks when they are separable; when two suggestions share one hunk, fix and commit them together and say so. Leave non-suggestion edits unstaged. Report each commit SHA and message, and every suggestion left uncommitted with the reason; never fold or drop a suggestion silently. Re-run the targeted checks after each per-suggestion commit so every commit is verified on its own, not just the combined tree."
+              : fixIncludeOptional
+                ? "Commit each Finding or suggestion as you fix it: immediately after a Finding's or suggestion's fix is in place, create one commit for it before starting the next one. Use the item's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings plus `suggestion` and `nitpick` entries alike, dropping any list marker or bold wrapping) as the commit message. Commit only that item's hunks when they are separable; when two items share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave unrelated edits unstaged. Report each commit SHA and message, and every finding or suggestion left uncommitted with the reason; never fold or drop an item silently. Re-run the targeted checks after each per-item commit so every commit is verified on its own, not just the combined tree."
+                : "Commit each Finding as you fix it: immediately after a finding's fix is in place, create one commit for it before starting the next one. Use the finding's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings alike, dropping any list marker or bold wrapping) as the commit message. Commit only that finding's hunks when they are separable; when two findings share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave non-Finding edits (Optional-feedback suggestions) unstaged. Report each commit SHA and message, and every finding left uncommitted with the reason; never fold or drop a finding silently. Re-run the targeted checks after each per-Finding commit so every commit is verified on its own, not just the combined tree."
             : "Keep fixes unstaged; do not commit.";
           const fixMessage = [
             "[pi-code-review] Apply review fixes.",
@@ -2149,7 +2241,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             `Changed files: ${fixScope.changedFiles.join(", ")}.`,
             "Last published review report (authoritative; apply only fixes validated here):",
             fixReport,
-            `Apply each validated fix from the last completed review report (suggestion blocks and the concrete fix directions under Findings) to the working tree. ${fixCommitInstruction}`,
+            `Apply each validated fix from the last completed review report (${fixOptionalOnly ? "suggestion blocks under Optional feedback" : fixIncludeOptional ? "Findings and the suggestion blocks under Optional feedback" : "suggestion blocks and the concrete fix directions under Findings"}) to the working tree. ${fixCommitInstruction}`,
             "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
             fixCommitPerFinding
               ? "Review the result with plain `git diff` (unstaged leftovers) and `git log` (fix commits) before finishing."
