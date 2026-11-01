@@ -610,6 +610,42 @@ describe("code review extension foreground lifecycle", () => {
     expect(prompt).toContain("C scope");
   });
 
+  test("falls back to a full review when the last reviewed head was pruned", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const mergeBase = runGit(repoRoot, "merge-base", "main", "HEAD");
+    const previousChangedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+
+    writeFileSync(join(repoRoot, "c.txt"), "C scope\n");
+    runGit(repoRoot, "add", "c.txt");
+    runGit(repoRoot, "commit", "-m", "review C change");
+
+    // A pruned or rewritten old HEAD no longer resolves, so the incremental
+    // diff must fall back to a full review instead of killing the run.
+    const prunedHead = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+    const base = createReviewTodoState("full", undefined, {
+      repoRoot,
+      mainSha,
+      headSha: prunedHead,
+      mergeBase,
+      changedFiles: previousChangedFiles,
+    }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+    expect(prompt).not.toContain("BEGIN NEW COMMITS DIFF");
+    expect(prompt).toContain("Review mode: full");
+  });
+
   test("re-runs a plain review after a prior --nits review on the same diff", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
