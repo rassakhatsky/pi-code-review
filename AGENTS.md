@@ -5,11 +5,14 @@ This is a Pi package that provides `/code-review` and `/code-review-one` command
 ## Quick Start
 
 ```bash
+bun install
+
 # Typecheck the project
 bun run typecheck
 
 # Run tests
 bun test
+bun run test:fast  # Same suite, scaled timeouts for quick iteration
 
 # Check what gets packed
 bun run pack-check
@@ -18,7 +21,11 @@ bun run pack-check
 ## Architecture
 
 - **`extensions/`**: Contains the Pi extension commands (e.g., `/code-review` and `/code-review-one`).
+  - Entry: `extensions/code-review/index.ts`, spec: `extensions/code-review/SPEC.md`
 - **`internal/`**: Contains internal logic or utilities.
+- **`test/`**: Bun tests (`*.test.ts` + `fixtures/`)
+- **`specs/`**: Workflow/guard/reviewer specs
+- **`scripts/`**: Manual eval helpers (`eval-review.sh`)
 
 ## Development
 
