@@ -100,12 +100,12 @@ describe("review scope stale-main failure", () => {
     }
   });
 
-  test("still throws on ordinary git failures instead of silently degrading", () => {
+  test("still throws on ordinary git failures instead of silently degrading", async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
     try {
       const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
       git("init", "-b", "main");
-      expect(() => collectCommittedDiff(root, ["diff", "deadbeef..cafef00d"])).toThrow();
+      await expect(collectCommittedDiff(root, ["diff", "deadbeef..cafef00d"])).rejects.toThrow();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

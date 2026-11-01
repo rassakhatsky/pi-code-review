@@ -1068,7 +1068,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       ) {
         // A pruned or rewritten old HEAD must not kill the review; fall back to a full review.
         try {
-          const incremental = collectCommittedDiff(repoRoot, ["diff", `${previousScope.headSha}..${scope.headSha}`]);
+          const incremental = await collectCommittedDiff(repoRoot, ["diff", `${previousScope.headSha}..${scope.headSha}`]);
           scope = {
             ...scope,
             newCommitsOnly: true,
