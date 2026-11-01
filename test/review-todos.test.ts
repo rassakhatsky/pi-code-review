@@ -129,6 +129,7 @@ describe("review todo persistence", () => {
     expect(publishedReviewFindingsCount(report("- **issue (blocking):** a"))).toBe(1);
     expect(publishedReviewFindingsCount(report("issue (blocking): a\n\ntodo (non-blocking): b"))).toBe(2);
     expect(publishedReviewFindingsCount(report("**issue (blocking):** a"))).toBe(1);
+    expect(publishedReviewFindingsCount("## Findings\n\n**1. issue (blocking): a**\n\n**2. todo (non-blocking): b**")).toBe(2);
     expect(publishedReviewFindingsCount("## Findings (2 blocking)\n\n1. issue (blocking): a\n\n2. todo (non-blocking): b")).toBe(2);
     expect(publishedReviewFindingsCount("## Findings: 2 issues\n\n1. issue (blocking): a\n\n2. todo (non-blocking): b")).toBe(2);
     expect(publishedReviewFindingsCount("**Findings (1)**\n\n1. issue (blocking): a")).toBe(1);
@@ -167,6 +168,7 @@ describe("review todo persistence", () => {
     expect(publishedReviewOptionalCount("## Optional feedback\n\nNo actionable suggestions.")).toBe(0);
     expect(publishedReviewOptionalCount("## Optional feedback\n\n1. note (non-blocking): context that needs no action")).toBe(0);
     expect(publishedReviewOptionalCount("## Optional feedback\n\n1. note (non-blocking): context\n\n2. suggestion (non-blocking): act")).toBe(1);
+    expect(publishedReviewOptionalCount("## Optional feedback\n\n**1. suggestion (non-blocking): a**\n\n**2. suggestion (non-blocking): b**")).toBe(2);
   });
 
   test("reports malformed persisted scopes instead of treating them as missing", () => {
