@@ -559,6 +559,22 @@ function resolveRepoRoot(cwd: string) {
   }
 }
 
+function readCurrentFixBaseline(repoRoot: string): { headSha?: string; mainSha?: string } {
+  let headSha: string | undefined;
+  let mainSha: string | undefined;
+  try {
+    headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim() || undefined;
+  } catch {
+    headSha = undefined;
+  }
+  try {
+    mainSha = execFileSync("git", ["rev-parse", "--verify", "refs/heads/main^{commit}"], { cwd: repoRoot, encoding: "utf8" }).trim() || undefined;
+  } catch {
+    mainSha = undefined;
+  }
+  return { headSha, mainSha };
+}
+
 function ensureGitExclude(repoRoot: string) {
   try {
     const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8" }).trim();
@@ -2163,6 +2179,19 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             return;
           }
           const fixScope = completed.scope;
+          // The report describes the pinned review HEAD. Refuse to fix when
+          // the branch or local main moved since, so validated fixes never
+          // land on code the report did not describe.
+          const fixRepoRoot = fixScope.repoRoot ?? resolveRepoRoot(ctx.cwd);
+          const fixBaseline = readCurrentFixBaseline(fixRepoRoot);
+          if (fixBaseline.headSha !== undefined && fixBaseline.headSha !== fixScope.headSha) {
+            ctx.ui.notify(`HEAD moved since the last review (reviewed ${fixScope.headSha}, now ${fixBaseline.headSha}); rerun /code-review before --fix.`, "warning");
+            return;
+          }
+          if (fixBaseline.mainSha !== undefined && fixBaseline.mainSha !== fixScope.mainSha) {
+            ctx.ui.notify(`Local main moved since the last review (reviewed ${fixScope.mainSha}, now ${fixBaseline.mainSha}); rerun /code-review before --fix.`, "warning");
+            return;
+          }
           // A fresh or compacted session has no report in model context;
           // refuse rather than let fix mode guess from the checklist alone.
           const lastReport = lastAssistantMessageBeforeLatestTodo(ctx);

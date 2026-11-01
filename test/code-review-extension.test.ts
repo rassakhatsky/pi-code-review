@@ -1148,6 +1148,36 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("close the file handle in a.txt");
   });
 
+  test("/code-review --fix refuses when HEAD moved since the review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const reviewedHead = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha: reviewedHead, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    writeFileSync(join(repoRoot, "c.txt"), "new work\n");
+    runGit(repoRoot, "add", "c.txt");
+    runGit(repoRoot, "commit", "-m", "post-review change");
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt",
+    ]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("HEAD moved since the last review"))).toBe(true);
+  });
+
   test("/code-review --fix selector commits each finding as it is fixed", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
