@@ -32,7 +32,7 @@ export type ReviewScope = {
 };
 
 const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
-const REVIEW_SCOPE_GIT_MAX_BUFFER = 50 * 1024 * 1024;
+export const REVIEW_SCOPE_GIT_MAX_BUFFER = 50 * 1024 * 1024;
 export const PR_CONTEXT_TIMEOUT_MS = 15_000;
 // Per-file review_diff calls cost one git spawn per file per lens; cap the
 // in-scope file list so very large branches cannot stall the review.
@@ -49,20 +49,21 @@ async function runGitScopeCommand(cwd: string, args: string[], trimOutput = true
   return trimOutput ? stdout.trim() : stdout;
 }
 
-export async function collectCommittedDiff(cwd: string, args: string[]) {
+export async function collectCommittedDiff(cwd: string, args: string[], options?: { maxBuffer?: number }) {
+  const maxBuffer = options?.maxBuffer ?? REVIEW_SCOPE_GIT_MAX_BUFFER;
   let output: Buffer;
   try {
     ({ stdout: output } = await execFileAsync("git", args, {
       cwd,
       timeout: 120_000,
-      maxBuffer: REVIEW_SCOPE_GIT_MAX_BUFFER,
+      maxBuffer,
       encoding: "buffer",
     }));
   } catch (error) {
     // Huge diffs exceed the spawn buffer; degrade to per-file review_diff
     // instead of failing the whole review.
     if (error instanceof Error && (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-      return { committedDiff: undefined, committedDiffBytes: REVIEW_SCOPE_GIT_MAX_BUFFER + 1 };
+      return { committedDiff: undefined, committedDiffBytes: maxBuffer + 1 };
     }
     const stderr = error instanceof Error && "stderr" in error
       ? String((error as { stderr?: unknown }).stderr ?? "").trim()

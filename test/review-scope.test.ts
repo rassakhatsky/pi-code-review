@@ -100,6 +100,29 @@ describe("review scope stale-main failure", () => {
     }
   });
 
+  test("degrades to per-file review when the diff exceeds the spawn buffer", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      const sha0 = git("rev-parse", "HEAD");
+      writeFileSync(join(root, "large.txt"), `${"large line\n".repeat(1000)}`);
+      git("add", "large.txt");
+      git("commit", "-m", "large");
+      const sha1 = git("rev-parse", "HEAD");
+      const result = await collectCommittedDiff(root, ["diff", `${sha0}..${sha1}`], { maxBuffer: 1024 });
+      expect(result.committedDiff).toBeUndefined();
+      expect(result.committedDiffBytes).toBeGreaterThan(1024);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("still throws on ordinary git failures instead of silently degrading", async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
     try {
