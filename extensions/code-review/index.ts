@@ -2188,6 +2188,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           } else if (ctx.hasUI) {
             // Findings and actionable Optional feedback coexist: let the user pick the fix scope, like the commit landing menu below.
             const optionalCount = publishedReviewOptionalCount(lastReport);
+            if (optionalCount === undefined && /optional feedback/i.test(lastReport)) {
+              ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
+            }
             if (optionalCount !== undefined && optionalCount > 0) {
               const findingsOnlyOption = "Findings only";
               const findingsAndOptionalOption = `Findings + optional (${optionalCount} suggestions)`;
