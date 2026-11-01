@@ -712,7 +712,7 @@ const PUBLISHED_OPTIONAL_HEADER = new RegExp(
  * Optional-feedback actionable count for `--fix`. Findings track issue/todo
  * only, so a zero-Findings report can still hold suggestion/nitpick entries.
  * `note` entries are context only and never counted. Returns undefined when
- * absent, 0 when the section is present but has no actionable entries.
+ * absent or present-but-unparsable, 0 when the section is present but has no actionable entries.
  */
 export function publishedReviewOptionalCount(text: string): number | undefined {
   const header = PUBLISHED_OPTIONAL_HEADER.exec(text);
