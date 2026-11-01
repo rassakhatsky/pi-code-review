@@ -165,6 +165,8 @@ describe("review todo persistence", () => {
     expect(publishedReviewOptionalCount("**Optional feedback** (2 non-blocking)\n\n1. suggestion (non-blocking): a\n\n2. suggestion (non-blocking): b"))
       .toBe(2);
     expect(publishedReviewOptionalCount("## Optional feedback\n\nNo actionable suggestions.")).toBe(0);
+    expect(publishedReviewOptionalCount("## Optional feedback\n\n1. note (non-blocking): context that needs no action")).toBe(0);
+    expect(publishedReviewOptionalCount("## Optional feedback\n\n1. note (non-blocking): context\n\n2. suggestion (non-blocking): act")).toBe(1);
   });
 
   test("reports malformed persisted scopes instead of treating them as missing", () => {

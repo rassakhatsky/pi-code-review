@@ -709,10 +709,10 @@ const PUBLISHED_OPTIONAL_HEADER = new RegExp(
 );
 
 /**
- * Optional-feedback suggestion count for `--fix`. Findings track
- * issue/todo only, so a zero-Findings report can still hold actionable
- * suggestion/nitpick/note entries. Returns undefined when absent, 0 when the
- * section is present but has no actionable entries.
+ * Optional-feedback actionable count for `--fix`. Findings track issue/todo
+ * only, so a zero-Findings report can still hold suggestion/nitpick entries.
+ * `note` entries are context only and never counted. Returns undefined when
+ * absent, 0 when the section is present but has no actionable entries.
  */
 export function publishedReviewOptionalCount(text: string): number | undefined {
   const header = PUBLISHED_OPTIONAL_HEADER.exec(text);
@@ -720,7 +720,7 @@ export function publishedReviewOptionalCount(text: string): number | undefined {
   const rest = text.slice(header.index + header[0].length);
   const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);
   const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
-  const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:suggestion|nitpick|note)\b[ \t]*\(non-blocking\)/gim);
+  const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:suggestion|nitpick)\b[ \t]*\(non-blocking\)/gim);
   return entries?.length ?? 0;
 }
 
