@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -210,6 +210,28 @@ describe("review agent settings", () => {
       model: "inherit",
       thinking: "off",
     });
+  });
+
+  test("leaves no temp files behind and replaces atomically", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    writeReviewSettingsFile(repoRoot, { reviewer: { model: "a/model" } });
+    const filePath = join(repoRoot, ".pi", "code-review-settings.json");
+    const before = statSync(filePath).ino;
+    writeReviewSettingsFile(repoRoot, { reviewer: { model: "b/model" } });
+    expect(readReviewSettingsFile(repoRoot)).toEqual({ reviewer: { model: "b/model" } });
+    expect(readdirSync(join(repoRoot, ".pi")).filter((file) => file.includes(".tmp-"))).toEqual([]);
+    // Atomic replace uses a fresh inode; direct truncate-write would keep it.
+    expect(statSync(filePath).ino).not.toBe(before);
+  });
+
+  test("cleans up temp and throws when the atomic rename fails", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    const filePath = join(repoRoot, ".pi", "code-review-settings.json");
+    mkdirSync(filePath);
+    expect(() => writeReviewSettingsFile(repoRoot, { reviewer: { model: "m" } })).toThrow();
+    expect(readdirSync(join(repoRoot, ".pi")).filter((file) => file.includes(".tmp-"))).toEqual([]);
+    rmSync(filePath, { recursive: true, force: true });
   });
 
   test("reports where the settings came from", () => {
