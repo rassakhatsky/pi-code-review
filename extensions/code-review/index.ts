@@ -2153,8 +2153,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           if (completed.findingsCount === 0) {
             const optionalCount = publishedReviewOptionalCount(lastReport);
             // Absent Optional section means no suggestions (workflow omits empty section).
+            // Present-but-unparsable (undefined with header) must not pose as empty.
             if (optionalCount === undefined) {
-              ctx.ui.notify("Last review reported no findings to fix.", "info");
+              if (lastReport.includes("Optional feedback")) {
+                ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
+              } else {
+                ctx.ui.notify("Last review reported no findings to fix.", "info");
+              }
               return;
             }
             if (optionalCount === 0) {

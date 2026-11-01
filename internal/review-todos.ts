@@ -690,7 +690,7 @@ export function publishedReviewFindingsCount(text: string): number | undefined {
   const header = findPublishedReviewFindingsHeader(text);
   if (!header) return undefined;
   const rest = text.slice(header.index + header[0].length);
-  const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);
+  const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\((?:blocking|non-blocking)\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
   const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
   const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:issue|todo)\b[ \t]*\((?:blocking|non-blocking)\)/gim);
   if (entries) return entries.length;
@@ -718,10 +718,16 @@ export function publishedReviewOptionalCount(text: string): number | undefined {
   const header = PUBLISHED_OPTIONAL_HEADER.exec(text);
   if (!header) return undefined;
   const rest = text.slice(header.index + header[0].length);
-  const nextHeader = /^(?:#{1,6}[ \t]+|\*\*[^*\n]+\*\*[ \t]*$)/m.exec(rest);
+  // shortcut: a fully-bolded entry line must not serve as the section terminator.
+  const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\(non-blocking\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
   const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
   const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:suggestion|nitpick)\b[ \t]*\(non-blocking\)/gim);
-  return entries?.length ?? 0;
+  if (entries) return entries.length;
+  // Explicit empty signal means present-but-empty. Otherwise a suggestion-like
+  // line that failed to parse is unknown, not empty; truly empty prose stays 0.
+  if (/\b(?:none|no\s+(?:actionable\s+)?(?:suggestions?|comments?|notes?|items?))\b/i.test(section)) return 0;
+  if (/\b(?:suggestion|nitpick)\b/i.test(section)) return undefined;
+  return 0;
 }
 
 function reviewTodoIcon(status: ReviewTodoStatus): string {
