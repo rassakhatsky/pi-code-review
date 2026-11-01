@@ -1824,6 +1824,41 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages).toHaveLength(0);
   });
 
+  test("/code-review --fix cancel at the landing menu after accepting scope dispatches nothing", async () => {
+    for (const report of [
+      "## Findings\n\n`No issues found.`\n\n## Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test",
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt\n\n## Optional feedback\n\n1. suggestion (non-blocking): rename for clarity",
+    ]) {
+      const { repoRoot } = createReviewRepository();
+      const mainSha = runGit(repoRoot, "rev-parse", "main");
+      const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+      const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+        .split("\0")
+        .filter((file) => file.length > 0);
+      const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+      const completed = finalizeReviewTodoState({
+        ...base,
+        findingsCount: report.startsWith("## Findings\n\n`No") ? 0 : 1,
+        items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+      }, 456);
+      const harness = createExtensionHarness(completed);
+      const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async (title: string, options: string[]) => {
+        if (title.startsWith("No Findings")) return "Apply suggestions";
+        if (title.startsWith("What should review fixes cover?")) return options[1];
+        return undefined;
+      };
+      await harness.lifecycle.get("session_start")?.(undefined, context);
+
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+      await command.handler("--fix", context);
+
+      expect(harness.sentMessages).toHaveLength(0);
+    }
+  });
+
   test("/code-review --fix headless with Findings and Optional stays Findings only", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
