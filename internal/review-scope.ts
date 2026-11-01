@@ -183,9 +183,14 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
   const scopedChangedFiles = changedFilesTruncated > 0
     ? changedFiles.slice(0, MAX_REVIEW_CHANGED_FILES)
     : changedFiles;
-  const { committedDiff, committedDiffBytes } = scopedChangedFiles.length > 0
-    ? collectCommittedDiff(repoRoot, ["diff", baseline])
-    : { committedDiff: "", committedDiffBytes: 0 };
+  // shortcut: refusal is unconditional when truncated, so never buffer the
+  // full diff first; a huge branch would waste memory or throw maxBuffer
+  // instead of reaching the clean reviewer-coverage refusal.
+  const { committedDiff, committedDiffBytes } = changedFilesTruncated > 0
+    ? { committedDiff: undefined, committedDiffBytes: 0 }
+    : scopedChangedFiles.length > 0
+      ? collectCommittedDiff(repoRoot, ["diff", baseline])
+      : { committedDiff: "", committedDiffBytes: 0 };
 
   let staleMainCommits: number | undefined;
   let staleMainRef: string | undefined;
