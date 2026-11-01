@@ -20,6 +20,63 @@ describe("review scope stale-main failure", () => {
     expect(staleMainFailureReason("not an error")).toBeUndefined();
   });
 
+  test("falls back to origin/main when the configured upstream ref is uncountable", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      const sha0 = git("rev-parse", "HEAD");
+      writeFileSync(join(root, "ahead.txt"), "ahead\n");
+      git("add", "ahead.txt");
+      git("commit", "-m", "ahead");
+      const sha1 = git("rev-parse", "HEAD");
+      git("update-ref", "refs/remotes/origin/main", sha1);
+      git("reset", "--hard", sha0);
+      git("config", "branch.main.remote", "origin");
+      git("config", "branch.main.merge", "refs/heads/nonexistent");
+      git("switch", "-c", "review-b");
+      writeFileSync(join(root, "b.txt"), "B scope\n");
+      git("add", "b.txt");
+      git("commit", "-m", "review B change");
+
+      const scope = await resolveReviewScope(root);
+      expect(scope.staleMainCommits).toBe(1);
+      expect(scope.staleMainRef).toBe("origin/main");
+      expect(scope.staleMainFailureReason).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("still completes PR context when stale checks fail", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      git("switch", "-c", "review-b");
+      writeFileSync(join(root, "b.txt"), "B scope\n");
+      git("add", "b.txt");
+      git("commit", "-m", "review B change");
+
+      const scope = await resolveReviewScope(root, 123);
+      expect(scope.prNumber).toBe(123);
+      expect(scope.staleMainCommits).toBeUndefined();
+      expect(typeof scope.staleMainFailureReason).toBe("string");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("sets the failure reason when the stale-baseline ref cannot be counted", async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
     try {
