@@ -1465,6 +1465,39 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.at(-1)?.message).toContain("no actionable suggestions");
   });
 
+  test("/code-review --fix reports present-but-unparsable Optional feedback", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 0,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const report = "## Findings\n\n`No issues found.`\n\n## Optional feedback\n\nA suggestion was discussed here";
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    let asked = false;
+    context.ui.select = async () => {
+      asked = true;
+      return "Apply suggestions";
+    };
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(asked).toBe(false);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.at(-1)?.message).toContain("could not be parsed");
+  });
+
   test("/code-review --fix does not offer notes as actionable Optional suggestions", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
