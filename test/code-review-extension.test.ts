@@ -509,6 +509,16 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.some((notification) => notification.message.includes("Unable to verify local main freshness"))).toBe(true);
   });
 
+  test("omits the freshness warning when stale-main verification succeeds", async () => {
+    const { repoRoot, mainSha } = createReviewRepository();
+    runGit(repoRoot, "update-ref", "refs/remotes/origin/main", mainSha);
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context, false);
+    expect(harness.notifications.some((notification) => notification.message.includes("Unable to verify local main freshness"))).toBe(false);
+  });
+
   test("skips an unchanged completed review and reports how many findings stand", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
