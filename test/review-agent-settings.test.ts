@@ -39,7 +39,7 @@ describe("review agent settings", () => {
     );
 
     expect(markdown).toContain('model: "github-copilot/gpt-5.6-luna"');
-    expect(markdown).toContain("tools: read, grep, find, ls, review_diff");
+    expect(markdown).toContain("tools: read, grep, find, ls, bash, review_diff");
     expect(markdown).toContain('thinking: "xhigh"');
     expect(markdown).toContain('subagentOnlyExtensions: "/repo/internal/review-git-scope-guard.ts"');
   });

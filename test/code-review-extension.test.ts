@@ -2491,7 +2491,7 @@ describe("code review extension foreground lifecycle", () => {
         expect(content).toContain(`name: ${agentFile.slice(0, -3)}`);
         expect(content).toContain('model: "test-review-model"');
         expect(content).toContain('thinking: "high"');
-        expect(content).toContain("tools: read, grep, find, ls, review_diff");
+        expect(content).toContain("tools: read, grep, find, ls, bash, review_diff");
         expect(content).toContain(`subagentOnlyExtensions: ${JSON.stringify(bridgePath)}`);
       }
 
