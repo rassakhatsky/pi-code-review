@@ -83,8 +83,12 @@ export function formatReviewDiffSize(bytes: number): string {
   return bytes > MAX_INLINE_REVIEW_DIFF_BYTES ? `over ${MAX_INLINE_REVIEW_DIFF_BYTES} bytes` : `${bytes} bytes`;
 }
 
-export function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSha"> & { changedFiles: readonly string[] }): string {
+export function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSha"> & { changedFiles: readonly string[]; branch?: string; mergeBase?: string }): string {
   return createHash("sha256")
+    .update(scope.branch ?? "")
+    .update("\0")
+    .update(scope.mergeBase ?? "")
+    .update("\0")
     .update(scope.mainSha)
     .update("\0")
     .update(scope.headSha)

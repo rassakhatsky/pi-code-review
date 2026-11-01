@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectCommittedDiff, formatReviewDiffSize, resolveReviewScope, REVIEW_INLINE_DIFF_MAX_BUFFER, staleMainFailureReason } from "../internal/review-scope.ts";
+import { collectCommittedDiff, formatReviewDiffSize, resolveReviewScope, REVIEW_INLINE_DIFF_MAX_BUFFER, reviewScopeIdentity, staleMainFailureReason } from "../internal/review-scope.ts";
 
 function errorWith(props: Record<string, unknown>, message = "git failed"): Error {
   return Object.assign(new Error(message), props);
@@ -161,5 +161,12 @@ describe("review scope stale-main failure", () => {
     expect(formatReviewDiffSize(0)).toBe("0 bytes");
     expect(formatReviewDiffSize(120000)).toBe("120000 bytes");
     expect(formatReviewDiffSize(120001)).toBe("over 120000 bytes");
+  });
+
+  test("scope identity covers branch and merge-base", () => {
+    const base = { branch: "review-a", mergeBase: "m0", mainSha: "m1", headSha: "h1", changedFiles: ["a.txt"] };
+    expect(reviewScopeIdentity(base)).toBe(reviewScopeIdentity({ ...base }));
+    expect(reviewScopeIdentity(base)).not.toBe(reviewScopeIdentity({ ...base, branch: "review-b" }));
+    expect(reviewScopeIdentity(base)).not.toBe(reviewScopeIdentity({ ...base, mergeBase: "m9" }));
   });
 });
