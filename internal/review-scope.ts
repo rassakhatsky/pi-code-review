@@ -18,6 +18,7 @@ export type ReviewScope = {
   committedDiffBytes: number;
   staleMainCommits?: number;
   staleMainRef?: string;
+  staleMainFailureReason?: string;
   newCommitsOnly?: boolean;
   lastReviewedHead?: string;
   incrementalDiff?: string;
@@ -143,8 +144,8 @@ async function resolveStaleMainRef(repoRoot: string): Promise<string> {
   return "origin/main";
 }
 
-async function countStaleMainCommits(repoRoot: string, ref: string): Promise<number | undefined> {
-  // undefined on git failure; otherwise the parsed count (0 when up to date).
+async function countStaleMainCommits(repoRoot: string, ref: string): Promise<{ count: number | undefined; reason?: string }> {
+  // undefined count on git failure; otherwise the parsed count (0 when up to date).
   try {
     const { stdout } = await execFileAsync("git", ["rev-list", "--count", `main..${ref}`], {
       cwd: repoRoot,
@@ -153,11 +154,24 @@ async function countStaleMainCommits(repoRoot: string, ref: string): Promise<num
       maxBuffer: 50 * 1024 * 1024,
     });
     const count = Number(stdout.trim());
-    if (!Number.isInteger(count) || count < 0) return undefined;
-    return count;
-  } catch {
-    return undefined;
+    if (!Number.isInteger(count) || count < 0) return { count: undefined, reason: "unparseable response" };
+    return { count };
+  } catch (error) {
+    return { count: undefined, reason: staleMainFailureReason(error) };
   }
+}
+
+export function staleMainFailureReason(error: unknown): string | undefined {
+  if (error instanceof Error) {
+    const execError = error as ReviewPrExecError;
+    const stderr = typeof execError.stderr === "string" ? execError.stderr.trim() : "";
+    if (stderr) return stderr.slice(0, 200);
+    if (execError.killed) return `timed out after ${STALE_MAIN_TIMEOUT_MS}ms`;
+    if (typeof execError.signal === "string") return `signal ${execError.signal}`;
+    if (typeof execError.code === "number" && execError.code !== 0) return `exit ${execError.code}`;
+    return error.message.slice(0, 200);
+  }
+  return undefined;
 }
 
 export async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
@@ -188,13 +202,21 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
   // network never waits on local git, and local git never blocks the loop.
   const prPromise = prNumber !== undefined ? collectPullRequestContext(repoRoot, prNumber) : undefined;
   const staleMainUpstream = await resolveStaleMainRef(repoRoot);
-  let staleCount = await countStaleMainCommits(repoRoot, staleMainUpstream);
+  let staleResult = await countStaleMainCommits(repoRoot, staleMainUpstream);
+  let staleCount = staleResult.count;
+  let staleFailureReason = staleResult.reason;
   let staleRef = staleMainUpstream;
   if (staleCount === undefined && staleMainUpstream !== "origin/main") {
     // Configured upstream ref never fetched or pruned: fall back to the
     // legacy origin/main check instead of silently losing the warning.
-    staleCount = await countStaleMainCommits(repoRoot, "origin/main");
+    staleResult = await countStaleMainCommits(repoRoot, "origin/main");
+    staleCount = staleResult.count;
+    staleFailureReason = staleResult.reason;
     staleRef = "origin/main";
+  }
+  let staleMainFailureReason: string | undefined;
+  if (staleCount === undefined) {
+    staleMainFailureReason = staleFailureReason;
   }
   if (staleCount !== undefined && staleCount > 0) {
     staleMainCommits = staleCount;
@@ -217,6 +239,7 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
     committedDiffBytes,
     staleMainCommits,
     staleMainRef,
+    ...(staleMainFailureReason !== undefined ? { staleMainFailureReason } : {}),
     prNumber,
     prTitle: prContext?.title,
     prBody: prContext?.body,

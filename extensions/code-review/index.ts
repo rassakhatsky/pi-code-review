@@ -1013,6 +1013,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       );
     }
 
+    if (scope.staleMainFailureReason && scope.staleMainCommits === undefined) {
+      ctx.ui.notify(
+        `Unable to verify local main freshness (${scope.staleMainFailureReason}); continuing without a stale-baseline warning.`,
+        "warning",
+      );
+    }
+
     // Truncated tail files are unreachable via review_diff and invisible to
     // fresh reviewer children, so refuse rather than publish a green review
     // with a blind spot, even when the diff is small enough to inline.
