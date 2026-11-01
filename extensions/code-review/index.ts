@@ -573,7 +573,16 @@ function ensureGitExclude(repoRoot: string) {
     if (missing.length > 0) {
       const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
       const header = existing.includes("# pi-code-review generated subagents") ? "" : "# pi-code-review generated subagents\n";
-      writeFileSync(excludePath, `${existing}${prefix}${header}${missing.join("\n")}\n`);
+      const next = `${existing}${prefix}${header}${missing.join("\n")}\n`;
+      // Atomic temp-file + rename: a crash must never leave a truncated exclude file behind.
+      const tempPath = `${excludePath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+      try {
+        writeFileSync(tempPath, next, "utf8");
+        renameSync(tempPath, excludePath);
+      } catch (error) {
+        rmSync(tempPath, { force: true });
+        throw error;
+      }
     }
   } catch {
     // Best-effort only.
