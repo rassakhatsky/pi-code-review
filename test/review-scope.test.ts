@@ -1,0 +1,45 @@
+import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resolveReviewScope, staleMainFailureReason } from "../internal/review-scope.ts";
+
+function errorWith(props: Record<string, unknown>, message = "git failed"): Error {
+  return Object.assign(new Error(message), props);
+}
+
+describe("review scope stale-main failure", () => {
+  test("shapes git failure reasons for the freshness warning", () => {
+    expect(staleMainFailureReason(errorWith({ stderr: "  boom  " }))).toBe("boom");
+    expect(staleMainFailureReason(errorWith({ stderr: `  ${"x".repeat(300)}  ` }))).toBe("x".repeat(200));
+    expect(staleMainFailureReason(errorWith({ killed: true }))).toBe("timed out after 15000ms");
+    expect(staleMainFailureReason(errorWith({ signal: "SIGTERM" }))).toBe("signal SIGTERM");
+    expect(staleMainFailureReason(errorWith({ code: 128 }))).toBe("exit 128");
+    expect(staleMainFailureReason(new Error("plain failure"))).toBe("plain failure");
+    expect(staleMainFailureReason("not an error")).toBeUndefined();
+  });
+
+  test("sets the failure reason when the stale-baseline ref cannot be counted", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      git("switch", "-c", "review-b");
+      writeFileSync(join(root, "b.txt"), "B scope\n");
+      git("add", "b.txt");
+      git("commit", "-m", "review B change");
+
+      const scope = await resolveReviewScope(root);
+      expect(scope.staleMainCommits).toBeUndefined();
+      expect(typeof scope.staleMainFailureReason).toBe("string");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
