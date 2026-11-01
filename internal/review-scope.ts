@@ -80,14 +80,14 @@ export function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSh
 
 type ReviewPrExecError = Error & { code?: unknown; signal?: unknown; stderr?: unknown; killed?: unknown };
 
-export function prFailureReason(error: unknown, parseError?: unknown): string | undefined {
+export function prFailureReason(error: unknown, parseError?: unknown, timeoutMs = PR_CONTEXT_TIMEOUT_MS): string | undefined {
   if (error instanceof Error) {
     const execError = error as ReviewPrExecError;
     const stderr = typeof execError.stderr === "string" ? execError.stderr.trim() : "";
     if (stderr) return stderr.slice(0, 200);
     // A killed child here is our own timeout; name it instead of reporting the
     // bare signal, which reads like a crash or an external kill.
-    if (execError.killed) return `timed out after ${PR_CONTEXT_TIMEOUT_MS}ms`;
+    if (execError.killed) return `timed out after ${timeoutMs}ms`;
     if (typeof execError.signal === "string") return `signal ${execError.signal}`;
     if (typeof execError.code === "number" && execError.code !== 0) return `exit ${execError.code}`;
     return error.message.slice(0, 200);
@@ -162,16 +162,7 @@ async function countStaleMainCommits(repoRoot: string, ref: string): Promise<{ c
 }
 
 export function staleMainFailureReason(error: unknown): string | undefined {
-  if (error instanceof Error) {
-    const execError = error as ReviewPrExecError;
-    const stderr = typeof execError.stderr === "string" ? execError.stderr.trim() : "";
-    if (stderr) return stderr.slice(0, 200);
-    if (execError.killed) return `timed out after ${STALE_MAIN_TIMEOUT_MS}ms`;
-    if (typeof execError.signal === "string") return `signal ${execError.signal}`;
-    if (typeof execError.code === "number" && execError.code !== 0) return `exit ${execError.code}`;
-    return error.message.slice(0, 200);
-  }
-  return undefined;
+  return prFailureReason(error, undefined, STALE_MAIN_TIMEOUT_MS);
 }
 
 export async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
