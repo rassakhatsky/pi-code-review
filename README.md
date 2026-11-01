@@ -8,8 +8,9 @@ Inspired by the excellent [Claude Code](https://claude.ai/code) `code-review` pl
 
 ### Extension commands
 
-- `/code-review` — run the full review workflow (all 6 agents in parallel) against the current branch relative to local `main`
+- `/code-review` — run the full review workflow (all 7 agents in parallel) against the current branch relative to local `main`
 - `/code-review-one <agent>` — run a single named review agent against the same local baseline
+- `/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>` — record finding outcomes for per-lens accuracy tuning
 
 
 ## Why this split exists
@@ -72,10 +73,10 @@ The review is intentionally local and compares the current branch with local `ma
 
 ### Local repo checkout
 
-From the repository root containing the `pi-code-review/` directory:
+From this repository root:
 
 ```bash
-pi install ./pi-code-review
+pi install .
 ```
 
 After installing, either restart Pi or run:
@@ -93,7 +94,7 @@ Then use the command directly in Pi:
 ### Git
 
 ```bash
-pi install https://github.com/<you>/pi-code-review
+pi install https://github.com/rassakhatsky/pi-code-review
 ```
 
 ### npm
@@ -195,7 +196,6 @@ The active review checklist is also available through the model-facing `review_t
 ## Development
 
 ```bash
-cd pi-code-review
 bun install
 bun run test          # full timing-sensitive suite (~70s)
 bun run test:fast     # same suite with scaled settlement timeouts
