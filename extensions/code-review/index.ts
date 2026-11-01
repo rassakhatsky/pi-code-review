@@ -2163,7 +2163,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             // Absent Optional section means no suggestions (workflow omits empty section).
             // Present-but-unparsable (undefined with header) must not pose as empty.
             if (optionalCount === undefined) {
-              if (lastReport.includes("Optional feedback")) {
+              if (/optional feedback/i.test(lastReport)) {
                 ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
               } else {
                 ctx.ui.notify("Last review reported no findings to fix.", "info");
@@ -2185,13 +2185,16 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             ]);
             if (optionalChoice !== "Apply suggestions") return;
             fixOptionalOnly = true;
-          } else if (ctx.hasUI) {
+          } else {
             // Findings and actionable Optional feedback coexist: let the user pick the fix scope, like the commit landing menu below.
             const optionalCount = publishedReviewOptionalCount(lastReport);
             if (optionalCount === undefined && /optional feedback/i.test(lastReport)) {
               ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
             }
             if (optionalCount !== undefined && optionalCount > 0) {
+              if (!ctx.hasUI) {
+                ctx.ui.notify(`${optionalCount} optional suggestions skipped; rerun with UI for Findings + optional.`, "info");
+              } else {
               const findingsOnlyOption = "Findings only";
               const findingsAndOptionalOption = `Findings + optional (${optionalCount} suggestions)`;
               const scopeChoice = await ctx.ui.select("What should review fixes cover?", [
@@ -2200,6 +2203,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
               ]);
               if (scopeChoice === undefined) return;
               fixIncludeOptional = scopeChoice === findingsAndOptionalOption;
+              }
             }
           }
           const fixReportTruncated = lastReport.length > MAX_FIX_REPORT_CHARS;
