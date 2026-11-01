@@ -580,7 +580,11 @@ function ensureGitExclude(repoRoot: string) {
         writeFileSync(tempPath, next, "utf8");
         renameSync(tempPath, excludePath);
       } catch (error) {
-        rmSync(tempPath, { force: true });
+        try {
+          rmSync(tempPath, { force: true });
+        } catch {
+          // Ignore cleanup failures so the original error is preserved.
+        }
         throw error;
       }
     }

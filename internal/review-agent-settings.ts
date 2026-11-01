@@ -189,7 +189,11 @@ export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettin
     writeFileSync(tempPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
     renameSync(tempPath, path);
   } catch (error) {
-    rmSync(tempPath, { force: true });
+    try {
+      rmSync(tempPath, { force: true });
+    } catch {
+      // Ignore cleanup failures so the original error is preserved.
+    }
     throw error;
   }
 }
