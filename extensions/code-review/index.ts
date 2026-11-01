@@ -575,6 +575,14 @@ function readCurrentFixBaseline(repoRoot: string): { headSha?: string; mainSha?:
   return { headSha, mainSha };
 }
 
+function readWorkingTreeStatus(repoRoot: string): string | undefined {
+  try {
+    return execFileSync("git", ["status", "--porcelain"], { cwd: repoRoot, encoding: "utf8" });
+  } catch {
+    return undefined;
+  }
+}
+
 function ensureGitExclude(repoRoot: string) {
   try {
     const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8" }).trim();
@@ -2274,6 +2282,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             ]);
             if (fixCommitChoice === undefined) return;
             fixCommitPerFinding = fixCommitChoice.startsWith("Commit each fix");
+          }
+          if (fixCommitPerFinding) {
+            // Fixes are not applied yet, so any working-tree change now is
+            // unrelated by definition and could be swept into fix commits.
+            const treeStatus = readWorkingTreeStatus(fixRepoRoot);
+            if (treeStatus !== undefined && treeStatus.trim().length > 0) {
+              ctx.ui.notify("Working tree has unrelated changes; stash or commit them before --fix with per-fix commits, or leave fixes unstaged.", "warning");
+              return;
+            }
           }
           const fixCommitInstruction = fixCommitPerFinding
             ? fixOptionalOnly

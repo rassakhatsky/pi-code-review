@@ -1178,6 +1178,36 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.some(({ message }) => message.includes("HEAD moved since the last review"))).toBe(true);
   });
 
+  test("/code-review --fix refuses per-fix commits with a dirty tree", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    writeFileSync(join(repoRoot, "unrelated.txt"), "unrelated\n");
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt",
+    ]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    context.ui.select = async () => "Commit each fix as you go (one commit per fix)";
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("unrelated changes"))).toBe(true);
+  });
+
   test("/code-review --fix selector commits each finding as it is fixed", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
