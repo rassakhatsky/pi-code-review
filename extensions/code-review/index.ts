@@ -2157,6 +2157,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             return;
           }
           let fixOptionalOnly = false;
+          let fixIncludeOptional = false;
           if (completed.findingsCount === 0) {
             const optionalCount = publishedReviewOptionalCount(lastReport);
             // Absent Optional section means no suggestions (workflow omits empty section).
@@ -2184,6 +2185,19 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             ]);
             if (optionalChoice !== "Apply suggestions") return;
             fixOptionalOnly = true;
+          } else if (ctx.hasUI) {
+            // Findings and actionable Optional feedback coexist: let the user pick the fix scope, like the commit landing menu below.
+            const optionalCount = publishedReviewOptionalCount(lastReport);
+            if (optionalCount !== undefined && optionalCount > 0) {
+              const findingsOnlyOption = "Findings only";
+              const findingsAndOptionalOption = `Findings + optional (${optionalCount} suggestions)`;
+              const scopeChoice = await ctx.ui.select("What should review fixes cover?", [
+                findingsOnlyOption,
+                findingsAndOptionalOption,
+              ]);
+              if (scopeChoice === undefined) return;
+              fixIncludeOptional = scopeChoice === findingsAndOptionalOption;
+            }
           }
           const fixReportTruncated = lastReport.length > MAX_FIX_REPORT_CHARS;
           // Findings live at the end of the report; keep the tail so no
@@ -2211,7 +2225,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           const fixCommitInstruction = fixCommitPerFinding
             ? fixOptionalOnly
               ? "Commit each suggestion as you fix it: immediately after a suggestion's fix is in place, create one commit for it before starting the next one. Use the suggestion's subject (text after the leading `<label> (non-blocking):` prefix, dropping any list marker or bold wrapping) as the commit message. Commit only that suggestion's hunks when they are separable; when two suggestions share one hunk, fix and commit them together and say so. Leave non-suggestion edits unstaged. Report each commit SHA and message, and every suggestion left uncommitted with the reason; never fold or drop a suggestion silently. Re-run the targeted checks after each per-suggestion commit so every commit is verified on its own, not just the combined tree."
-              : "Commit each Finding as you fix it: immediately after a finding's fix is in place, create one commit for it before starting the next one. Use the finding's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings alike, dropping any list marker or bold wrapping) as the commit message. Commit only that finding's hunks when they are separable; when two findings share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave non-Finding edits (Optional-feedback suggestions) unstaged. Report each commit SHA and message, and every finding left uncommitted with the reason; never fold or drop a finding silently. Re-run the targeted checks after each per-Finding commit so every commit is verified on its own, not just the combined tree."
+              : fixIncludeOptional
+                ? "Commit each Finding or suggestion as you fix it: immediately after a Finding's or suggestion's fix is in place, create one commit for it before starting the next one. Use the item's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings plus `suggestion` and `nitpick` entries alike, dropping any list marker or bold wrapping) as the commit message. Commit only that item's hunks when they are separable; when two items share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave unrelated edits unstaged. Report each commit SHA and message, and every finding or suggestion left uncommitted with the reason; never fold or drop an item silently. Re-run the targeted checks after each per-item commit so every commit is verified on its own, not just the combined tree."
+                : "Commit each Finding as you fix it: immediately after a finding's fix is in place, create one commit for it before starting the next one. Use the finding's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings alike, dropping any list marker or bold wrapping) as the commit message. Commit only that finding's hunks when they are separable; when two findings share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave non-Finding edits (Optional-feedback suggestions) unstaged. Report each commit SHA and message, and every finding left uncommitted with the reason; never fold or drop a finding silently. Re-run the targeted checks after each per-Finding commit so every commit is verified on its own, not just the combined tree."
             : "Keep fixes unstaged; do not commit.";
           const fixMessage = [
             "[pi-code-review] Apply review fixes.",
@@ -2219,7 +2235,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             `Changed files: ${fixScope.changedFiles.join(", ")}.`,
             "Last published review report (authoritative; apply only fixes validated here):",
             fixReport,
-            `Apply each validated fix from the last completed review report (${fixOptionalOnly ? "suggestion blocks under Optional feedback" : "suggestion blocks and the concrete fix directions under Findings"}) to the working tree. ${fixCommitInstruction}`,
+            `Apply each validated fix from the last completed review report (${fixOptionalOnly ? "suggestion blocks under Optional feedback" : fixIncludeOptional ? "Findings and the suggestion blocks under Optional feedback" : "suggestion blocks and the concrete fix directions under Findings"}) to the working tree. ${fixCommitInstruction}`,
             "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
             fixCommitPerFinding
               ? "Review the result with plain `git diff` (unstaged leftovers) and `git log` (fix commits) before finishing."
