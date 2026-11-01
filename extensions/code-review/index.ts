@@ -1066,14 +1066,19 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         && previousScope.mainSha === scope.mainSha
         && previousScope.headSha !== scope.headSha
       ) {
-        const incremental = collectCommittedDiff(repoRoot, ["diff", `${previousScope.headSha}..${scope.headSha}`]);
-        scope = {
-          ...scope,
-          newCommitsOnly: true,
-          lastReviewedHead: previousScope.headSha,
-          incrementalDiff: incremental.committedDiff,
-          incrementalDiffBytes: incremental.committedDiffBytes,
-        };
+        // A pruned or rewritten old HEAD must not kill the review; fall back to a full review.
+        try {
+          const incremental = collectCommittedDiff(repoRoot, ["diff", `${previousScope.headSha}..${scope.headSha}`]);
+          scope = {
+            ...scope,
+            newCommitsOnly: true,
+            lastReviewedHead: previousScope.headSha,
+            incrementalDiff: incremental.committedDiff,
+            incrementalDiffBytes: incremental.committedDiffBytes,
+          };
+        } catch {
+          // Full main...HEAD diff below stays authoritative.
+        }
       }
     }
 

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveReviewScope, staleMainFailureReason } from "../internal/review-scope.ts";
+import { collectCommittedDiff, resolveReviewScope, staleMainFailureReason } from "../internal/review-scope.ts";
 
 function errorWith(props: Record<string, unknown>, message = "git failed"): Error {
   return Object.assign(new Error(message), props);
@@ -95,6 +95,17 @@ describe("review scope stale-main failure", () => {
       const scope = await resolveReviewScope(root);
       expect(scope.staleMainCommits).toBeUndefined();
       expect(typeof scope.staleMainFailureReason).toBe("string");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("still throws on ordinary git failures instead of silently degrading", () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      expect(() => collectCommittedDiff(root, ["diff", "deadbeef..cafef00d"])).toThrow();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
