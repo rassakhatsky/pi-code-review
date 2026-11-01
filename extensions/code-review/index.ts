@@ -115,7 +115,14 @@ const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("../../internal/review
 // fan-out from the extension-resolved runtimeAgents mapping and accepts the
 // states via args so the two sides cannot disagree.
 const WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../../internal/code-review-workflow.js", import.meta.url));
-const WORKFLOW_PROMPT = readFileSync(new URL("../../internal/code-review-workflow.md", import.meta.url), "utf8").trim();
+let cachedReviewWorkflowPrompt: string | undefined;
+function loadReviewWorkflowPrompt(): string {
+  // Lazy so a missing prompt file fails review start, never extension load.
+  if (cachedReviewWorkflowPrompt === undefined) {
+    cachedReviewWorkflowPrompt = readFileSync(new URL("../../internal/code-review-workflow.md", import.meta.url), "utf8").trim();
+  }
+  return cachedReviewWorkflowPrompt;
+}
 const FULL_REVIEW_SELECTION = "full";
 
 export const REVIEW_AGENT_SPECS = [
@@ -995,7 +1002,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       ? assets?.agents.find(({ name }) => name === state.agent)
       : undefined;
     const runtimeAgentName = (name: string) => assets?.agents.find((agent) => agent.name === name)?.runtimeName ?? "";
-    return WORKFLOW_PROMPT
+    return loadReviewWorkflowPrompt()
       .replaceAll("$WORKFLOW_SCRIPT_PATH", JSON.stringify(WORKFLOW_SCRIPT_PATH))
       .replaceAll("$SELECTED_CHECKLIST_ID", selectedAgent?.name ?? FULL_REVIEW_SELECTION)
       .replaceAll("$SELECTED_RUNTIME_AGENT", selectedAgent?.runtimeName ?? FULL_REVIEW_SELECTION)
@@ -1030,6 +1037,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const prepareReview = async (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName, fullReview = false, prNumber?: number): Promise<PreparedReview> => {
+    // Fail here (surfaced as a notify) rather than in before_agent_start.
+    loadReviewWorkflowPrompt();
     const repoRoot = resolveRepoRoot(ctx.cwd);
     let scope = await resolveReviewScope(repoRoot, prNumber);
     if (!scope.branch) {
