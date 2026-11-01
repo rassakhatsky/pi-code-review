@@ -97,10 +97,6 @@ export function readReviewSettingsFile(repoRoot: string): ReviewSettingsFile | u
   return readReviewSettingsFileWithStatus(repoRoot).file;
 }
 
-export function reviewSettingsFileStatus(repoRoot: string): "missing" | "ok" | "unreadable" {
-  return readReviewSettingsFileWithStatus(repoRoot).status;
-}
-
 // shortcut: separate missing (no file) from unreadable (corrupt/permission) so callers can warn instead of silently re-prompting.
 export function readReviewSettingsFileWithStatus(repoRoot: string): {
   status: "missing" | "ok" | "unreadable";
