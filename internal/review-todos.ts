@@ -699,13 +699,20 @@ export function publishedReviewFindingsCount(text: string): number | undefined {
   return undefined;
 }
 
-const PUBLISHED_OPTIONAL_HEADER = /^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?Optional feedback|\*\*Optional feedback\*\*)[ \t]*$/im;
+// Count/suffix tolerance mirrors the Findings header so a report that decorates
+// the Optional heading the same way still reaches `--fix`.
+const PUBLISHED_OPTIONAL_STATUS = String.raw`(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:suggestions?|comments?|notes?|items?))?|suggestions?|comments?|notes?|items?)?|none|no[ \t]+(?:suggestions?|comments?|notes?|items?))`;
+const PUBLISHED_OPTIONAL_SUFFIX = String.raw`(?:[ \t]*[:\-(\u2013\u2014][ \t]*(?:${PUBLISHED_OPTIONAL_STATUS})?[ \t]*\)?)?`;
+const PUBLISHED_OPTIONAL_HEADER = new RegExp(
+  String.raw`^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?Optional feedback${PUBLISHED_OPTIONAL_SUFFIX}|\*\*Optional feedback${PUBLISHED_OPTIONAL_SUFFIX}\*\*${PUBLISHED_OPTIONAL_SUFFIX})[ \t]*$`,
+  "im",
+);
 
 /**
  * Optional-feedback suggestion count for `--fix`. Findings track
  * issue/todo only, so a zero-Findings report can still hold actionable
- * suggestion/nitpick/note entries. Returns undefined when absent/unparseable,
- * 0 when the section is present but empty.
+ * suggestion/nitpick/note entries. Returns undefined when absent, 0 when the
+ * section is present but has no actionable entries.
  */
 export function publishedReviewOptionalCount(text: string): number | undefined {
   const header = PUBLISHED_OPTIONAL_HEADER.exec(text);

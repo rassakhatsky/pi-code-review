@@ -2153,8 +2153,12 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           if (completed.findingsCount === 0) {
             const optionalCount = publishedReviewOptionalCount(lastReport);
             // Absent Optional section means no suggestions (workflow omits empty section).
-            if (optionalCount === undefined || optionalCount === 0) {
+            if (optionalCount === undefined) {
               ctx.ui.notify("Last review reported no findings to fix.", "info");
+              return;
+            }
+            if (optionalCount === 0) {
+              ctx.ui.notify("Optional feedback is present but has no actionable suggestions to apply; apply any remaining items manually.", "info");
               return;
             }
             // shortcut: non-UI cannot ask, so stop with an actionable message.

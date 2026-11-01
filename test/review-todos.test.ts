@@ -158,6 +158,13 @@ describe("review todo persistence", () => {
     expect(publishedReviewOptionalCount("## Optional feedback\n\nNo suggestions.")).toBe(0);
     expect(publishedReviewOptionalCount("**Optional feedback**\n\n1. nitpick (non-blocking): comma"))
       .toBe(1);
+    expect(publishedReviewOptionalCount("## Optional feedback (2 suggestions)\n\n1. suggestion (non-blocking): a\n\n2. nitpick (non-blocking): b"))
+      .toBe(2);
+    expect(publishedReviewOptionalCount("**Optional feedback:**\n\n1. suggestion (non-blocking): a"))
+      .toBe(1);
+    expect(publishedReviewOptionalCount("**Optional feedback** (2 non-blocking)\n\n1. suggestion (non-blocking): a\n\n2. suggestion (non-blocking): b"))
+      .toBe(2);
+    expect(publishedReviewOptionalCount("## Optional feedback\n\nNo actionable suggestions.")).toBe(0);
   });
 
   test("reports malformed persisted scopes instead of treating them as missing", () => {
