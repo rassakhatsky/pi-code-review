@@ -1,0 +1,233 @@
+import { execFileSync } from "node:child_process";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { resolveRepoRoot } from "./review-git-exclude.js";
+import {
+  describePublishedReviewOptional,
+  findPublishedReviewFindingsHeader,
+  isRecord,
+  REVIEW_TODO_ENTRY,
+  type ReviewTodoState,
+} from "./review-todos.js";
+
+// Fix mode embeds the last published report so a fresh or compacted session
+// does not guess fixes from the checklist alone.
+const MAX_FIX_REPORT_CHARS = 8_000;
+const MAX_FIX_OVERVIEW_CHARS = 2_000;
+
+export function extractFixReportOverview(report: string): string | undefined {
+  // Fix mode keeps tail findings; prepend the short Code overview section so
+  // the fixer still sees what changed without the full head cost. Accept the
+  // numbered and suffixed headings reports actually use. Bold terminators
+  // accept the same bounded Findings suffix as review-todos, so
+  // "**Findings** (1 blocking)" still terminates without treating prose like
+  // "**Findings** — the two blockers" as a header.
+  const match = /^(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?|\d+\.[ \t]+)?(?:\*\*)?Code overview(?:[ \t]*[:\-(–—][^*\n]*)?(?:\*\*)?[ \t]*\n([\s\S]*?)^(?:#{1,6}[ \t]+|\d+\.[ \t]+\*\*[^*\n]+\*\*(?:[ \t]*[:\-(–—][ \t]*(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))?[ \t]*\)?)?[ \t]*$|\*\*[^*\n]+\*\*(?:[ \t]*[:\-(–—][ \t]*(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))?[ \t]*\)?)?[ \t]*$)/im.exec(report);
+  const overview = match?.[1]?.trim();
+  if (!overview) return undefined;
+  return overview.length > MAX_FIX_OVERVIEW_CHARS ? `${overview.slice(0, MAX_FIX_OVERVIEW_CHARS)}\n…` : overview;
+}
+
+function readCurrentFixBaseline(repoRoot: string): { headSha?: string; mainSha?: string } {
+  let headSha: string | undefined;
+  let mainSha: string | undefined;
+  try {
+    headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim() || undefined;
+  } catch {
+    headSha = undefined;
+  }
+  try {
+    mainSha = execFileSync("git", ["rev-parse", "--verify", "refs/heads/main^{commit}"], { cwd: repoRoot, encoding: "utf8" }).trim() || undefined;
+  } catch {
+    mainSha = undefined;
+  }
+  return { headSha, mainSha };
+}
+
+function readWorkingTreeStatus(repoRoot: string): string | undefined {
+  try {
+    return execFileSync("git", ["status", "--porcelain"], { cwd: repoRoot, encoding: "utf8" });
+  } catch {
+    return undefined;
+  }
+}
+
+export function assistantMessageText(message: Record<string, unknown> | undefined): string | undefined {
+  const content = message?.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return undefined;
+  return content
+    .map((part) => isRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text : "")
+    .join("\n");
+}
+
+export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): string | undefined {
+  const entries = ctx.sessionManager.getBranch();
+  let todoIndex = -1;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index] as unknown as { type?: string; customType?: string };
+    if (entry.type === "custom" && entry.customType === REVIEW_TODO_ENTRY) {
+      todoIndex = index;
+      break;
+    }
+  }
+  for (let index = todoIndex - 1; index >= 0; index -= 1) {
+    const entry = entries[index] as unknown as { type?: string; message?: unknown };
+    if (entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "assistant") continue;
+    const text = assistantMessageText(entry.message);
+    // Follow-up chat after the review must not pose as the report:
+    // only return a message shaped like a published review report
+    // (a Findings header), even when the findings count is not machine-readable.
+    if (text !== undefined && findPublishedReviewFindingsHeader(text)) return text;
+  }
+  return undefined;
+}
+
+export async function runReviewFixMode(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  state: ReviewTodoState | undefined,
+): Promise<void> {
+  const completed = state
+    && !state.active
+    && state.outcome === "complete"
+    && state.scope
+    ? state
+    : undefined;
+  if (!completed?.scope) {
+    ctx.ui.notify("No completed review to fix; run /code-review first.", "warning");
+    return;
+  }
+  const fixScope = completed.scope;
+  // The report describes the pinned review HEAD. Refuse to fix when
+  // the branch or local main moved since, so validated fixes never
+  // land on code the report did not describe.
+  const fixRepoRoot = fixScope.repoRoot ?? resolveRepoRoot(ctx.cwd);
+  const fixBaseline = readCurrentFixBaseline(fixRepoRoot);
+  if (fixBaseline.headSha !== undefined && fixBaseline.headSha !== fixScope.headSha) {
+    ctx.ui.notify(`HEAD moved since the last review (reviewed ${fixScope.headSha}, now ${fixBaseline.headSha}); rerun /code-review before --fix.`, "warning");
+    return;
+  }
+  if (fixBaseline.mainSha !== undefined && fixBaseline.mainSha !== fixScope.mainSha) {
+    ctx.ui.notify(`Local main moved since the last review (reviewed ${fixScope.mainSha}, now ${fixBaseline.mainSha}); rerun /code-review before --fix.`, "warning");
+    return;
+  }
+  // A fresh or compacted session has no report in model context;
+  // refuse rather than let fix mode guess from the checklist alone.
+  const lastReport = lastAssistantMessageBeforeLatestTodo(ctx);
+  if (lastReport === undefined) {
+    if (completed.findingsCount === 0) {
+      ctx.ui.notify("Last review reported no findings to fix.", "info");
+      return;
+    }
+    ctx.ui.notify("No published review report found in this session; rerun /code-review before --fix.", "warning");
+    return;
+  }
+  let fixOptionalOnly = false;
+  let fixIncludeOptional = false;
+  if (completed.findingsCount === 0) {
+    const optional = describePublishedReviewOptional(lastReport);
+    // Absent Optional section means no suggestions (workflow omits empty section).
+    if (optional.kind === "absent") {
+      ctx.ui.notify("Last review reported no findings to fix.", "info");
+      return;
+    }
+    if (optional.kind === "unparsable") {
+      ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
+      return;
+    }
+    if (optional.kind === "empty") {
+      ctx.ui.notify("Optional feedback is present but has no actionable suggestions to apply; apply any remaining items manually.", "info");
+      return;
+    }
+    // shortcut: non-UI cannot ask, so stop with an actionable message.
+    if (!ctx.hasUI) {
+      ctx.ui.notify(`Last review reported no Findings, but ${optional.count} suggestions in Optional feedback. Rerun with UI to apply them.`, "info");
+      return;
+    }
+    const optionalChoice = await ctx.ui.select(`No Findings, ${optional.count} suggestions in Optional feedback. Apply them?`, [
+      "Apply suggestions",
+      "Stop",
+    ]);
+    if (optionalChoice !== "Apply suggestions") return;
+    fixOptionalOnly = true;
+  } else {
+    // Findings and actionable Optional feedback coexist: let the user pick the fix scope, like the commit landing menu below.
+    const optional = describePublishedReviewOptional(lastReport);
+    if (optional.kind === "unparsable") {
+      ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
+    }
+    if (optional.kind === "count" && optional.count > 0) {
+      if (!ctx.hasUI) {
+        ctx.ui.notify(`${optional.count} optional suggestions skipped; rerun with UI for Findings + optional.`, "info");
+      } else {
+      const findingsOnlyOption = "Findings only";
+      const findingsAndOptionalOption = `Findings + optional (${optional.count} suggestions)`;
+      const scopeChoice = await ctx.ui.select("What should review fixes cover?", [
+        findingsOnlyOption,
+        findingsAndOptionalOption,
+      ]);
+      if (scopeChoice === undefined) return;
+      fixIncludeOptional = scopeChoice === findingsAndOptionalOption;
+      }
+    }
+  }
+  const fixReportTruncated = lastReport.length > MAX_FIX_REPORT_CHARS;
+  // Findings live at the end of the report; keep the tail so no
+  // validated fix is silently dropped. Prepend the Code overview
+  // excerpt when present so the fixer still sees what changed.
+  const fixOverview = fixReportTruncated ? extractFixReportOverview(lastReport) : undefined;
+  const fixReport = fixReportTruncated
+    ? `${fixOverview ? `Code overview (from full report):\n${fixOverview}\n\n` : ""}…(head omitted, truncated from ${lastReport.length} chars)\n${lastReport.slice(lastReport.length - MAX_FIX_REPORT_CHARS)}`
+    : lastReport;
+  if (fixReportTruncated) {
+    ctx.ui.notify(
+      `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt keeps tail findings plus the Code overview excerpt when present.`,
+      "warning",
+    );
+  }
+  let fixCommitPerFinding = false;
+  if (ctx.hasUI) {
+    const fixCommitChoice = await ctx.ui.select("How should review fixes land?", [
+      "Leave fixes unstaged",
+      "Commit each fix as you go (one commit per fix)",
+    ]);
+    if (fixCommitChoice === undefined) return;
+    fixCommitPerFinding = fixCommitChoice.startsWith("Commit each fix");
+  }
+  if (fixCommitPerFinding) {
+    // Fixes are not applied yet, so any working-tree change now is
+    // unrelated by definition and could be swept into fix commits.
+    const treeStatus = readWorkingTreeStatus(fixRepoRoot);
+    if (treeStatus !== undefined && treeStatus.trim().length > 0) {
+      ctx.ui.notify("Working tree has unrelated changes; stash or commit them before --fix with per-fix commits, or leave fixes unstaged.", "warning");
+      return;
+    }
+  }
+  const fixCommitInstruction = fixCommitPerFinding
+    ? fixOptionalOnly
+      ? "Commit each suggestion as you fix it: immediately after a suggestion's fix is in place, create one commit for it before starting the next one. Use the suggestion's subject (text after the leading `<label> (non-blocking):` prefix, dropping any list marker or bold wrapping) as the commit message. Commit only that suggestion's hunks when they are separable; when two suggestions share one hunk, fix and commit them together and say so. Leave non-suggestion edits unstaged. Report each commit SHA and message, and every suggestion left uncommitted with the reason; never fold or drop a suggestion silently. Re-run the targeted checks after each per-suggestion commit so every commit is verified on its own, not just the combined tree."
+      : fixIncludeOptional
+        ? "Commit each Finding or suggestion as you fix it: immediately after a Finding's or suggestion's fix is in place, create one commit for it before starting the next one. Use the item's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings plus `suggestion` and `nitpick` entries alike, dropping any list marker or bold wrapping) as the commit message. Commit only that item's hunks when they are separable; when two items share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave unrelated edits unstaged. Report each commit SHA and message, and every finding or suggestion left uncommitted with the reason; never fold or drop an item silently. Re-run the targeted checks after each per-item commit so every commit is verified on its own, not just the combined tree."
+        : "Commit each Finding as you fix it: immediately after a finding's fix is in place, create one commit for it before starting the next one. Use the finding's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings alike, dropping any list marker or bold wrapping) as the commit message. Commit only that finding's hunks when they are separable; when two findings share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave non-Finding edits (Optional-feedback suggestions) unstaged. Report each commit SHA and message, and every finding left uncommitted with the reason; never fold or drop a finding silently. Re-run the targeted checks after each per-Finding commit so every commit is verified on its own, not just the combined tree."
+    : "Keep fixes unstaged; do not commit.";
+  const fixMessage = [
+    "[pi-code-review] Apply review fixes.",
+    `Branch ${fixScope.branch ?? "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
+    `Changed files: ${fixScope.changedFiles.join(", ")}.`,
+    "Last published review report (authoritative; apply only fixes validated here):",
+    fixReport,
+    `Apply each validated fix from the last completed review report (${fixOptionalOnly ? "suggestion blocks under Optional feedback" : fixIncludeOptional ? "Findings and the suggestion blocks under Optional feedback" : "suggestion blocks and the concrete fix directions under Findings"}) to the working tree. ${fixCommitInstruction}`,
+    "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
+    fixCommitPerFinding
+      ? "Review the result with plain `git diff` (unstaged leftovers) and `git log` (fix commits) before finishing."
+      : "Review the unstaged result with plain `git diff` before finishing.",
+  ].join("\n");
+  try {
+    const dispatch = pi.sendUserMessage(fixMessage) as unknown as Promise<void> | undefined;
+    if (typeof dispatch?.then === "function") {
+      dispatch.catch((error) => ctx.ui.notify(`Review fix dispatch failed: ${error instanceof Error ? error.message : String(error)}`, "error"));
+    }
+  } catch (error) {
+    ctx.ui.notify(`Unable to start review fixes: ${error instanceof Error ? error.message : String(error)}`, "error");
+  }
+}
