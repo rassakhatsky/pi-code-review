@@ -16,7 +16,7 @@ import reviewerConfig from "../../internal/review-reviewer-config.json" with { t
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
-import { collectCommittedDiff, resolveReviewScope, reviewScopeIdentity, type ReviewScope } from "../../internal/review-scope.js";
+import { collectCommittedDiff, formatReviewDiffSize, resolveReviewScope, reviewScopeIdentity, REVIEW_INLINE_DIFF_MAX_BUFFER, type ReviewScope } from "../../internal/review-scope.js";
 import {
   applyReviewTodoAction,
   completeSuccessfulReviewTodoState,
@@ -519,7 +519,7 @@ function formatReviewScope(scope: ReviewScope) {
     scope.diffStat || "(empty)",
     "Changed files:",
     changedFiles,
-    `Diff delivery: ${scope.committedDiff === undefined ? `per-file via review_diff (${scope.committedDiffBytes} bytes total)` : `inline (${scope.committedDiffBytes} bytes)`}`,
+    `Diff delivery: ${scope.committedDiff === undefined ? `per-file via review_diff (${formatReviewDiffSize(scope.committedDiffBytes)} total)` : `inline (${formatReviewDiffSize(scope.committedDiffBytes)})`}`,
     "BEGIN COMMITTED DIFF (computed by the extension; inspect this directly and do not rerun it through Bash):",
     scope.committedDiff === undefined
       ? "The diff is intentionally not inlined. Use the review_diff tool once per changed file; do not invoke git diff through Bash."
@@ -529,7 +529,7 @@ function formatReviewScope(scope: ReviewScope) {
       ? [
         "BEGIN NEW COMMITS DIFF (computed by the extension; inspect this directly and do not rerun it through Bash):",
         scope.incrementalDiff === undefined
-          ? `The new-commits diff is intentionally not inlined (${scope.incrementalDiffBytes ?? 0} bytes total); review the main...HEAD diff and prioritize files changed by the new commits.`
+          ? `The new-commits diff is intentionally not inlined (${formatReviewDiffSize(scope.incrementalDiffBytes ?? 0)} total); review the main...HEAD diff and prioritize files changed by the new commits.`
           : scope.incrementalDiff || "(empty)",
         "END NEW COMMITS DIFF",
       ]
@@ -1105,7 +1105,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       ) {
         // A pruned or rewritten old HEAD must not kill the review; fall back to a full review.
         try {
-          const incremental = await collectCommittedDiff(repoRoot, ["diff", `${previousScope.headSha}..${scope.headSha}`]);
+          const incremental = await collectCommittedDiff(repoRoot, ["diff", `${previousScope.headSha}..${scope.headSha}`], { maxBuffer: REVIEW_INLINE_DIFF_MAX_BUFFER });
           scope = {
             ...scope,
             newCommitsOnly: true,

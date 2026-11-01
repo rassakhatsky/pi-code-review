@@ -32,6 +32,7 @@ export type ReviewScope = {
 };
 
 const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
+export const REVIEW_INLINE_DIFF_MAX_BUFFER = MAX_INLINE_REVIEW_DIFF_BYTES + 4096;
 export const REVIEW_SCOPE_GIT_MAX_BUFFER = 50 * 1024 * 1024;
 export const PR_CONTEXT_TIMEOUT_MS = 15_000;
 // Per-file review_diff calls cost one git spawn per file per lens; cap the
@@ -75,6 +76,11 @@ export async function collectCommittedDiff(cwd: string, args: string[], options?
     return { committedDiff: undefined, committedDiffBytes };
   }
   return { committedDiff: output.toString("utf8"), committedDiffBytes };
+}
+
+export function formatReviewDiffSize(bytes: number): string {
+  // Degraded fetches report a lower bound (the spawn buffer gave up), never an exact total.
+  return bytes > MAX_INLINE_REVIEW_DIFF_BYTES ? `over ${MAX_INLINE_REVIEW_DIFF_BYTES} bytes` : `${bytes} bytes`;
 }
 
 export function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSha"> & { changedFiles: readonly string[] }): string {
@@ -204,7 +210,8 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
   const { committedDiff, committedDiffBytes } = changedFilesTruncated > 0
     ? { committedDiff: undefined, committedDiffBytes: 0 }
     : scopedChangedFiles.length > 0
-      ? await collectCommittedDiff(repoRoot, ["diff", baseline])
+      // Fail fast past the inline limit instead of buffering megabytes only to discard them.
+      ? await collectCommittedDiff(repoRoot, ["diff", baseline], { maxBuffer: REVIEW_INLINE_DIFF_MAX_BUFFER })
       : { committedDiff: "", committedDiffBytes: 0 };
 
   let staleMainCommits: number | undefined;
