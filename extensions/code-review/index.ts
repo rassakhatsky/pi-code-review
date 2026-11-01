@@ -2191,7 +2191,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           if (ctx.hasUI) {
             const fixCommitChoice = await ctx.ui.select("How should review fixes land?", [
               "Leave fixes unstaged",
-              "Commit each fix as you go (one commit per Finding)",
+              "Commit each fix as you go (one commit per fix)",
             ]);
             if (fixCommitChoice === undefined) return;
             fixCommitPerFinding = fixCommitChoice.startsWith("Commit each fix");

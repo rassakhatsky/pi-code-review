@@ -1114,7 +1114,7 @@ describe("code review extension foreground lifecycle", () => {
     let selectTitle = "";
     context.ui.select = async (title: string) => {
       selectTitle = title;
-      return "Commit each fix as you go (one commit per Finding)";
+      return "Commit each fix as you go (one commit per fix)";
     };
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
@@ -1510,7 +1510,7 @@ describe("code review extension foreground lifecycle", () => {
     context.ui.select = async (title: string, options: string[]) => {
       titles.push(title);
       if (title.startsWith("No Findings")) return "Apply suggestions";
-      return "Commit each fix as you go (one commit per Finding)";
+      return "Commit each fix as you go (one commit per fix)";
     };
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
@@ -3907,10 +3907,29 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.activeTools()).toEqual(["bash"]);
   });
 
+  test("reviews a branch at the 50-file scope limit", async () => {
+    const { repoRoot } = createReviewRepository();
+    runGit(repoRoot, "switch", "review-b");
+    for (let index = 0; index < 49; index += 1) {
+      writeFileSync(join(repoRoot, `limit-${index}.txt`), `limit ${index}\n`);
+    }
+    runGit(repoRoot, "add", ".");
+    runGit(repoRoot, "commit", "-m", "50-file change");
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const prompt = await startReviewTurn(harness, "code-review", "", context);
+
+    expect(harness.appendedStates.at(-1)?.scope?.changedFiles).toHaveLength(50);
+    expect(prompt).toContain("Changed files:");
+
+    await finishReviewTurn(harness, context);
+  });
+
   test("refuses a branch with more files than the review scope covers", async () => {
     const { repoRoot } = createReviewRepository();
     runGit(repoRoot, "switch", "review-b");
-    for (let index = 0; index < 55; index += 1) {
+    for (let index = 0; index < 50; index += 1) {
       writeFileSync(join(repoRoot, `bulk-${index}.txt`), `bulk ${index}\n`);
     }
     runGit(repoRoot, "add", ".");
