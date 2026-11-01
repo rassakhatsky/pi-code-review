@@ -1431,6 +1431,42 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("restore the boundary test");
   });
 
+  test("/code-review --fix applies Optional feedback under a numbered heading", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 0,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const report = "## Findings\n\n`No issues found.`\n\n## 3. Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test\n\n2. suggestion (non-blocking): match the choice exactly";
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    const titles: string[] = [];
+    context.ui.select = async (title: string, options: string[]) => {
+      titles.push(title);
+      if (title.startsWith("No Findings")) return "Apply suggestions";
+      return options[0];
+    };
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(titles[0]).toContain("No Findings");
+    expect(titles[0]).toContain("2 suggestions");
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("suggestion blocks under Optional feedback");
+    expect(harness.sentMessages[0]).toContain("restore the boundary test");
+  });
+
   test("/code-review --fix distinguishes present Optional feedback with no actionable entries", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
