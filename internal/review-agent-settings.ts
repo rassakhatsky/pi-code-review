@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const REVIEW_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -162,6 +162,22 @@ export function findInvalidReviewFileThinking(repoRoot: string): string[] {
 export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettingsFile): void {
   const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
   mkdirSync(dirname(path), { recursive: true });
+  // Sweep crash leftovers: temp files are only removed on rename failure,
+  // so a kill between write and rename would otherwise litter .pi forever.
+  try {
+    const dir = dirname(path);
+    const prefix = `${basename(path)}.tmp-`;
+    for (const file of readdirSync(dir)) {
+      if (!file.startsWith(prefix)) continue;
+      try {
+        rmSync(join(dir, file), { force: true });
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+    // Best-effort: stale temp files must never block saving settings.
+  }
   // Atomic temp-file + rename: a crash between truncate and write must never
   // leave an empty settings file behind.
   const tempPath = `${path}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;

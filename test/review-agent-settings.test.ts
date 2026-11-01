@@ -224,6 +224,16 @@ describe("review agent settings", () => {
     expect(statSync(filePath).ino).not.toBe(before);
   });
 
+  test("sweeps orphaned temp files from crashed saves", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json.tmp-999-deadbeef"), "orphan");
+    writeFileSync(join(repoRoot, ".pi", "keep.txt"), "keep");
+    writeReviewSettingsFile(repoRoot, { reviewer: { model: "m" } });
+    expect(readdirSync(join(repoRoot, ".pi")).filter((file) => file.includes(".tmp-"))).toEqual([]);
+    expect(readFileSync(join(repoRoot, ".pi", "keep.txt"), "utf8")).toBe("keep");
+  });
+
   test("cleans up temp and throws when the atomic rename fails", () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
