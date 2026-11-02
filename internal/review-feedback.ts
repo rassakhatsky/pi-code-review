@@ -7,6 +7,12 @@ export const REVIEW_FEEDBACK_SUMMARY_MIN_ENTRIES = 5;
 
 export const REVIEW_FEEDBACK_OUTCOMES = ["fixed", "wrong", "intentional", "wontfix"] as const;
 export type ReviewFeedbackOutcome = (typeof REVIEW_FEEDBACK_OUTCOMES)[number];
+// Bound every summary to recent history: long-lived repos accumulate thousands
+// of lines, and recent lens signal matters more than years-old votes.
+const MAX_FEEDBACK_TAIL_LINES = 500;
+// Scan cap so finding-level spam never forces parsing the whole file: only the
+// newest slice is JSON-parsed, lens entries outside it are out of scope.
+const MAX_FEEDBACK_SCAN_LINES = 2000;
 
 export const REVIEW_FEEDBACK_LENSES = REVIEW_AGENT_NAMES;
 
@@ -66,35 +72,55 @@ export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_
   }
   const totals = new Map<string, { accepted: number; total: number }>();
   let entries = 0;
+  let findingEntries = 0;
   let skipped = 0;
-  for (const line of raw.split("\n")) {
-    const trimmed = line.trim();
+  // Scan newest-first and keep the recent lens entries: finding-level lines
+  // must never consume the budget and evict older lens signal.
+  const allLines = raw.split("\n");
+  const kept: { lens: string; outcome: ReviewFeedbackOutcome }[] = [];
+  const scanStart = Math.max(0, allLines.length - MAX_FEEDBACK_SCAN_LINES);
+  for (let i = allLines.length - 1; i >= scanStart && kept.length < MAX_FEEDBACK_TAIL_LINES; i--) {
+    const trimmed = allLines[i]?.trim();
     if (!trimmed) continue;
+    let parsed: Partial<ReviewFeedbackEntry>;
     try {
-      const parsed = JSON.parse(trimmed) as Partial<ReviewFeedbackEntry>;
-      if (typeof parsed.lens !== "string" || !isFeedbackOutcome(parsed.outcome ?? "")) {
+      const rawParsed: unknown = JSON.parse(trimmed);
+      if (rawParsed === null || typeof rawParsed !== "object") {
         skipped += 1;
         continue;
       }
-      // Finding-number entries carry no lens signal; keep them out of per-lens accuracy.
-      if (parsed.lens.startsWith("finding-")) continue;
-      const bucket = totals.get(parsed.lens) ?? { accepted: 0, total: 0 };
-      bucket.total += 1;
-      if (parsed.outcome === "fixed" || parsed.outcome === "intentional") bucket.accepted += 1;
-      totals.set(parsed.lens, bucket);
-      entries += 1;
+      parsed = rawParsed as Partial<ReviewFeedbackEntry>;
     } catch {
       skipped += 1;
       continue;
     }
+    if (typeof parsed.lens !== "string" || typeof parsed.outcome !== "string" || !isFeedbackOutcome(parsed.outcome)) {
+      skipped += 1;
+      continue;
+    }
+    if (parsed.lens.startsWith("finding-")) {
+      findingEntries += 1;
+      continue;
+    }
+    kept.push({ lens: parsed.lens, outcome: parsed.outcome });
+  }
+  for (const { lens, outcome } of kept) {
+    const bucket = totals.get(lens) ?? { accepted: 0, total: 0 };
+    bucket.total += 1;
+    if (outcome === "fixed" || outcome === "intentional") bucket.accepted += 1;
+    totals.set(lens, bucket);
+    entries += 1;
   }
   if (entries < minEntries) return undefined;
   const lines = [...totals.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([lens, { accepted, total }]) => `- ${lens}: ${accepted}/${total} accepted`);
+  if (findingEntries > 0) {
+    lines.push(`- finding-level: ${findingEntries} recorded in scanned window (log-only, excluded from per-lens accuracy)`);
+  }
   const skippedNote = skipped > 0 ? ` (${skipped} corrupt lines ignored)` : "";
   return [
-    `Feedback signal (local outcome log, ${entries} lens entries${skippedNote}; down-weight consistently dismissed lenses):`,
+    `Feedback signal (local outcome log, ${entries} recent lens entries from newest ${MAX_FEEDBACK_SCAN_LINES} lines${skippedNote}; down-weight consistently dismissed lenses):`,
     ...lines,
   ].join("\n");
 }

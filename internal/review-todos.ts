@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import reviewerConfig from "./review-reviewer-config.json" with { type: "json" };
+import { truncateTextByCodePoints } from "./review-text.js";
 
 export const REVIEW_TODO_TOOL_NAME = "review_todo";
 export const REVIEW_TODO_ENTRY = "pi-code-review/todos";
@@ -113,7 +114,6 @@ const REVIEW_FINISH_TODOS = [
 ] as const;
 
 const REVIEW_OPTIONAL_TODO_IDS = new Set(["checks"]);
-const REVIEW_SETUP_TODO_IDS: Set<string> = new Set(REVIEW_SETUP_TODOS.map(({ id }) => id));
 
 function isReviewTodoStatus(value: unknown): value is ReviewTodoStatus {
   return typeof value === "string" && (REVIEW_TODO_STATUSES as readonly string[]).includes(value);
@@ -126,6 +126,8 @@ function isReviewTodoOutcome(value: unknown): value is ReviewTodoOutcome {
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+export { truncateTextByCodePoints, truncateWithSeparatorBackup } from "./review-text.js";
 
 function cloneItems(items: readonly ReviewTodoItem[]): ReviewTodoItem[] {
   return items.map((item) => ({ ...item }));
@@ -275,22 +277,28 @@ export function invalidateReviewTodoState(state: ReviewTodoState, now = Date.now
 }
 
 /**
- * Treat a cleanly finished review turn as completion of the setup checklist
- * work the model did not explicitly update. Reviewer, validate, checks, and
+ * Treat a cleanly finished review turn as completion of the extension-provided
+ * setup work the model did not explicitly update. Only scope and diff are
+ * implicit: the extension already froze the scope, so re-marking them is safe.
+ * Guidance stays explicit: the model must show it read AGENTS.md, otherwise the
+ * terminal state reports incomplete coverage. Reviewer, validate, checks, and
  * report rows are never auto-completed: a lens the model did not explicitly
  * finish stays pending so the terminal state reports incomplete coverage.
  * Preserve blocked and skipped rows as before.
  */
 export function completeSuccessfulReviewTodoState(state: ReviewTodoState, now = Date.now()): ReviewTodoState {
-  const hasUnresolvedSetupRows = state.items.some((item) =>
-    REVIEW_SETUP_TODO_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress"),
+  // shortcut: only scope/diff auto-complete; guidance needs explicit model action,
+  // upgrade to full explicit setup when reviewers must prove every step.
+  const IMPLICIT_SETUP_IDS = new Set(["scope", "diff"]);
+  const hasUnresolvedImplicitRows = state.items.some((item) =>
+    IMPLICIT_SETUP_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress"),
   );
-  if (!hasUnresolvedSetupRows) return state;
+  if (!hasUnresolvedImplicitRows) return state;
 
   return {
     ...state,
     items: state.items.map((item) =>
-      REVIEW_SETUP_TODO_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress")
+      IMPLICIT_SETUP_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress")
         ? { ...item, status: "completed" as const }
         : { ...item },
     ),
@@ -411,9 +419,8 @@ export function recordReviewTodoFailure(
 }
 
 function truncateReviewTodoDetail(detail: string): string {
-  return detail.length <= MAX_TUI_DETAIL_CHARS
-    ? detail
-    : `${detail.slice(0, MAX_TUI_DETAIL_CHARS - 1).trimEnd()}…`;
+  if (Array.from(detail).length <= MAX_TUI_DETAIL_CHARS) return detail;
+  return `${truncateTextByCodePoints(detail, MAX_TUI_DETAIL_CHARS - 1).trimEnd()}…`;
 }
 
 export function formatReviewTodoState(state: ReviewTodoState): string {
@@ -652,102 +659,24 @@ export function reviewIntentMatches(a?: ReviewIntent, b?: ReviewIntent): boolean
 export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): number | undefined {
   const detail = state.items.find((item) => item.id === "report")?.detail;
   if (detail === undefined) return undefined;
-  // shortcut: tolerant of a short prose suffix ("3 findings") because the model authors free-form detail; still rejects decimals/negatives.
+  // Tolerant of a short prose suffix ("3 findings") because the model authors free-form detail; still rejects decimals/negatives.
   const match = detail.trim().match(/^(\d+)(?:\s+(?:findings?|issues?|todos?))?$/i);
   if (!match) return undefined;
   const count = Number(match[1]);
   return Number.isSafeInteger(count) ? count : undefined;
 }
 
-// Count/status suffix accepted after the Findings label. It is bounded to the
-// shapes reports actually use, so a chat line such as "**Findings** - I
-// disagree with the second one" cannot pose as the published report.
-const PUBLISHED_FINDINGS_STATUS = String.raw`(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))`;
-const PUBLISHED_FINDINGS_SUFFIX = String.raw`(?:[ \t]*[:\-(\u2013\u2014][ \t]*(?:${PUBLISHED_FINDINGS_STATUS})?[ \t]*\)?)?`;
-// The numbered prefix matches the report template's `3. **Findings**` and
-// `## 3. Findings` headings.
-const PUBLISHED_FINDINGS_HEADER = new RegExp(
-  String.raw`^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?Findings${PUBLISHED_FINDINGS_SUFFIX}|\*\*Findings${PUBLISHED_FINDINGS_SUFFIX}\*\*${PUBLISHED_FINDINGS_SUFFIX})[ \t]*$`,
-  "im",
-);
-
-/**
- * Match the published report's Findings header, including an optional
- * count/status suffix. Shared by report detection and count parsing so the
- * two cannot drift.
- */
-export function findPublishedReviewFindingsHeader(text: string): RegExpExecArray | null {
-  return PUBLISHED_FINDINGS_HEADER.exec(text);
-}
-
-/**
- * Findings count when `text` is the structured report mandated by the review
- * workflow. The report is normally published as the final assistant message,
- * where the model can no longer call review_todo, so this lets settlement
- * record the report row without trusting an arbitrary final message.
- */
-export function publishedReviewFindingsCount(text: string): number | undefined {
-  const header = findPublishedReviewFindingsHeader(text);
-  if (!header) return undefined;
-  const rest = text.slice(header.index + header[0].length);
-  const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\((?:blocking|non-blocking)\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
-  const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
-  const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:issue|todo)\b[ \t]*\((?:blocking|non-blocking)\)/gim);
-  if (entries) return entries.length;
-  // Tolerant no-issues match: model may reword mandated sentence.
-  if (/no\s+(?:blocking\s+|non-blocking\s+)?issues?\s+found/i.test(section)) return 0;
-  return undefined;
-}
-
-// Count/suffix tolerance mirrors the Findings header so a report that decorates
-// the Optional heading the same way still reaches `--fix`.
-const PUBLISHED_OPTIONAL_STATUS = String.raw`(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:suggestions?|comments?|notes?|items?))?|suggestions?|comments?|notes?|items?)?|none|no[ \t]+(?:suggestions?|comments?|notes?|items?))`;
-const PUBLISHED_OPTIONAL_SUFFIX = String.raw`(?:[ \t]*[:\-(\u2013\u2014][ \t]*(?:${PUBLISHED_OPTIONAL_STATUS})?[ \t]*\)?)?`;
-const PUBLISHED_OPTIONAL_HEADER = new RegExp(
-  String.raw`^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?Optional feedback${PUBLISHED_OPTIONAL_SUFFIX}|\*\*Optional feedback${PUBLISHED_OPTIONAL_SUFFIX}\*\*${PUBLISHED_OPTIONAL_SUFFIX})[ \t]*$`,
-  "im",
-);
-
-/**
- * Optional-feedback status for `--fix`. Findings track issue/todo
- * only, so a zero-Findings report can still hold suggestion/nitpick entries.
- * `note` entries are context only and never counted. A single header test
- * decides absent vs present so callers never re-derive with a loose prose
- * match that misfires on incidental mentions.
- */
-export type PublishedReviewOptionalStatus =
-  | { kind: "absent" }
-  | { kind: "unparsable" }
-  | { kind: "empty" }
-  | { kind: "count"; count: number };
-
-export function describePublishedReviewOptional(text: string): PublishedReviewOptionalStatus {
-  const header = PUBLISHED_OPTIONAL_HEADER.exec(text);
-  if (!header) return { kind: "absent" };
-  const rest = text.slice(header.index + header[0].length);
-  // shortcut: a fully-bolded entry line must not serve as the section terminator.
-  const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\(non-blocking\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
-  const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
-  const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:suggestion|nitpick)\b[ \t]*\(non-blocking\)/gim);
-  if (entries) return { kind: "count", count: entries.length };
-  // Explicit empty signal means present-but-empty. Otherwise a suggestion-like
-  // line that failed to parse is unknown, not empty; truly empty prose stays empty.
-  if (/\b(?:none|no\s+(?:actionable\s+)?(?:suggestions?|comments?|notes?|items?))\b/i.test(section)) return { kind: "empty" };
-  if (/\b(?:suggestion|nitpick)\b/i.test(section)) return { kind: "unparsable" };
-  return { kind: "empty" };
-}
-
-/**
- * Optional-feedback actionable count for `--fix`. Wrapper over
- * describePublishedReviewOptional: absent and present-but-unparsable both
- * map to undefined, empty maps to 0.
- */
-export function publishedReviewOptionalCount(text: string): number | undefined {
-  const status = describePublishedReviewOptional(text);
-  if (status.kind === "count") return status.count;
-  if (status.kind === "empty") return 0;
-  return undefined;
-}
+export {
+  describePublishedReviewOptional,
+  extractPublishedReviewSections,
+  findPublishedReviewFindingsHeader,
+  PUBLISHED_FINDINGS_ENTRY_PATTERN,
+  PUBLISHED_OPTIONAL_ENTRY_PATTERN,
+  publishedReviewFindingsCount,
+  publishedReviewOptionalCount,
+  splitReviewEntryBlocks,
+  type PublishedReviewOptionalStatus,
+} from "./review-report-parse.js";
 
 function reviewTodoIcon(status: ReviewTodoStatus): string {
   return {

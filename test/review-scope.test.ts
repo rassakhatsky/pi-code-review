@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectCommittedDiff, formatReviewDiffSize, resolveReviewScope, REVIEW_INLINE_DIFF_MAX_BUFFER, staleMainFailureReason } from "../internal/review-scope.ts";
+import { collectChangedFileList, collectCommittedDiff, formatReviewDiffSize, resolveReviewScope, REVIEW_INLINE_DIFF_MAX_BUFFER, staleMainFailureReason } from "../internal/review-scope.ts";
 
 function errorWith(props: Record<string, unknown>, message = "git failed"): Error {
   return Object.assign(new Error(message), props);
@@ -161,5 +161,96 @@ describe("review scope stale-main failure", () => {
     expect(formatReviewDiffSize(0)).toBe("0 bytes");
     expect(formatReviewDiffSize(120000)).toBe("120000 bytes");
     expect(formatReviewDiffSize(120001)).toBe("over 120000 bytes");
+  });
+
+  test("caps an oversized branch without buffering its stat or diff", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      git("switch", "-c", "review-b");
+      for (let i = 0; i < 55; i++) writeFileSync(join(root, `file-${i}.txt`), `content ${i}\n`);
+      git("add", "-A");
+      git("commit", "-m", "55 files");
+
+      const scope = await resolveReviewScope(root);
+      // Stat and the full diff are skipped on the refusing path so a huge
+      // branch never pays buffer cost before reaching reviewer-coverage refusal.
+      expect(scope.changedFiles).toHaveLength(50);
+      expect(scope.changedFilesTruncated).toBe(5);
+      expect(scope.diffStat).toBe("");
+      expect(scope.committedDiff).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("does not mislabel a non-main failure as a missing local main", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      git("switch", "--detach", "HEAD");
+      const scope = await resolveReviewScope(root);
+      expect(scope.branch).toBe("");
+    } catch (error) {
+      expect(String(error)).not.toContain("Local main branch is missing");
+      throw error;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("reports a missing local main instead of raw git output", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      git("switch", "-c", "review-b");
+      git("update-ref", "-d", "refs/heads/main");
+      await expect(resolveReviewScope(root)).rejects.toThrow("Local main branch is missing");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("review scope changed files", () => {
+  test("lists files changed between two SHAs", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      git("switch", "-c", "review-b");
+      writeFileSync(join(root, "a.txt"), "a\n");
+      git("add", "a.txt");
+      git("commit", "-m", "a");
+      const from = git("rev-parse", "main");
+      const to = git("rev-parse", "HEAD");
+      expect(await collectChangedFileList(root, from, to)).toEqual(["a.txt"]);
+      expect(await collectChangedFileList(root, to, to)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -77,6 +77,40 @@ describe("review agent settings", () => {
     expect(fileURLToPath(consumerValue)).toBe(scopeGuardPath);
   });
 
+  test("encodes newline-containing extension paths as one file URL entry", () => {
+    const scopeGuardPath = resolve("repo\nwith-newline", "internal", "review-git-scope-guard.ts");
+    const markdown = renderReviewAgentMarkdown(
+      "code-reviewer",
+      "Review changed code",
+      "Return findings only.",
+      { model: "inherit", thinking: "off" },
+      scopeGuardPath,
+    );
+    const lines = markdown.split("\n").filter((line) => line.startsWith("subagentOnlyExtensions:"));
+    expect(lines).toHaveLength(1);
+    const serialized = lines[0]?.match(/^subagentOnlyExtensions: (.+)$/)?.[1];
+    if (!serialized) throw new Error("Generated frontmatter has no extension path.");
+
+    const consumerValue = serialized.slice(1, -1);
+    expect(consumerValue.split(",")).toHaveLength(1);
+    expect(consumerValue).toContain("file:");
+    expect(fileURLToPath(consumerValue)).toBe(scopeGuardPath);
+  });
+
+  test("keeps hash, colon, and space paths as one quoted frontmatter entry", () => {
+    const scopeGuardPath = resolve("repo #hash: with space", "internal", "review-git-scope-guard.ts");
+    const markdown = renderReviewAgentMarkdown(
+      "code-reviewer",
+      "Review changed code",
+      "Return findings only.",
+      { model: "inherit", thinking: "off" },
+      scopeGuardPath,
+    );
+    const serialized = markdown.match(/^subagentOnlyExtensions: (.+)$/m)?.[1];
+    if (!serialized) throw new Error("Generated frontmatter has no extension path.");
+    expect(JSON.parse(serialized)).toBe(scopeGuardPath);
+  });
+
   test("uses the latest thinking level from the current session branch", () => {
     expect(currentReviewThinking([
       { type: "thinking_level_change", thinkingLevel: "low" },

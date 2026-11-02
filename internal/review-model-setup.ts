@@ -1,5 +1,3 @@
-import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureGitExclude } from "./review-git-exclude.js";
 import {
@@ -41,7 +39,12 @@ async function promptForReviewModel(ctx: ExtensionContext, title: string): Promi
     if (options.length >= 30) break;
     if (seen.has(candidate)) continue;
     seen.add(candidate);
-    options.push(current !== undefined && candidate === current ? `${candidate} (current session model)` : candidate);
+    // Reserved labels must stay unique: a model id equal to one would make
+    // indexOf resolve the wrong value.
+    const label = candidate === inheritLabel || candidate === customLabel
+      ? `${candidate} (model)`
+      : current !== undefined && candidate === current ? `${candidate} (current session model)` : candidate;
+    options.push(label);
     values.push(candidate);
   }
   options.push(customLabel);
@@ -82,7 +85,7 @@ export async function ensureReviewModelSetup(
   const existing = settingsStatus.file;
   if (settingsStatus.status === "unreadable" && ctx.hasUI) {
     ctx.ui.notify(
-      `Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); setup will re-prompt and the current file is kept as a backup.`,
+      `Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); setup will re-prompt and replace the current file.`,
       "warning",
     );
   }
@@ -93,7 +96,10 @@ export async function ensureReviewModelSetup(
       "warning",
     );
   }
-  const missing = tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && existing?.[tier] === undefined);
+  // A tier with an unrecognized saved thinking level counts as missing so
+  // setup re-prompts and overwrites it instead of warning forever.
+  const invalidSet = new Set(invalidThinking);
+  const missing = tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && (existing?.[tier] === undefined || invalidSet.has(tier)));
   if (missing.length === 0) return;
   if (!ctx.hasUI) return;
   const file: ReviewSettingsFile = {};
@@ -127,11 +133,6 @@ export async function ensureReviewModelSetup(
     if (!(await askTier(missing[0]))) return;
   }
   try {
-    if (settingsStatus.status === "unreadable" && settingsStatus.raw !== undefined) {
-      // Keep the first backup: repeated corrupt setups must not destroy the original evidence.
-      const backupPath = join(repoRoot, ".pi", "code-review-settings.bak.json");
-      if (!existsSync(backupPath)) writeFileSync(backupPath, settingsStatus.raw, "utf8");
-    }
     writeReviewSettingsFile(repoRoot, file);
     ensureGitExclude(repoRoot);
   } catch (error) {

@@ -1,49 +1,54 @@
-import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
+import { sweepStaleTempFiles, writeAtomicFile } from "./review-atomic-file.js";
 
 export const GENERATED_AGENT_EXCLUDE_PATTERN = ".pi/agents/pi-code-review/";
 export const REVIEW_FEEDBACK_EXCLUDE_PATTERN = ".pi/code-review-feedback.jsonl";
 export const REVIEW_SETTINGS_EXCLUDE_PATTERN = ".pi/code-review-settings.json";
-export const REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN = ".pi/code-review-settings.bak.json";
 
-export function resolveRepoRoot(cwd: string) {
+const execFileAsync = promisify(execFile);
+
+// Async variant for command hot paths so slow local git never freezes the TUI event loop.
+// Returns undefined only when cwd is not inside a git working tree; transient
+// failures (timeout, permission) throw so callers do not misreport them as outside-a-repo.
+export async function resolveRepoRootAsync(cwd: string): Promise<string | undefined> {
   try {
-    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();
-  } catch {
-    return cwd;
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 15_000 });
+    return stdout.trim() || undefined;
+  } catch (error) {
+    const execError = error as { code?: unknown; stderr?: unknown };
+    const stderr = typeof execError.stderr === "string" ? execError.stderr : "";
+    if (/not a git repository/i.test(stderr)) return undefined;
+    throw new Error("Could not verify git repository (timeout/permission); check git access and retry.");
   }
 }
 
 export function ensureGitExclude(repoRoot: string) {
   try {
-    const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8" }).trim();
+    const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 }).trim();
     const excludePath = isAbsolute(gitDir) ? join(gitDir, "info", "exclude") : join(repoRoot, gitDir, "info", "exclude");
     mkdirSync(dirname(excludePath), { recursive: true });
+    try {
+      // Never write through a symlinked exclude: leave the user's link alone.
+      if (lstatSync(excludePath).isSymbolicLink()) return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
 
     const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
-    // shortcut: append-only per-pattern so upgrading from an older install never duplicates existing lines.
+    // Append-only per-pattern so upgrading from an older install never duplicates existing lines.
     const existingLines = new Set(existing.split("\n").map((line) => line.trim()));
-    const missing = [GENERATED_AGENT_EXCLUDE_PATTERN, REVIEW_FEEDBACK_EXCLUDE_PATTERN, REVIEW_SETTINGS_EXCLUDE_PATTERN, REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN]
+    const missing = [GENERATED_AGENT_EXCLUDE_PATTERN, REVIEW_FEEDBACK_EXCLUDE_PATTERN, REVIEW_SETTINGS_EXCLUDE_PATTERN]
       .filter((pattern) => !existingLines.has(pattern));
     if (missing.length > 0) {
       const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
       const header = existing.includes("# pi-code-review generated subagents") ? "" : "# pi-code-review generated subagents\n";
       const next = `${existing}${prefix}${header}${missing.join("\n")}\n`;
-      // Atomic temp-file + rename: a crash must never leave a truncated exclude file behind.
-      const tempPath = `${excludePath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
-      try {
-        writeFileSync(tempPath, next, "utf8");
-        renameSync(tempPath, excludePath);
-      } catch (error) {
-        try {
-          rmSync(tempPath, { force: true });
-        } catch {
-          // Ignore cleanup failures so the original error is preserved.
-        }
-        throw error;
-      }
+      // Crash-safe write; sweep stale temps so a killed save never litters .git/info.
+      sweepStaleTempFiles(dirname(excludePath), `${basename(excludePath)}.tmp-`);
+      writeAtomicFile(excludePath, next);
     }
   } catch {
     // Best-effort only.

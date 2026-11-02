@@ -1,0 +1,255 @@
+import reviewerConfig from "./review-reviewer-config.json" with { type: "json" };
+import { classifyReviewerReceipt } from "./review-outcome.js";
+import { isRecord, REVIEW_AGENT_NAMES, type ReviewTodoState } from "./review-todos.js";
+import { truncateTextByCodePoints, truncateWithSeparatorBackup } from "./review-text.js";
+import type { ReviewDiffScope } from "./review-git-scope-guard.js";
+
+export type ReviewSubagentResult = Record<string, unknown>;
+
+export const REVIEW_SUBAGENT_FAILURE_STATES = new Set<string>(reviewerConfig.failureStates);
+export const REVIEW_SUBAGENT_SUCCESS_STATES = new Set<string>(reviewerConfig.successStates);
+
+export const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
+
+export function diagnosticText(value: unknown): string | undefined {
+  let text: string | undefined;
+  if (typeof value === "string") text = value;
+  else if (typeof value === "number" || typeof value === "boolean") text = String(value);
+  else if (value instanceof Error) {
+    text = value.message || value.name || String(value);
+  }
+  else if (isRecord(value) && typeof value.message === "string") text = value.message;
+  else if (isRecord(value) && typeof value.reason === "string") text = value.reason;
+  else if (value !== undefined && value !== null) {
+    try {
+      const serialized = JSON.stringify(value);
+      text = serialized === undefined ? String(value) : serialized;
+    } catch {
+      text = String(value);
+    }
+  }
+  const normalized = text?.replace(/\s+/g, " ").trim();
+  return normalized || undefined;
+}
+
+// Failure diagnostics keep both ends: provider errors often put the failing
+// lens or file at the tail, so a head-only cut hides the fix location.
+export function boundReviewFailureDetail(detail: string): string {
+  const chars = Array.from(detail);
+  if (chars.length <= 450) return detail;
+  const omitted = chars.length - 400;
+  const headRaw = truncateWithSeparatorBackup(chars.slice(0, 240).join(""), 221, 150);
+  const head = headRaw.endsWith("…") ? headRaw.slice(0, -1) : headRaw;
+  const tail = chars.slice(chars.length - 200).join("");
+  return `${head}…[+${omitted} chars]…${tail}`;
+}
+
+// Foreground workflow details expose flattened child execution receipts under
+// results, while the file-backed workflow's normalized return value is under
+// workflow.value. Prefer the projected value when present; its stable keys and
+// synthetic diagnostics are the contract consumed by the parent extension.
+// Raw receipts use workflowKey/exitCode rather than the ok field returned by
+// the workflow script, so normalize both shapes for compatibility fixtures and
+// non-workflow subagent results. Outcome precedence is canonical in
+// internal/review-outcome.ts; the workflow script mirrors it.
+export function normalizeReviewSubagentResult(result: unknown): ReviewSubagentResult {
+  if (!isRecord(result)) return {};
+
+  const normalized = { ...result };
+  const key = result.key;
+  const workflowKey = result.workflowKey;
+  if (typeof key === "string") {
+    if (workflowKey !== undefined && (typeof workflowKey !== "string" || workflowKey !== key)) {
+      delete normalized.key;
+    }
+  } else if (key === undefined && typeof workflowKey === "string") {
+    normalized.key = workflowKey;
+  } else {
+    delete normalized.key;
+  }
+
+  delete normalized.ok;
+  const classified = classifyReviewerReceipt(result, REVIEW_SUBAGENT_FAILURE_STATES, REVIEW_SUBAGENT_SUCCESS_STATES);
+  if (classified !== undefined) normalized.ok = classified;
+
+  return normalized;
+}
+
+export function normalizedReviewSubagentResults(details: unknown): ReviewSubagentResult[] {
+  if (!isRecord(details)) return [];
+
+  const workflow = details.workflow;
+  if (isRecord(workflow) && Array.isArray(workflow.value)) {
+    return workflow.value.map(normalizeReviewSubagentResult);
+  }
+
+  if (!Array.isArray(details.results)) return [];
+  return details.results.map(normalizeReviewSubagentResult);
+}
+
+export function reviewSubagentResultFailures(details: unknown, expectedKeys?: readonly string[]): ReviewSubagentResult[] {
+  // When the expected fan-out keys are known, ignore extra receipts (for
+  // example duplicate provider deliveries): only mapped reviewer failures
+  // may block coverage. Fail closed on conflict: any failure receipt for a
+  // key blocks coverage, since a success receipt may be the stale replay
+  // and a failure may report the fresh run.
+  const expected = expectedKeys ? new Set(expectedKeys) : undefined;
+  const all = normalizedReviewSubagentResults(details).filter((result) => {
+    if (expected !== undefined && (typeof result.key !== "string" || !expected.has(result.key))) return false;
+    return true;
+  });
+  const seenFailureKeys = new Set<string>();
+  return all.filter((result) => {
+    if (typeof result.key === "string" && seenFailureKeys.has(result.key)) return false;
+    const state = diagnosticText(result.state)?.toLowerCase();
+    const failed = result.ok !== true || (state !== undefined && REVIEW_SUBAGENT_FAILURE_STATES.has(state));
+    if (failed && typeof result.key === "string") seenFailureKeys.add(result.key);
+    return failed;
+  });
+}
+
+export function mergeReviewSubagentResultFailures(
+  current: readonly ReviewSubagentResult[],
+  incoming: readonly ReviewSubagentResult[],
+): ReviewSubagentResult[] {
+  const merged = [...current];
+  for (const result of incoming) {
+    const key = typeof result.key === "string" ? result.key : undefined;
+    const existingIndex = key === undefined
+      ? -1
+      : merged.findIndex((candidate) => candidate.key === key);
+    if (existingIndex >= 0) merged[existingIndex] = result;
+    else merged.push(result);
+  }
+  return merged;
+}
+
+export function reviewSubagentReceiptDiagnostic(result: ReviewSubagentResult): string | undefined {
+  return diagnosticText(result.error)
+    ?? diagnosticText(result.reason)
+    ?? diagnosticText(result.message)
+    ?? diagnosticText(result.terminalOutcome);
+}
+
+export function formatReviewSubagentResultFailureDiagnostic(details: unknown, expectedKeys?: readonly string[]): string | undefined {
+  const failedResults = reviewSubagentResultFailures(details, expectedKeys);
+  if (failedResults.length === 0) return undefined;
+
+  const detail = failedResults.map((result) => {
+    const key = diagnosticText(result.key) ?? "unknown reviewer";
+    const reason = reviewSubagentReceiptDiagnostic(result)
+      ?? NO_REVIEW_FAILURE_REASON;
+    return `${key}: ${reason}`;
+  }).join("; ");
+  const boundedDetail = boundReviewFailureDetail(detail);
+  return `Reviewer pass failed: ${boundedDetail}`;
+}
+
+export function expectedReviewReviewerKeys(state: ReviewTodoState | undefined): readonly string[] {
+  if (state?.mode === "single" && state.agent) return [state.agent];
+  return REVIEW_AGENT_NAMES;
+}
+
+export function reviewWorkflowScopeDiagnostic(
+  input: Record<string, unknown>,
+  scope: ReviewDiffScope | undefined,
+): string | undefined {
+  if (!scope || typeof scope.branch !== "string" || typeof scope.mergeBase !== "string") {
+    return "Reviewer workflow could not be validated against a complete frozen review scope.";
+  }
+
+  const args = input.args;
+  if (!isRecord(args)) {
+    return "Reviewer workflow input did not include the required frozen review scope arguments.";
+  }
+
+  const changedFiles = args.changedFiles;
+  const changedFilesMatch = Array.isArray(changedFiles)
+    && changedFiles.length === scope.changedFiles.length
+    && [...changedFiles].sort().every((file, index) => file === [...scope.changedFiles].sort()[index]);
+  if (
+    args.branch === scope.branch
+    && args.mergeBase === scope.mergeBase
+    && args.head === scope.headSha
+    && changedFilesMatch
+  ) return undefined;
+
+  const receivedChangedFiles = Array.isArray(changedFiles)
+    ? JSON.stringify(changedFiles)
+    : diagnosticText(changedFiles) ?? "(missing)";
+  return [
+    "Reviewer workflow arguments did not match the frozen review scope.",
+    `Expected branch=${scope.branch}, mergeBase=${scope.mergeBase}, head=${scope.headSha}, changedFiles=${JSON.stringify(scope.changedFiles)};`,
+    `received branch=${diagnosticText(args.branch) ?? "(missing)"}, mergeBase=${diagnosticText(args.mergeBase) ?? "(missing)"}, head=${diagnosticText(args.head) ?? "(missing)"}, changedFiles=${receivedChangedFiles}.`,
+  ].join(" ");
+}
+
+export function reviewRuntimeAgentMappingText(value: unknown): string {
+  if (!isRecord(value)) return "(missing)";
+  return Object.keys(value).sort().map((key) => `${key}=${diagnosticText(value[key]) ?? "(missing)"}`).join(", ");
+}
+
+export function hasExpectedRuntimeAgentMapping(
+  value: unknown,
+  expected: Readonly<Record<string, string>> | undefined,
+): boolean {
+  if (!expected || !isRecord(value)) return false;
+  const expectedKeys = Object.keys(expected);
+  const receivedKeys = Object.keys(value);
+  return receivedKeys.length === expectedKeys.length
+    && expectedKeys.every((key) => value[key] === expected[key]);
+}
+
+export function validateReviewSubagentFanout(
+  input: Record<string, unknown>,
+  details: Record<string, unknown>,
+  state: ReviewTodoState | undefined,
+  expectedScope?: ReviewDiffScope,
+  expectedRuntimeAgents?: Readonly<Record<string, string>>,
+  workflowScriptPath?: string,
+): { valid: boolean; diagnostic: string } {
+  if (workflowScriptPath === undefined || input.workflow !== workflowScriptPath) {
+    return {
+      valid: false,
+      diagnostic: "Reviewer result did not come from the expected foreground review workflow.",
+    };
+  }
+  if (details.mode !== "workflow" || !Array.isArray(details.results)) {
+    return {
+      valid: false,
+      diagnostic: "Reviewer workflow result did not include a mapped foreground reviewer fan-out.",
+    };
+  }
+
+  const scopeDiagnostic = reviewWorkflowScopeDiagnostic(input, expectedScope);
+  if (scopeDiagnostic) return { valid: false, diagnostic: scopeDiagnostic };
+
+  const inputArgs = isRecord(input.args) ? input.args : undefined;
+  if (!hasExpectedRuntimeAgentMapping(inputArgs?.runtimeAgents, expectedRuntimeAgents)) {
+    return {
+      valid: false,
+      diagnostic: [
+        "Reviewer workflow runtime-agent mapping did not match the active generation.",
+        `Expected: ${reviewRuntimeAgentMappingText(expectedRuntimeAgents)};`,
+        `received: ${reviewRuntimeAgentMappingText(inputArgs?.runtimeAgents)}.`,
+      ].join(" "),
+    };
+  }
+
+  const expectedKeys = expectedReviewReviewerKeys(state);
+  const resultKeys = normalizedReviewSubagentResults(details).map((result) =>
+    typeof result.key === "string" ? result.key : undefined);
+  const receivedKeys = resultKeys.map((key) => key ?? "(missing)").join(", ") || "(none)";
+  // Accept a superset: one duplicate provider receipt must not invalidate an
+  // otherwise complete fan-out. Every expected key must still be present.
+  const hasExpectedKeys = expectedKeys.every((key) => resultKeys.includes(key));
+  if (!hasExpectedKeys) {
+    return {
+      valid: false,
+      diagnostic: `Reviewer workflow result keys did not match the expected reviewer fan-out. Expected: ${expectedKeys.join(", ")}; received: ${receivedKeys}.`,
+    };
+  }
+
+  return { valid: true, diagnostic: "" };
+}
+
