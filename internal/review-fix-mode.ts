@@ -24,7 +24,9 @@ export function extractFixReportOverview(report: string): string | undefined {
   const match = /^(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?|\d+\.[ \t]+)?(?:\*\*)?Code overview(?:[ \t]*[:\-(–—][^*\n]*)?(?:\*\*)?[ \t]*\n([\s\S]*?)^(?:#{1,6}[ \t]+|\d+\.[ \t]+\*\*[^*\n]+\*\*(?:[ \t]*[:\-(–—][ \t]*(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))?[ \t]*\)?)?[ \t]*$|\*\*[^*\n]+\*\*(?:[ \t]*[:\-(–—][ \t]*(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))?[ \t]*\)?)?[ \t]*$)/im.exec(report);
   const overview = match?.[1]?.trim();
   if (!overview) return undefined;
-  return overview.length > MAX_FIX_OVERVIEW_CHARS ? `${overview.slice(0, MAX_FIX_OVERVIEW_CHARS)}\n…` : overview;
+  // Array.from splits by code point so a cut never halves a surrogate pair.
+  const chars = Array.from(overview);
+  return chars.length > MAX_FIX_OVERVIEW_CHARS ? `${chars.slice(0, MAX_FIX_OVERVIEW_CHARS).join("")}\n…` : overview;
 }
 
 function readCurrentFixBaseline(repoRoot: string): { headSha?: string; mainSha?: string } {
@@ -179,13 +181,15 @@ export async function runReviewFixMode(
       }
     }
   }
-  const fixReportTruncated = lastReport.length > MAX_FIX_REPORT_CHARS;
+  // Array.from splits by code point so a cut never halves a surrogate pair.
+  const reportChars = Array.from(lastReport);
+  const fixReportTruncated = reportChars.length > MAX_FIX_REPORT_CHARS;
   // Findings live at the end of the report; keep the tail so no
   // validated fix is silently dropped. Prepend the Code overview
   // excerpt when present so the fixer still sees what changed.
   const fixOverview = fixReportTruncated ? extractFixReportOverview(lastReport) : undefined;
   const fixReport = fixReportTruncated
-    ? `${fixOverview ? `Code overview (from full report):\n${fixOverview}\n\n` : ""}…(head omitted, truncated from ${lastReport.length} chars)\n${lastReport.slice(lastReport.length - MAX_FIX_REPORT_CHARS)}`
+    ? `${fixOverview ? `Code overview (from full report):\n${fixOverview}\n\n` : ""}…(head omitted, truncated from ${reportChars.length} chars)\n${reportChars.slice(reportChars.length - MAX_FIX_REPORT_CHARS).join("")}`
     : lastReport;
   if (fixReportTruncated) {
     ctx.ui.notify(

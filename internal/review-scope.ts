@@ -69,7 +69,8 @@ export async function collectCommittedDiff(cwd: string, args: string[], options?
     const stderr = error instanceof Error && "stderr" in error
       ? String((error as { stderr?: unknown }).stderr ?? "").trim()
       : "";
-    throw new Error(stderr || `git ${args.join(" ")} failed`);
+    const detail = stderr || (error instanceof Error ? error.message : String(error));
+    throw new Error(detail || `git ${args.join(" ")} failed`);
   }
   const committedDiffBytes = output.byteLength;
   if (committedDiffBytes > MAX_INLINE_REVIEW_DIFF_BYTES) {

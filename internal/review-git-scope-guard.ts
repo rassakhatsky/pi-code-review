@@ -18,7 +18,8 @@
  * security issues. Only report cases where a normal, literal review command is
  * wrongly blocked or wrongly allowed.
  */
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { isToolCallEventType, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
@@ -227,13 +228,16 @@ const REVIEW_INTERPRETER_COMMAND_PATTERN =
 const REVIEW_OPAQUE_SHELL_REASON =
   "Blocked opaque shell wrapper or command substitution during code review. Use a literal executable and arguments so the review guard can verify command scope before execution.";
 
-function runReviewGit(cwd: string, args: string[]) {
-  return execFileSync("git", args, {
+const execFileAsync = promisify(execFile);
+
+async function runReviewGit(cwd: string, args: string[]) {
+  const { stdout } = await execFileAsync("git", args, {
     cwd,
     encoding: "utf8",
     timeout: REVIEW_GIT_TIMEOUT_MS,
     maxBuffer: REVIEW_GIT_MAX_BUFFER,
   });
+  return stdout;
 }
 
 export function reviewSubagentArtifactViolation(value: string | undefined): string | undefined {
@@ -918,7 +922,7 @@ export function registerReviewGitScopeGuard(
       const baseline = `${reviewScope.mainSha}...${reviewScope.headSha}`;
       // Older generated scope bridges did not retain the repository root. Keep
       // those sessions usable while all newly resolved scopes use the frozen root.
-      const diff = runReviewGit(
+      const diff = await runReviewGit(
         reviewScope.repoRoot ?? ctx.cwd,
         ["--literal-pathspecs", "diff", baseline, "--", params.path],
       );

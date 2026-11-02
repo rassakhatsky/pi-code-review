@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { sweepStaleTempFiles, writeAtomicFile } from "./review-atomic-file.js";
 
@@ -23,6 +23,12 @@ export function ensureGitExclude(repoRoot: string) {
     const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8" }).trim();
     const excludePath = isAbsolute(gitDir) ? join(gitDir, "info", "exclude") : join(repoRoot, gitDir, "info", "exclude");
     mkdirSync(dirname(excludePath), { recursive: true });
+    try {
+      // Never write through a symlinked exclude: leave the user's link alone.
+      if (lstatSync(excludePath).isSymbolicLink()) return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
 
     const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
     // Append-only per-pattern so upgrading from an older install never duplicates existing lines.

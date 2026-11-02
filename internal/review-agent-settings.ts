@@ -192,7 +192,7 @@ export function resolveReviewAgentSettings(
 }
 
 function serializeScopeGuardPath(scopeGuardPath: string) {
-  if (!scopeGuardPath.includes(",")) return scopeGuardPath;
+  if (!scopeGuardPath.includes(",") && !/[\n\r]/.test(scopeGuardPath)) return scopeGuardPath;
   return pathToFileURL(scopeGuardPath).href.replaceAll(",", "%2C");
 }
 

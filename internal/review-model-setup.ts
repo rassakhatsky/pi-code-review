@@ -41,7 +41,12 @@ async function promptForReviewModel(ctx: ExtensionContext, title: string): Promi
     if (options.length >= 30) break;
     if (seen.has(candidate)) continue;
     seen.add(candidate);
-    options.push(current !== undefined && candidate === current ? `${candidate} (current session model)` : candidate);
+    // Reserved labels must stay unique: a model id equal to one would make
+    // indexOf resolve the wrong value.
+    const label = candidate === inheritLabel || candidate === customLabel
+      ? `${candidate} (model)`
+      : current !== undefined && candidate === current ? `${candidate} (current session model)` : candidate;
+    options.push(label);
     values.push(candidate);
   }
   options.push(customLabel);

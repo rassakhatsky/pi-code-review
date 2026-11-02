@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Temp files younger than this are left alone: they may belong to a
@@ -22,8 +22,12 @@ export function sweepStaleTempFiles(dir: string, prefix: string, ageMs = STALE_A
       if (!file.startsWith(prefix)) continue;
       if (!isAtomicTempFile(file)) continue;
       try {
-        if (statSync(join(dir, file)).mtimeMs > cutoff) continue;
-        rmSync(join(dir, file), { force: true });
+        const target = join(dir, file);
+        // Never follow symlinks: a linked temp is not crash litter.
+        const entry = lstatSync(target);
+        if (entry.isSymbolicLink()) continue;
+        if (entry.mtimeMs > cutoff) continue;
+        rmSync(target, { force: true });
       } catch {
         continue;
       }
