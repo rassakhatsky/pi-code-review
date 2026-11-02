@@ -6,12 +6,21 @@ import { join } from "node:path";
 // concurrent writer that has not renamed yet. Older files are crash litter.
 export const STALE_ATOMIC_TEMP_AGE_MS = 5 * 60 * 1000;
 
+// Atomic-write temps look like `<name>.tmp-<pid>-<rand>`; anything else is
+// a real asset and must never match the crash-leftover sweep.
+export const ATOMIC_TEMP_PATTERN = /\.tmp-\d+-[A-Za-z0-9]+$/;
+
+export function isAtomicTempFile(name: string): boolean {
+  return ATOMIC_TEMP_PATTERN.test(name);
+}
+
 // Best-effort only: stale temp files must never block the real write.
 export function sweepStaleTempFiles(dir: string, prefix: string, ageMs = STALE_ATOMIC_TEMP_AGE_MS): void {
   const cutoff = Date.now() - ageMs;
   try {
     for (const file of readdirSync(dir)) {
       if (!file.startsWith(prefix)) continue;
+      if (!isAtomicTempFile(file)) continue;
       try {
         if (statSync(join(dir, file)).mtimeMs > cutoff) continue;
         rmSync(join(dir, file), { force: true });

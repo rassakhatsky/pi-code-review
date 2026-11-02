@@ -11,7 +11,7 @@ import {
 import { dirname, join, relative, sep } from "node:path";
 import reviewerConfig from "../../internal/review-reviewer-config.json" with { type: "json" };
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { STALE_ATOMIC_TEMP_AGE_MS, writeAtomicFile } from "../../internal/review-atomic-file.js";
+import { isAtomicTempFile, STALE_ATOMIC_TEMP_AGE_MS, writeAtomicFile } from "../../internal/review-atomic-file.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
 import { collectCommittedDiff, formatReviewDiffSize, resolveReviewScope, reviewScopeIdentity, REVIEW_INLINE_DIFF_MAX_BUFFER, type ReviewScope } from "../../internal/review-scope.js";
@@ -69,9 +69,9 @@ const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
 // only prune directories idle longer than this so session B never deletes
 // session A's live review assets.
 const STALE_REVIEW_AGENT_DIR_MS = 7 * 24 * 60 * 60 * 1000;
-// Atomic-write temps look like `<name>.tmp-<pid>-<rand>`; anything else is
-// a real asset and must never match the crash-leftover sweep.
-const REVIEW_AGENT_TEMP_PATTERN = /\.tmp-\d+-[A-Za-z0-9]+$/;
+// Crash-leftover sweep must only match atomic-write temps; anything else is
+// a real asset. Shared predicate in review-atomic-file keeps the producer
+// and both sweeps from drifting.
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
 // Scale for the review settlement timeouts, so the timing-sensitive tests
@@ -553,7 +553,7 @@ export function sweepReviewAgentTempFiles(agentDir: string): void {
   const tempCutoff = Date.now() - STALE_ATOMIC_TEMP_AGE_MS;
   try {
     for (const file of readdirSync(agentDir)) {
-      if (!REVIEW_AGENT_TEMP_PATTERN.test(file)) continue;
+      if (!isAtomicTempFile(file)) continue;
       try {
         const target = join(agentDir, file);
         if (lstatSync(target).isSymbolicLink()) continue;
