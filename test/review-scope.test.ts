@@ -162,4 +162,22 @@ describe("review scope stale-main failure", () => {
     expect(formatReviewDiffSize(120000)).toBe("120000 bytes");
     expect(formatReviewDiffSize(120001)).toBe("over 120000 bytes");
   });
+
+  test("reports a missing local main instead of raw git output", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      git("switch", "-c", "review-b");
+      git("update-ref", "-d", "refs/heads/main");
+      await expect(resolveReviewScope(root)).rejects.toThrow("Local main branch is missing");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
