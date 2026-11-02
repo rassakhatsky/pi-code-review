@@ -1178,6 +1178,38 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.some(({ message }) => message.includes("HEAD moved since the last review"))).toBe(true);
   });
 
+  test("/code-review --fix refuses when main moved since the review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const previousMain = runGit(repoRoot, "rev-parse", "main");
+    const reviewedHead = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha: previousMain, headSha: reviewedHead, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    runGit(repoRoot, "switch", "main");
+    writeFileSync(join(repoRoot, "d.txt"), "main work\n");
+    runGit(repoRoot, "add", "d.txt");
+    runGit(repoRoot, "commit", "-m", "post-review main change");
+    runGit(repoRoot, "switch", "review-b");
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt",
+    ]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("Local main moved since the last review"))).toBe(true);
+  });
+
   test("/code-review --fix refuses per-fix commits with a dirty tree", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
