@@ -1819,40 +1819,29 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "Staged, unstaged, and untracked files are not reviewed.",
     "",
     "Options:",
-    "  (none)      Full review with all seven lenses",
-    "  --quick     Run only the code-reviewer lens",
-    "  --deep      Full reviewer set plus per-finding history lookups",
-    "  --full      Force a whole-diff re-review even when the diff is unchanged",
-    "  --nits      Include nitpick (non-blocking) feedback; dropped by default",
-    "  --pr <n>    Add PR #n title/body as author-intent context (uses gh)",
-    "  --fix       Apply fixes from the last completed review; run alone",
-    "  --help      Show this help",
-    "",
-    "Examples:",
-    "  /code-review",
-    "  /code-review --quick --nits",
-    "  /code-review --pr 123",
-    "  /code-review --fix",
-  ].join("\n");
-
-  const reviewOneHelpText = () => [
-    "/code-review-one <agent>",
-    "",
-    "Run one named review agent against the committed diff of the current branch",
-    "against local main.",
+    "  (none)         Full review with all seven lenses",
+    "  --quick        Run only the code-reviewer lens",
+    "  --only <agent> Run only the named review lens",
+    "  --deep         Full reviewer set plus per-finding history lookups",
+    "  --full         Force a whole-diff re-review even when the diff is unchanged",
+    "  --nits         Include nitpick (non-blocking) feedback; dropped by default",
+    "  --pr <n>       Add PR #n title/body as author-intent context (uses gh)",
+    "  --fix          Apply fixes from the last completed review; run alone",
+    "  --help         Show this help",
     "",
     "Agents:",
     ...REVIEW_AGENT_SPECS.map((spec) => `  ${spec.name} — ${spec.description}`),
     "",
-    "Example: /code-review-one code-reviewer",
-    "Run /code-review --help for the full review options.",
+    "Examples:",
+    "  /code-review",
+    "  /code-review --quick --nits",
+    "  /code-review --only silent-failure-hunter",
+    "  /code-review --pr 123",
+    "  /code-review --fix",
   ].join("\n");
 
-  const registerReviewCommand = (name: "code-review" | "code-review-one") => {
-    pi.registerCommand(name, {
-      description: name === "code-review"
-        ? "Review the current branch against local main"
-        : "Run one named review agent against the current branch and local main",
+  pi.registerCommand("code-review", {
+      description: "Review the current branch against local main",
       handler: async (args, ctx) => {
         let fullReview = false;
         let nitsReview = false;
@@ -1860,16 +1849,16 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         let deepReview = false;
         let fixReview = false;
         let prNumber: number | undefined;
-        const requestedHelp = name === "code-review"
-          ? args.trim().split(/\s+/).includes("--help")
-          : args.trim() === "--help";
+        let onlyAgent: ReviewAgentName | undefined;
+        const requestedHelp = args.trim().split(/\s+/).includes("--help");
         if (requestedHelp) {
-          ctx.ui.notify(name === "code-review" ? reviewHelpText() : reviewOneHelpText(), "info");
+          ctx.ui.notify(reviewHelpText(), "info");
           return;
         }
-        if (name === "code-review") {
+        {
           const tokens = args.trim().split(/\s+/).filter((token) => token.length > 0);
           const unknownTokens: string[] = [];
+          const availableAgents: readonly ReviewAgentName[] = REVIEW_AGENT_SPECS.map(({ name: agentName }) => agentName);
           for (let index = 0; index < tokens.length; index++) {
             const token = tokens[index];
             if (token === "--full") {
@@ -1892,6 +1881,20 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
               fixReview = true;
               continue;
             }
+            if (token === "--only") {
+              const value = tokens[index + 1];
+              if (value === undefined || value.startsWith("--")) {
+                ctx.ui.notify(`/code-review --only requires an agent name, e.g. /code-review --only code-reviewer. Available agents: ${availableAgents.join(", ")}`, "warning");
+                return;
+              }
+              if (!availableAgents.includes(value as ReviewAgentName)) {
+                ctx.ui.notify(`Unknown agent "${value}" for --only. Available agents: ${availableAgents.join(", ")}`, "warning");
+                return;
+              }
+              onlyAgent = value as ReviewAgentName;
+              index++;
+              continue;
+            }
             if (token === "--pr") {
               const value = tokens[index + 1];
               const parsed = value === undefined ? NaN : Number(value);
@@ -1906,15 +1909,23 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             unknownTokens.push(token);
           }
           if (unknownTokens.length > 0) {
-            ctx.ui.notify("/code-review accepts only --quick, --deep, --full, --nits, --fix, --pr <n>, and --help; it reviews the current branch against local main.", "warning");
+            ctx.ui.notify("/code-review accepts only --quick, --deep, --full, --nits, --fix, --pr <n>, --only <agent>, and --help; it reviews the current branch against local main.", "warning");
             return;
           }
-          if (fixReview && (quickReview || deepReview || fullReview || nitsReview || prNumber !== undefined)) {
-            ctx.ui.notify("/code-review --fix cannot be combined with --quick, --deep, --full, --nits, or --pr <n>; run it alone after a completed review.", "warning");
+          if (fixReview && (quickReview || deepReview || fullReview || nitsReview || onlyAgent !== undefined || prNumber !== undefined)) {
+            ctx.ui.notify("/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --only <agent>, or --pr <n>; run it alone after a completed review.", "warning");
             return;
           }
           if (quickReview && deepReview) {
             ctx.ui.notify("/code-review --quick and --deep are mutually exclusive; --quick runs only the code-reviewer lens, --deep runs the full reviewer set with per-finding history lookups.", "warning");
+            return;
+          }
+          if (quickReview && onlyAgent !== undefined) {
+            ctx.ui.notify("/code-review --quick and --only <agent> are mutually exclusive; --quick already runs only the code-reviewer lens.", "warning");
+            return;
+          }
+          if (deepReview && onlyAgent !== undefined) {
+            ctx.ui.notify("/code-review --deep and --only <agent> are mutually exclusive; --deep runs the full reviewer set with per-finding history lookups.", "warning");
             return;
           }
         }
@@ -1926,25 +1937,16 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         reviewNitsEnabled = nitsReview;
         reviewDeepEnabled = deepReview;
 
-                if (name === "code-review" && fixReview) {
+        if (fixReview) {
           await runReviewFixMode(pi, ctx, reviewTodoState);
           return;
         }
 
         let mode: ReviewTodoMode = "full";
         let agent: ReviewAgentName | undefined;
-        if (name === "code-review-one") {
-          agent = args.trim() as ReviewAgentName;
-          const availableAgents: readonly ReviewAgentName[] = REVIEW_AGENT_SPECS.map(({ name: agentName }) => agentName);
-          if (!agent) {
-            ctx.ui.notify(`Specify an agent name. Available agents: ${availableAgents.join(", ")}`, "warning");
-            return;
-          }
-          if (!availableAgents.includes(agent)) {
-            ctx.ui.notify(`Unknown agent "${agent}". Available agents: ${availableAgents.join(", ")}`, "warning");
-            return;
-          }
+        if (onlyAgent !== undefined) {
           mode = "single";
+          agent = onlyAgent;
         } else if (quickReview) {
           mode = "single";
           agent = "code-reviewer";
@@ -2027,10 +2029,6 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
       },
     });
-  };
-
-  registerReviewCommand("code-review");
-  registerReviewCommand("code-review-one");
 
   pi.registerCommand("code-review-feedback", {
     description: "Record whether a review finding was fixed, wrong, intentional, or wontfix",

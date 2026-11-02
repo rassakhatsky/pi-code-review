@@ -356,7 +356,7 @@ function createReviewContext(
 
 async function startReviewTurn(
   harness: ExtensionHarness,
-  commandName: "code-review" | "code-review-one",
+  commandName: "code-review",
   args: string,
   context: ExtensionContext,
   acknowledge = true,
@@ -832,24 +832,25 @@ describe("code review extension foreground lifecycle", () => {
     expect(notification?.level).toBe("info");
     expect(notification?.message).toContain("/code-review [options]");
     expect(notification?.message).toContain("Staged, unstaged, and untracked files are not reviewed");
-    for (const flag of ["--quick", "--deep", "--full", "--nits", "--pr <n>", "--fix", "--help"]) {
+    for (const flag of ["--quick", "--only <agent>", "--deep", "--full", "--nits", "--pr <n>", "--fix", "--help"]) {
       expect(notification?.message).toContain(flag);
     }
   });
 
-  test("/code-review-one --help lists every agent without dispatching", async () => {
+  test("/code-review --help lists every agent without dispatching", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
-    const command = harness.commands.get("code-review-one");
-    if (!command) throw new Error("code-review-one was not registered.");
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
 
     await command.handler("--help", context);
 
     expect(harness.sentMessages).toHaveLength(0);
     const notification = harness.notifications.at(-1);
     expect(notification?.level).toBe("info");
-    expect(notification?.message).toContain("/code-review-one <agent>");
+    expect(notification?.message).toContain("/code-review [options]");
+    expect(notification?.message).toContain("--only <agent>");
     for (const spec of REVIEW_AGENT_SPECS) {
       expect(notification?.message).toContain(spec.name);
     }
@@ -1116,6 +1117,41 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.sentMessages).toHaveLength(0);
     expect(harness.notifications.at(-1)?.message).toContain("mutually exclusive");
+  });
+
+  test("rejects invalid /code-review --only usage without dispatching", async () => {
+    const cases: Array<[string, string]> = [
+      ["--only", "requires an agent name"],
+      ["--only --full", "requires an agent name"],
+      ["--only bogus-lens", "Unknown agent"],
+      ["--quick --only code-reviewer", "mutually exclusive"],
+      ["--deep --only code-reviewer", "mutually exclusive"],
+      ["--only code-reviewer --fix", "cannot be combined"],
+    ];
+    for (const [args, snippet] of cases) {
+      const { repoRoot } = createReviewRepository();
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+
+      await command.handler(args, context);
+
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.notifications.at(-1)?.level).toBe("warning");
+      expect(harness.notifications.at(-1)?.message).toContain(snippet);
+    }
+  });
+
+  test("/code-review --only runs only the named lens", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "--only code-simplifier", context, false);
+    expect(prompt).toContain("Single-agent:");
+    expect(prompt).toContain("Stable checklist ID: code-simplifier");
+    expect(harness.appendedStates.at(-1)).toMatchObject({ mode: "single", agent: "code-simplifier" });
   });
 
   test("/code-review --fix applies validated fixes from the last completed review", async () => {
@@ -2667,7 +2703,7 @@ describe("code review extension foreground lifecycle", () => {
       context.ui.confirm = async () => {
         throw new Error("A single missing tier must not ask to share settings.");
       };
-      await startReviewTurn(harness, "code-review-one", "code-simplifier", context);
+      await startReviewTurn(harness, "code-review", "--only code-simplifier", context);
 
       expect(selectCalls).toBe(2);
       const settingsPath = join(repoRoot, ".pi", "code-review-settings.json");
@@ -4145,7 +4181,7 @@ describe("code review extension foreground lifecycle", () => {
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
 
-    await startReviewTurn(harness, "code-review-one", "code-reviewer", context);
+    await startReviewTurn(harness, "code-review", "--only code-reviewer", context);
     const input = reviewWorkflowInput(context);
     const invalidDetails = {
       mode: "workflow",
@@ -4365,7 +4401,7 @@ describe("code review extension foreground lifecycle", () => {
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
 
-    const prompt = await startReviewTurn(harness, "code-review-one", "code-reviewer", context, false);
+    const prompt = await startReviewTurn(harness, "code-review", "--only code-reviewer", context, false);
     expect(prompt).toContain("Single-agent:");
     expect(prompt).toContain("Stable checklist ID: code-reviewer");
     expect(prompt).not.toContain("Stable checklist ID: code-simplifier");
@@ -4402,7 +4438,7 @@ describe("code review extension foreground lifecycle", () => {
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
 
-    await startReviewTurn(harness, "code-review-one", "code-reviewer", context);
+    await startReviewTurn(harness, "code-review", "--only code-reviewer", context);
     expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
     await emitSuccessfulReviewerFanout(harness, context, ["code-reviewer"]);
     await completeEveryTodo(harness, context);
