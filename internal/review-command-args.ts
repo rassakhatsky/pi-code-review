@@ -1,16 +1,7 @@
-import type { ReviewTodoMode } from "./review-todos.js";
+import { REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoMode } from "./review-todos.js";
 
-export type ReviewAgentName = "code-reviewer" | "code-simplifier" | "comment-analyzer" | "pr-test-analyzer" | "silent-failure-hunter" | "type-design-analyzer" | "scale-lean-reviewer";
-
-export const REVIEW_COMMAND_AGENT_NAMES: readonly ReviewAgentName[] = [
-  "code-reviewer",
-  "code-simplifier",
-  "comment-analyzer",
-  "pr-test-analyzer",
-  "silent-failure-hunter",
-  "type-design-analyzer",
-  "scale-lean-reviewer",
-];
+export const REVIEW_COMMAND_AGENT_NAMES = REVIEW_AGENT_NAMES;
+export type { ReviewAgentName };
 
 export type ParsedReviewCommand =
   | { kind: "help" }
