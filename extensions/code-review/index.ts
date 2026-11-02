@@ -14,7 +14,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { STALE_ATOMIC_TEMP_AGE_MS, sweepStaleTempFiles, writeAtomicFile } from "../../internal/review-atomic-file.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
-import { collectChangedFileList, collectCommittedDiff, formatReviewDiffSize, resolveReviewScope, reviewScopeIdentity, REVIEW_INLINE_DIFF_MAX_BUFFER, type ReviewScope } from "../../internal/review-scope.js";
+import { collectChangedFileList, collectCommittedDiff, formatIncrementalFiles, formatReviewDiffSize, resolveReviewScope, reviewScopeIdentity, truncatePrBodyForPrompt, MAX_INLINE_PR_BODY_CHARS, REVIEW_INLINE_DIFF_MAX_BUFFER, type ReviewScope } from "../../internal/review-scope.js";
+export { formatIncrementalFiles, truncatePrBodyForPrompt, MAX_INLINE_PR_BODY_CHARS } from "../../internal/review-scope.js";
 import {
   applyReviewTodoAction,
   completeSuccessfulReviewTodoState,
@@ -22,8 +23,6 @@ import {
   finalizeReviewTodoState,
   recordReviewTodoFailure,
   renderReviewTodo,
-  findPublishedReviewFindingsHeader,
-  publishedReviewFindingsCount,
   restoreReviewTodoStateResult,
   reviewFindingsCount,
   reviewIntentMatches,
@@ -32,11 +31,14 @@ import {
   REVIEW_TODO_PARAMS,
   REVIEW_TODO_TOOL_NAME,
   isRecord,
-  truncateTextByCodePoints,
   type ReviewAgentName,
   type ReviewTodoMode,
   type ReviewTodoState,
 } from "../../internal/review-todos.js";
+import {
+  findPublishedReviewFindingsHeader,
+  publishedReviewFindingsCount,
+} from "../../internal/review-report-parse.js";
 import {
   boundReviewFailureDetail,
   diagnosticText,
@@ -88,10 +90,6 @@ const STALE_REVIEW_AGENT_DIR_MS = 7 * 24 * 60 * 60 * 1000;
 // Crash-leftover sweep must only match atomic-write temps; anything else is
 // a real asset. Shared predicate in review-atomic-file keeps the producer
 // and all sweeps from drifting.
-export const MAX_INLINE_PR_BODY_CHARS = 5_000;
-// New-commit file lists are capped like the 50-file changedFiles scope cap so
-// a merge-heavy re-review cannot bloat the prompt with hundreds of names.
-const MAX_REVIEW_CHANGED_FILES_SHOWN = 50;
 const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
 // Scale for the review settlement timeouts, so the timing-sensitive tests
 // can run fast (PI_CODE_REVIEW_TIMEOUT_SCALE=0.02 bun test). Defaults to 1.
@@ -222,26 +220,6 @@ function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): 
   return boundedDetail
     ? `Reviewer workflow tool failed: ${boundedDetail}`
     : `Reviewer workflow tool failed: ${NO_REVIEW_FAILURE_REASON}`;
-}
-
-export function truncatePrBodyForPrompt(body: string): string {
-  const chars = Array.from(body);
-  if (chars.length <= MAX_INLINE_PR_BODY_CHARS) return body;
-  return `${truncateTextByCodePoints(body, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${chars.length} chars)`;
-}
-
-export function formatIncrementalFiles(files: readonly string[] | undefined): string {
-  if (files === undefined) return "files changed by the new commits";
-  if (files.length === 0) return "files changed by the new commits (empty range)";
-  // Bound the prompt like the 50-file changedFiles scope cap: one git spawn
-  // per file per lens stalls very large branches, so name the first files
-  // and count the rest instead of inlining hundreds of bullets.
-  const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES_SHOWN);
-  const rest = files.length - shown.length;
-  const bullets = shown.map((file) => `- ${file}`).join("\n");
-  return rest > 0
-    ? `these new-commit files:\n${bullets}\n- ... (+${rest} more)`
-    : `these new-commit files:\n${bullets}`;
 }
 
 function formatReviewScope(scope: ReviewScope) {

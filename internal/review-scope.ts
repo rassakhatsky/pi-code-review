@@ -1,7 +1,33 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { isRecord, truncateTextByCodePoints, type ReviewTodoScope } from "./review-todos.js";
+import { isRecord, type ReviewTodoScope } from "./review-todos.js";
+import { truncateTextByCodePoints } from "./review-text.js";
+
+export const MAX_INLINE_PR_BODY_CHARS = 5_000;
+// New-commit file lists are capped like the 50-file changedFiles scope cap so
+// a merge-heavy re-review cannot bloat the prompt with hundreds of names.
+export const MAX_REVIEW_CHANGED_FILES_SHOWN = 50;
+
+export function truncatePrBodyForPrompt(body: string): string {
+  const chars = Array.from(body);
+  if (chars.length <= MAX_INLINE_PR_BODY_CHARS) return body;
+  return `${truncateTextByCodePoints(body, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${chars.length} chars)`;
+}
+
+export function formatIncrementalFiles(files: readonly string[] | undefined): string {
+  if (files === undefined) return "files changed by the new commits";
+  if (files.length === 0) return "files changed by the new commits (empty range)";
+  // Bound the prompt like the 50-file changedFiles scope cap: one git spawn
+  // per file per lens stalls very large branches, so name the first files
+  // and count the rest instead of inlining hundreds of bullets.
+  const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES_SHOWN);
+  const rest = files.length - shown.length;
+  const bullets = shown.map((file) => `- ${file}`).join("\n");
+  return rest > 0
+    ? `these new-commit files:\n${bullets}\n- ... (+${rest} more)`
+    : `these new-commit files:\n${bullets}`;
+}
 
 const execFileAsync = promisify(execFile);
 

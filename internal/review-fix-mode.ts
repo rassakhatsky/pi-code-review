@@ -2,18 +2,16 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveRepoRootAsync } from "./review-git-exclude.js";
+import { isRecord, REVIEW_TODO_ENTRY, type ReviewTodoState } from "./review-todos.js";
+import { truncateTextByCodePoints } from "./review-text.js";
 import {
   describePublishedReviewOptional,
   extractPublishedReviewSections,
   findPublishedReviewFindingsHeader,
-  isRecord,
   PUBLISHED_FINDINGS_ENTRY_PATTERN,
   PUBLISHED_OPTIONAL_ENTRY_PATTERN,
   splitReviewEntryBlocks,
-  truncateTextByCodePoints,
-  REVIEW_TODO_ENTRY,
-  type ReviewTodoState,
-} from "./review-todos.js";
+} from "./review-report-parse.js";
 
 const execFileAsync = promisify(execFile);
 

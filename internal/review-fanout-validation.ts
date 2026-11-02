@@ -1,12 +1,7 @@
 import reviewerConfig from "./review-reviewer-config.json" with { type: "json" };
 import { classifyReviewerReceipt } from "./review-outcome.js";
-import {
-  isRecord,
-  REVIEW_AGENT_NAMES,
-  truncateTextByCodePoints,
-  truncateWithSeparatorBackup,
-  type ReviewTodoState,
-} from "./review-todos.js";
+import { isRecord, REVIEW_AGENT_NAMES, type ReviewTodoState } from "./review-todos.js";
+import { truncateTextByCodePoints, truncateWithSeparatorBackup } from "./review-text.js";
 import type { ReviewDiffScope } from "./review-git-scope-guard.js";
 
 export type ReviewSubagentResult = Record<string, unknown>;
@@ -258,5 +253,3 @@ export function validateReviewSubagentFanout(
   return { valid: true, diagnostic: "" };
 }
 
-// Re-exported for callers that only need code-point truncation.
-export { truncateTextByCodePoints };
