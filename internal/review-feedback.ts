@@ -71,31 +71,36 @@ export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_
   let entries = 0;
   let findingEntries = 0;
   let skipped = 0;
+  // Scan newest-first and keep the recent lens entries: finding-level lines
+  // must never consume the budget and evict older lens signal.
   const allLines = raw.split("\n");
-  const tailLines = allLines.length > MAX_FEEDBACK_TAIL_LINES ? allLines.slice(-MAX_FEEDBACK_TAIL_LINES) : allLines;
-  for (const line of tailLines) {
-    const trimmed = line.trim();
+  const kept: { lens: string; outcome: string }[] = [];
+  for (let i = allLines.length - 1; i >= 0 && kept.length < MAX_FEEDBACK_TAIL_LINES; i--) {
+    const trimmed = allLines[i]?.trim();
     if (!trimmed) continue;
+    let parsed: Partial<ReviewFeedbackEntry>;
     try {
-      const parsed = JSON.parse(trimmed) as Partial<ReviewFeedbackEntry>;
-      if (typeof parsed.lens !== "string" || !isFeedbackOutcome(parsed.outcome ?? "")) {
-        skipped += 1;
-        continue;
-      }
-      // Finding-number entries carry no lens signal; keep them out of per-lens accuracy.
-      if (parsed.lens.startsWith("finding-")) {
-        findingEntries += 1;
-        continue;
-      }
-      const bucket = totals.get(parsed.lens) ?? { accepted: 0, total: 0 };
-      bucket.total += 1;
-      if (parsed.outcome === "fixed" || parsed.outcome === "intentional") bucket.accepted += 1;
-      totals.set(parsed.lens, bucket);
-      entries += 1;
+      parsed = JSON.parse(trimmed) as Partial<ReviewFeedbackEntry>;
     } catch {
       skipped += 1;
       continue;
     }
+    if (typeof parsed.lens !== "string" || !isFeedbackOutcome(parsed.outcome ?? "")) {
+      skipped += 1;
+      continue;
+    }
+    if (parsed.lens.startsWith("finding-")) {
+      findingEntries += 1;
+      continue;
+    }
+    kept.push({ lens: parsed.lens, outcome: parsed.outcome as string });
+  }
+  for (const { lens, outcome } of kept) {
+    const bucket = totals.get(lens) ?? { accepted: 0, total: 0 };
+    bucket.total += 1;
+    if (outcome === "fixed" || outcome === "intentional") bucket.accepted += 1;
+    totals.set(lens, bucket);
+    entries += 1;
   }
   if (entries < minEntries) return undefined;
   const lines = [...totals.entries()]
