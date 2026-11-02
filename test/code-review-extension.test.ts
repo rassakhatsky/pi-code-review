@@ -4396,6 +4396,42 @@ describe("code review extension foreground lifecycle", () => {
     });
   });
 
+  test("a duplicate failed receipt does not block a succeeded reviewer", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const input = reviewWorkflowInput(context);
+    // A stale duplicate failed delivery for an otherwise successful reviewer
+    // must not block coverage or trigger a retry.
+    const detailsWithStaleFailure = {
+      mode: "workflow",
+      results: [
+        ...successfulReviewerResults(),
+        { key: "code-reviewer", ok: false, state: "failed", error: "duplicate failed delivery" },
+      ],
+    };
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input,
+      details: detailsWithStaleFailure,
+      isError: false,
+    }, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.sentMessages).toHaveLength(1);
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
+      status: "completed",
+    });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "completed",
+    });
+  });
+
   test("retries before failing closed for a mode-inapplicable reviewer receipt", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
