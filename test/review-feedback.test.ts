@@ -57,7 +57,8 @@ describe("review feedback", () => {
 
     const summary = readReviewFeedbackSummary(repoRoot);
     expect(summary).toContain("comment-analyzer: 1/5 accepted");
-    expect(summary).not.toContain("finding-");
+    expect(summary).toContain("finding-level: 4 recorded");
+    expect(summary).not.toContain("finding-1");
   });
 
   test("counts intentional as accepted and wontfix as dismissed", () => {

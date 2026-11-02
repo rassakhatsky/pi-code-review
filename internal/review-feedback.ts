@@ -66,6 +66,7 @@ export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_
   }
   const totals = new Map<string, { accepted: number; total: number }>();
   let entries = 0;
+  let findingEntries = 0;
   let skipped = 0;
   for (const line of raw.split("\n")) {
     const trimmed = line.trim();
@@ -77,7 +78,10 @@ export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_
         continue;
       }
       // Finding-number entries carry no lens signal; keep them out of per-lens accuracy.
-      if (parsed.lens.startsWith("finding-")) continue;
+      if (parsed.lens.startsWith("finding-")) {
+        findingEntries += 1;
+        continue;
+      }
       const bucket = totals.get(parsed.lens) ?? { accepted: 0, total: 0 };
       bucket.total += 1;
       if (parsed.outcome === "fixed" || parsed.outcome === "intentional") bucket.accepted += 1;
@@ -92,6 +96,9 @@ export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_
   const lines = [...totals.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([lens, { accepted, total }]) => `- ${lens}: ${accepted}/${total} accepted`);
+  if (findingEntries > 0) {
+    lines.push(`- finding-level: ${findingEntries} recorded (log-only, excluded from per-lens accuracy)`);
+  }
   const skippedNote = skipped > 0 ? ` (${skipped} corrupt lines ignored)` : "";
   return [
     `Feedback signal (local outcome log, ${entries} lens entries${skippedNote}; down-weight consistently dismissed lenses):`,
