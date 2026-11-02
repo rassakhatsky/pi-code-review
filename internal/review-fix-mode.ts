@@ -103,11 +103,15 @@ export async function runReviewFixMode(
   // land on code the report did not describe.
   const fixRepoRoot = fixScope.repoRoot ?? resolveRepoRoot(ctx.cwd);
   const fixBaseline = readCurrentFixBaseline(fixRepoRoot);
-  if (fixBaseline.headSha !== undefined && fixBaseline.headSha !== fixScope.headSha) {
+  if (fixBaseline.headSha === undefined || fixBaseline.mainSha === undefined) {
+    ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");
+    return;
+  }
+  if (fixBaseline.headSha !== fixScope.headSha) {
     ctx.ui.notify(`HEAD moved since the last review (reviewed ${fixScope.headSha}, now ${fixBaseline.headSha}); rerun /code-review before --fix.`, "warning");
     return;
   }
-  if (fixBaseline.mainSha !== undefined && fixBaseline.mainSha !== fixScope.mainSha) {
+  if (fixBaseline.mainSha !== fixScope.mainSha) {
     ctx.ui.notify(`Local main moved since the last review (reviewed ${fixScope.mainSha}, now ${fixBaseline.mainSha}); rerun /code-review before --fix.`, "warning");
     return;
   }
