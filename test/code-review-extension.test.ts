@@ -356,7 +356,7 @@ function createReviewContext(
 
 async function startReviewTurn(
   harness: ExtensionHarness,
-  commandName: "code-review" | "code-review-one",
+  commandName: "code-review",
   args: string,
   context: ExtensionContext,
   acknowledge = true,
@@ -610,6 +610,42 @@ describe("code review extension foreground lifecycle", () => {
     expect(prompt).toContain("C scope");
   });
 
+  test("falls back to a full review when the last reviewed head was pruned", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const mergeBase = runGit(repoRoot, "merge-base", "main", "HEAD");
+    const previousChangedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+
+    writeFileSync(join(repoRoot, "c.txt"), "C scope\n");
+    runGit(repoRoot, "add", "c.txt");
+    runGit(repoRoot, "commit", "-m", "review C change");
+
+    // A pruned or rewritten old HEAD no longer resolves, so the incremental
+    // diff must fall back to a full review instead of killing the run.
+    const prunedHead = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+    const base = createReviewTodoState("full", undefined, {
+      repoRoot,
+      mainSha,
+      headSha: prunedHead,
+      mergeBase,
+      changedFiles: previousChangedFiles,
+    }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+    expect(prompt).not.toContain("BEGIN NEW COMMITS DIFF");
+    expect(prompt).toContain("Review mode: full");
+  });
+
   test("re-runs a plain review after a prior --nits review on the same diff", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
@@ -796,24 +832,25 @@ describe("code review extension foreground lifecycle", () => {
     expect(notification?.level).toBe("info");
     expect(notification?.message).toContain("/code-review [options]");
     expect(notification?.message).toContain("Staged, unstaged, and untracked files are not reviewed");
-    for (const flag of ["--quick", "--deep", "--full", "--nits", "--pr <n>", "--fix", "--help"]) {
+    for (const flag of ["--quick", "--only <agent>", "--deep", "--full", "--nits", "--pr <n>", "--fix", "--help"]) {
       expect(notification?.message).toContain(flag);
     }
   });
 
-  test("/code-review-one --help lists every agent without dispatching", async () => {
+  test("/code-review --help lists every agent without dispatching", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
-    const command = harness.commands.get("code-review-one");
-    if (!command) throw new Error("code-review-one was not registered.");
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
 
     await command.handler("--help", context);
 
     expect(harness.sentMessages).toHaveLength(0);
     const notification = harness.notifications.at(-1);
     expect(notification?.level).toBe("info");
-    expect(notification?.message).toContain("/code-review-one <agent>");
+    expect(notification?.message).toContain("/code-review [options]");
+    expect(notification?.message).toContain("--only <agent>");
     for (const spec of REVIEW_AGENT_SPECS) {
       expect(notification?.message).toContain(spec.name);
     }
@@ -1082,6 +1119,41 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.at(-1)?.message).toContain("mutually exclusive");
   });
 
+  test("rejects invalid /code-review --only usage without dispatching", async () => {
+    const cases: Array<[string, string]> = [
+      ["--only", "requires an agent name"],
+      ["--only --full", "requires an agent name"],
+      ["--only bogus-lens", "Unknown agent"],
+      ["--quick --only code-reviewer", "mutually exclusive"],
+      ["--deep --only code-reviewer", "mutually exclusive"],
+      ["--only code-reviewer --fix", "cannot be combined"],
+    ];
+    for (const [args, snippet] of cases) {
+      const { repoRoot } = createReviewRepository();
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+
+      await command.handler(args, context);
+
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.notifications.at(-1)?.level).toBe("warning");
+      expect(harness.notifications.at(-1)?.message).toContain(snippet);
+    }
+  });
+
+  test("/code-review --only runs only the named lens", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "--only code-simplifier", context, false);
+    expect(prompt).toContain("Single-agent:");
+    expect(prompt).toContain("Stable checklist ID: code-simplifier");
+    expect(harness.appendedStates.at(-1)).toMatchObject({ mode: "single", agent: "code-simplifier" });
+  });
+
   test("/code-review --fix applies validated fixes from the last completed review", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
@@ -1110,6 +1182,170 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("Keep fixes unstaged");
     expect(harness.sentMessages[0]).not.toContain("one commit per Finding");
     expect(harness.sentMessages[0]).toContain("close the file handle in a.txt");
+  });
+
+  test("/code-review --fix refuses when HEAD moved since the review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const reviewedHead = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha: reviewedHead, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    writeFileSync(join(repoRoot, "c.txt"), "new work\n");
+    runGit(repoRoot, "add", "c.txt");
+    runGit(repoRoot, "commit", "-m", "post-review change");
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt",
+    ]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("HEAD moved since the last review"))).toBe(true);
+  });
+
+  test("/code-review --fix refuses when main moved since the review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const previousMain = runGit(repoRoot, "rev-parse", "main");
+    const reviewedHead = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha: previousMain, headSha: reviewedHead, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    runGit(repoRoot, "switch", "main");
+    writeFileSync(join(repoRoot, "d.txt"), "main work\n");
+    runGit(repoRoot, "add", "d.txt");
+    runGit(repoRoot, "commit", "-m", "post-review main change");
+    runGit(repoRoot, "switch", "review-b");
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt",
+    ]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("Local main moved since the last review"))).toBe(true);
+  });
+
+  test("/code-review --fix refuses per-fix commits with a dirty tree", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    writeFileSync(join(repoRoot, "unrelated.txt"), "unrelated\n");
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt",
+    ]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    context.ui.select = async () => "Commit each fix as you go (one commit per fix)";
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("unrelated changes"))).toBe(true);
+  });
+
+  test("/code-review --fix refuses when HEAD/main baseline cannot be verified", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    // A non-git directory makes both rev-parse reads fail, exercising the
+    // fail-closed baseline guard without mocking child_process.
+    const nonGitRoot = mkdtempSync(join(testRoot, "fix-nogit-"));
+    const base = createReviewTodoState("full", undefined, { repoRoot: nonGitRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt",
+    ]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("Could not verify HEAD and local main"))).toBe(true);
+  });
+
+  test("/code-review --fix refuses per-fix commits when working tree cannot be verified", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt",
+    ]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    context.ui.select = async () => "Commit each fix as you go (one commit per fix)";
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    // Fail only `git status` via a PATH shim so the baseline reads succeed
+    // but the dirty-tree guard sees an unreadable working tree.
+    const realGit = execFileSync("/bin/sh", ["-c", "command -v git"], { cwd: repoRoot, encoding: "utf8" }).trim();
+    const shimDir = mkdtempSync(join(testRoot, "fake-git-"));
+    const shimPath = join(shimDir, "git");
+    writeFileSync(shimPath, `#!/bin/sh\nif [ "$1" = "status" ]; then exit 1; fi\nexec "${realGit}" "$@"\n`);
+    chmodSync(shimPath, 0o755);
+    const originalPath = process.env.PATH ?? "";
+    process.env.PATH = `${shimDir}:${originalPath}`;
+    try {
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+      await command.handler("--fix", context);
+    } finally {
+      process.env.PATH = originalPath;
+    }
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("Could not verify working tree"))).toBe(true);
   });
 
   test("/code-review --fix selector commits each finding as it is fixed", async () => {
@@ -2395,7 +2631,7 @@ describe("code review extension foreground lifecycle", () => {
         expect(content).toContain(`name: ${agentFile.slice(0, -3)}`);
         expect(content).toContain('model: "test-review-model"');
         expect(content).toContain('thinking: "high"');
-        expect(content).toContain("tools: read, grep, find, ls, review_diff");
+        expect(content).toContain("tools: read, grep, find, ls, bash, review_diff");
         expect(content).toContain(`subagentOnlyExtensions: ${JSON.stringify(bridgePath)}`);
       }
 
@@ -2539,7 +2775,7 @@ describe("code review extension foreground lifecycle", () => {
       context.ui.confirm = async () => {
         throw new Error("A single missing tier must not ask to share settings.");
       };
-      await startReviewTurn(harness, "code-review-one", "code-simplifier", context);
+      await startReviewTurn(harness, "code-review", "--only code-simplifier", context);
 
       expect(selectCalls).toBe(2);
       const settingsPath = join(repoRoot, ".pi", "code-review-settings.json");
@@ -4017,7 +4253,7 @@ describe("code review extension foreground lifecycle", () => {
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
 
-    await startReviewTurn(harness, "code-review-one", "code-reviewer", context);
+    await startReviewTurn(harness, "code-review", "--only code-reviewer", context);
     const input = reviewWorkflowInput(context);
     const invalidDetails = {
       mode: "workflow",
@@ -4237,7 +4473,7 @@ describe("code review extension foreground lifecycle", () => {
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
 
-    const prompt = await startReviewTurn(harness, "code-review-one", "code-reviewer", context, false);
+    const prompt = await startReviewTurn(harness, "code-review", "--only code-reviewer", context, false);
     expect(prompt).toContain("Single-agent:");
     expect(prompt).toContain("Stable checklist ID: code-reviewer");
     expect(prompt).not.toContain("Stable checklist ID: code-simplifier");
@@ -4274,7 +4510,7 @@ describe("code review extension foreground lifecycle", () => {
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
 
-    await startReviewTurn(harness, "code-review-one", "code-reviewer", context);
+    await startReviewTurn(harness, "code-review", "--only code-reviewer", context);
     expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
     await emitSuccessfulReviewerFanout(harness, context, ["code-reviewer"]);
     await completeEveryTodo(harness, context);

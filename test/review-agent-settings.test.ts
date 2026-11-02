@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +39,7 @@ describe("review agent settings", () => {
     );
 
     expect(markdown).toContain('model: "github-copilot/gpt-5.6-luna"');
-    expect(markdown).toContain("tools: read, grep, find, ls, review_diff");
+    expect(markdown).toContain("tools: read, grep, find, ls, bash, review_diff");
     expect(markdown).toContain('thinking: "xhigh"');
     expect(markdown).toContain('subagentOnlyExtensions: "/repo/internal/review-git-scope-guard.ts"');
   });
@@ -222,6 +222,29 @@ describe("review agent settings", () => {
     expect(readdirSync(join(repoRoot, ".pi")).filter((file) => file.includes(".tmp-"))).toEqual([]);
     // Atomic replace uses a fresh inode; direct truncate-write would keep it.
     expect(statSync(filePath).ino).not.toBe(before);
+  });
+
+  test("sweeps orphaned temp files from crashed saves", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    const orphan = join(repoRoot, ".pi", "code-review-settings.json.tmp-999-deadbeef");
+    writeFileSync(orphan, "orphan");
+    // Crash litter is old; a fresh temp file may belong to a concurrent writer.
+    const old = new Date(Date.now() - 10 * 60 * 1000);
+    utimesSync(orphan, old, old);
+    writeFileSync(join(repoRoot, ".pi", "keep.txt"), "keep");
+    writeReviewSettingsFile(repoRoot, { reviewer: { model: "m" } });
+    expect(readdirSync(join(repoRoot, ".pi")).filter((file) => file.includes(".tmp-"))).toEqual([]);
+    expect(readFileSync(join(repoRoot, ".pi", "keep.txt"), "utf8")).toBe("keep");
+  });
+
+  test("preserves fresh temp files from concurrent writers", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    const fresh = join(repoRoot, ".pi", "code-review-settings.json.tmp-888-fresh");
+    writeFileSync(fresh, "concurrent");
+    writeReviewSettingsFile(repoRoot, { reviewer: { model: "m" } });
+    expect(readFileSync(fresh, "utf8")).toBe("concurrent");
   });
 
   test("cleans up temp and throws when the atomic rename fails", () => {

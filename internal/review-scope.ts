@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isRecord } from "./review-todos.js";
 
@@ -32,30 +32,40 @@ export type ReviewScope = {
 };
 
 const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
+export const REVIEW_INLINE_DIFF_MAX_BUFFER = MAX_INLINE_REVIEW_DIFF_BYTES + 4096;
+export const REVIEW_SCOPE_GIT_MAX_BUFFER = 50 * 1024 * 1024;
 export const PR_CONTEXT_TIMEOUT_MS = 15_000;
 // Per-file review_diff calls cost one git spawn per file per lens; cap the
 // in-scope file list so very large branches cannot stall the review.
 const MAX_REVIEW_CHANGED_FILES = 50;
 
-function runGitScopeCommand(cwd: string, args: string[], trimOutput = true) {
-  const output = execFileSync("git", args, {
+async function runGitScopeCommand(cwd: string, args: string[], trimOutput = true) {
+  // Async so slow local git never freezes the TUI event loop.
+  const { stdout } = await execFileAsync("git", args, {
     cwd,
     encoding: "utf8",
     timeout: 120_000,
-    maxBuffer: 50 * 1024 * 1024,
+    maxBuffer: REVIEW_SCOPE_GIT_MAX_BUFFER,
   });
-  return trimOutput ? output.trim() : output;
+  return trimOutput ? stdout.trim() : stdout;
 }
 
-export function collectCommittedDiff(cwd: string, args: string[]) {
+export async function collectCommittedDiff(cwd: string, args: string[], options?: { maxBuffer?: number }) {
+  const maxBuffer = options?.maxBuffer ?? REVIEW_SCOPE_GIT_MAX_BUFFER;
   let output: Buffer;
   try {
-    output = execFileSync("git", args, {
+    ({ stdout: output } = await execFileAsync("git", args, {
       cwd,
       timeout: 120_000,
-      maxBuffer: 50 * 1024 * 1024,
-    });
+      maxBuffer,
+      encoding: "buffer",
+    }));
   } catch (error) {
+    // Huge diffs exceed the spawn buffer; degrade to per-file review_diff
+    // instead of failing the whole review.
+    if (error instanceof Error && (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+      return { committedDiff: undefined, committedDiffBytes: maxBuffer + 1 };
+    }
     const stderr = error instanceof Error && "stderr" in error
       ? String((error as { stderr?: unknown }).stderr ?? "").trim()
       : "";
@@ -66,6 +76,11 @@ export function collectCommittedDiff(cwd: string, args: string[]) {
     return { committedDiff: undefined, committedDiffBytes };
   }
   return { committedDiff: output.toString("utf8"), committedDiffBytes };
+}
+
+export function formatReviewDiffSize(bytes: number): string {
+  // Degraded fetches report a lower bound (the spawn buffer gave up), never an exact total.
+  return bytes > MAX_INLINE_REVIEW_DIFF_BYTES ? `over ${MAX_INLINE_REVIEW_DIFF_BYTES} bytes` : `${bytes} bytes`;
 }
 
 export function reviewScopeIdentity(scope: Pick<ReviewScope, "mainSha" | "headSha"> & { changedFiles: readonly string[] }): string {
@@ -166,13 +181,19 @@ export function staleMainFailureReason(error: unknown): string | undefined {
 }
 
 export async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
-  const branch = runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
-  const mainSha = runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
-  const headSha = runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]);
+  // Independent reads run together so one slow git call never stacks behind the rest.
+  const [branch, mainSha, headSha] = await Promise.all([
+    runGitScopeCommand(repoRoot, ["branch", "--show-current"]),
+    runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]),
+    runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]),
+  ]);
   const baseline = `${mainSha}...${headSha}`;
-  const mergeBase = runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]);
-  const diffStat = runGitScopeCommand(repoRoot, ["diff", "--stat", baseline]);
-  const changedFiles = runGitScopeCommand(repoRoot, ["diff", "--name-only", "-z", baseline], false)
+  const [mergeBase, diffStat, changedRaw] = await Promise.all([
+    runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]),
+    runGitScopeCommand(repoRoot, ["diff", "--stat", baseline]),
+    runGitScopeCommand(repoRoot, ["diff", "--name-only", "-z", baseline], false),
+  ]);
+  const changedFiles = changedRaw
     .split("\0")
     .filter((file) => file.length > 0);
   // Bound per-file review_diff fan-out: one git spawn per file per lens would
@@ -189,7 +210,8 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
   const { committedDiff, committedDiffBytes } = changedFilesTruncated > 0
     ? { committedDiff: undefined, committedDiffBytes: 0 }
     : scopedChangedFiles.length > 0
-      ? collectCommittedDiff(repoRoot, ["diff", baseline])
+      // Fail fast past the inline limit instead of buffering megabytes only to discard them.
+      ? await collectCommittedDiff(repoRoot, ["diff", baseline], { maxBuffer: REVIEW_INLINE_DIFF_MAX_BUFFER })
       : { committedDiff: "", committedDiffBytes: 0 };
 
   let staleMainCommits: number | undefined;
