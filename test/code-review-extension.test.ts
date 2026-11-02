@@ -1276,6 +1276,36 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.some(({ message }) => message.includes("unrelated changes"))).toBe(true);
   });
 
+  test("/code-review --fix refuses when HEAD/main baseline cannot be verified", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    // A non-git directory makes both rev-parse reads fail, exercising the
+    // fail-closed baseline guard without mocking child_process.
+    const nonGitRoot = mkdtempSync(join(testRoot, "fix-nogit-"));
+    const base = createReviewTodoState("full", undefined, { repoRoot: nonGitRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt",
+    ]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("Could not verify HEAD and local main"))).toBe(true);
+  });
+
   test("/code-review --fix selector commits each finding as it is fixed", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
