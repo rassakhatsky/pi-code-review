@@ -4785,6 +4785,42 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.activeTools()).toEqual(["bash"]);
   });
 
+  test("leaves a legacy blocked report incomplete on restore", async () => {
+    const base = createReviewTodoState("full", undefined, scope, 123);
+    const legacy = finalizeReviewTodoState({
+      ...base,
+      items: base.items.map((item) => item.id === "report"
+        ? { ...item, status: "blocked" as const, detail: "Review stopped without a published structured report." }
+        : { ...item, status: "completed" as const }),
+    });
+    const harness = createExtensionHarness(legacy, ["bash", "review_todo", "review_diff"]);
+    const context = {
+      ...createReviewContext(process.cwd(), harness, legacy),
+      sessionManager: {
+        getBranch: () => [
+          {
+            type: "message",
+            message: {
+              role: "assistant",
+              stopReason: "stop",
+              content: [{ type: "text", text: "## Findings\n\n1. issue (blocking): a" }],
+            },
+          },
+          { type: "custom", customType: REVIEW_TODO_ENTRY, data: legacy },
+        ],
+      },
+    } as unknown as ExtensionContext;
+
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    expect(harness.appendedStates).toEqual([]);
+    expect(legacy.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: "Review stopped without a published structured report.",
+    });
+    expect(legacy).toMatchObject({ active: false, outcome: "incomplete" });
+  });
+
   test("surfaces a malformed latest checklist without reviving an older review", async () => {
     const older = createReviewTodoState("full", undefined, scope, 123);
     const harness = createExtensionHarness(older);
