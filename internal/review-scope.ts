@@ -25,7 +25,7 @@ export type ReviewScope = Omit<ReviewTodoScope, "repoRoot" | "branch" | "mergeBa
   lastReviewedHead?: string;
   incrementalDiff?: string;
   incrementalDiffBytes?: number;
-  incrementalFiles?: string[];
+  incrementalFiles?: readonly string[];
   prNumber?: number;
   prTitle?: string;
   prBody?: string;
@@ -55,7 +55,7 @@ async function runGitScopeCommand(cwd: string, args: string[], trimOutput = true
 
 // File list for the new-commits range of a re-review, so the prompt can name
 // the files the new commits touch instead of only saying "prioritize".
-export async function collectChangedFileList(cwd: string, fromSha: string, toSha: string): Promise<string[]> {
+export async function collectChangedFileList(cwd: string, fromSha: string, toSha: string): Promise<readonly string[]> {
   const raw = await runGitScopeCommand(cwd, ["diff", "--name-only", "-z", `${fromSha}..${toSha}`], false);
   return raw.split("\0").filter((file) => file.length > 0);
 }

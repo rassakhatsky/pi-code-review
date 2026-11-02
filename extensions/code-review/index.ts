@@ -894,7 +894,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           // The diff alone never names the new files when it is too large to
           // inline, so list them separately; a missing list falls back to the
           // generic wording rather than failing the re-review.
-          let incrementalFiles: string[] | undefined;
+          let incrementalFiles: readonly string[] | undefined;
           try {
             incrementalFiles = await collectChangedFileList(repoRoot, previousScope.headSha, scope.headSha);
           } catch (error) {
