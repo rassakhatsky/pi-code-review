@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isRecord, type ReviewTodoScope } from "./review-todos.js";
-import { truncateTextByCodePoints } from "./review-text.js";
+import { sanitizeReviewPathForPrompt, truncateTextByCodePoints } from "./review-text.js";
 
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 // New-commit file lists are capped like the 50-file changedFiles scope cap so
@@ -21,7 +21,8 @@ export function formatIncrementalFiles(files: readonly string[] | undefined): st
   // Bound the prompt like the 50-file changedFiles scope cap: one git spawn
   // per file per lens stalls very large branches, so name the first files
   // and count the rest instead of inlining hundreds of bullets.
-  const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES_SHOWN);
+  // shortcut: hostile names are display-sanitized; tool paths stay raw.
+  const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES_SHOWN).map((file) => sanitizeReviewPathForPrompt(file));
   const rest = files.length - shown.length;
   const bullets = shown.map((file) => `- ${file}`).join("\n");
   return rest > 0

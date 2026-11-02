@@ -15,6 +15,7 @@ import { STALE_ATOMIC_TEMP_AGE_MS, sweepStaleTempFiles, writeAtomicFile } from "
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
 import { collectChangedFileList, collectCommittedDiff, formatIncrementalFiles, formatReviewDiffSize, resolveReviewScope, reviewScopeIdentity, truncatePrBodyForPrompt, MAX_INLINE_PR_BODY_CHARS, REVIEW_INLINE_DIFF_MAX_BUFFER, type ReviewScope } from "../../internal/review-scope.js";
+import { sanitizePromptSingleLine, sanitizeReviewPathForPrompt } from "../../internal/review-text.js";
 export { formatIncrementalFiles, truncatePrBodyForPrompt, MAX_INLINE_PR_BODY_CHARS } from "../../internal/review-scope.js";
 import {
   applyReviewTodoAction,
@@ -221,8 +222,9 @@ function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): 
 }
 
 function formatReviewScope(scope: ReviewScope) {
+  // shortcut: hostile filenames are display-sanitized; review_diff keeps raw paths.
   const changedFiles = scope.changedFiles.length > 0
-    ? scope.changedFiles.map((file) => `- ${file}`).join("\n")
+    ? scope.changedFiles.map((file) => `- ${sanitizeReviewPathForPrompt(file)}`).join("\n")
     : "(none)";
 
   return [

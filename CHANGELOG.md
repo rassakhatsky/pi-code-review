@@ -6,6 +6,7 @@
 - Fix P10-006 (Medium): allowlist feedback `lens` on read against known lenses/`finding-N` (case-normalized) and mark the summary data-only, so crafted `.pi/code-review-feedback.jsonl` cannot inject prompt lines.
 - Fix P10-004 (Medium): never honor repo `.pi/code-review-settings.json` `model:` (untrusted routing); model resolves from `PI_REVIEW_*` env or session `inherit`, repo file supplies `thinking:` only.
 - Fix P10-007 (Medium): `--fix` re-derives the findings count from the published report text and uses it over the persisted checklist count (warns on mismatch); refuses without report text even when the checklist claims zero.
+- Fix P10-003 (Medium): sanitize attacker-controlled filenames for prompt display (`\n`/controls → `�`, 200-char cap) in review scope, incremental lists, and shared reviewer context; `review_diff` still uses raw paths.
 
 ## 0.1.0
 
