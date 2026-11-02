@@ -4938,6 +4938,43 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.activeTools()).toEqual(["bash"]);
   });
 
+  test("allows navigation after bounded persistence failures", async () => {
+    const { repoRoot } = createReviewRepository();
+    const active = createReviewTodoState("full", undefined, scope, 123);
+    const harness = createExtensionHarness(active, ["bash"], {
+      failReviewTodoPersistence: true,
+    });
+    let targetBranch = false;
+    const context = {
+      ...createReviewContext(repoRoot, harness),
+      sessionManager: {
+        getBranch: () => targetBranch
+          ? []
+          : [{ type: "custom", customType: REVIEW_TODO_ENTRY, data: active }],
+        getEntries: () => harness.appendedEntries.map(({ entry, data }) => ({
+          type: "custom",
+          customType: entry,
+          data,
+        })),
+      },
+    } as unknown as ExtensionContext;
+
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const first = await harness.lifecycle.get("session_before_tree")?.(undefined, context);
+    expect(first).toEqual({ cancel: true });
+    const second = await harness.lifecycle.get("session_before_tree")?.(undefined, context);
+    expect(second).toEqual({ cancel: true });
+    const third = await harness.lifecycle.get("session_before_tree")?.(undefined, context);
+    expect(third).toBeUndefined();
+    expect(harness.notifications.at(-1)?.message).toContain("Proceeding without a durable checklist");
+    expect(harness.notifications.at(-1)?.level).toBe("error");
+    expect(harness.appendedStates).toHaveLength(0);
+
+    const fourth = await harness.lifecycle.get("session_before_tree")?.(undefined, context);
+    expect(fourth).toEqual({ cancel: true });
+  });
+
   test("does not dispatch a prompt when the initial checklist append fails", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
