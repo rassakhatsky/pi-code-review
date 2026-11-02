@@ -1,18 +1,17 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import reviewerConfig from "../../internal/review-reviewer-config.json" with { type: "json" };
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { writeAtomicFile } from "../../internal/review-atomic-file.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
 import { collectCommittedDiff, formatReviewDiffSize, resolveReviewScope, reviewScopeIdentity, REVIEW_INLINE_DIFF_MAX_BUFFER, type ReviewScope } from "../../internal/review-scope.js";
@@ -639,17 +638,9 @@ export function writeReviewAgentAssetIfChanged(agentDir: string, filename: strin
     if (readFileSync(full, "utf8") === content) return;
   }
 
-  // Atomic temp-file + rename: a crash between truncate and write must never
-  // leave an empty prompt behind. The rename replaces hard links instead of
-  // mutating through them, so linked outside files keep their content.
-  const tempPath = `${full}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
-  writeFileSync(tempPath, content, "utf8");
-  try {
-    renameSync(tempPath, full);
-  } catch (error) {
-    rmSync(tempPath, { force: true });
-    throw error;
-  }
+  // Crash-safe write: the rename replaces hard links instead of mutating
+  // through them, so linked outside files keep their content.
+  writeAtomicFile(full, content);
 }
 
 function renderReviewScopeGuardBridge(scopeGuardPath: string, scope: ReviewDiffScope) {
