@@ -10,6 +10,7 @@ import {
   findPublishedReviewFindingsHeader,
   PUBLISHED_FINDINGS_ENTRY_PATTERN,
   PUBLISHED_OPTIONAL_ENTRY_PATTERN,
+  publishedReviewFindingsCount,
   splitReviewEntryBlocks,
 } from "./review-report-parse.js";
 
@@ -184,18 +185,26 @@ export async function runReviewFixMode(
   }
   // A fresh or compacted session has no report in model context;
   // refuse rather than let fix mode guess from the checklist alone.
+  // shortcut: never trust the persisted count alone — a lying `report`
+  // detail could otherwise suppress real blockers with "no findings".
   const lastReport = lastAssistantMessageBeforeLatestTodo(ctx);
   if (lastReport === undefined) {
-    if (completed.findingsCount === 0) {
-      ctx.ui.notify("Last review reported no findings to fix.", "info");
-      return;
-    }
     ctx.ui.notify("No published review report found in this session; rerun /code-review before --fix.", "warning");
     return;
   }
+  // Single source of truth is the report text the fixer sees. Re-derive
+  // the count and refuse to let a mismatched checklist count drive branches.
+  const textFindingsCount = publishedReviewFindingsCount(lastReport);
+  if (textFindingsCount !== undefined && textFindingsCount !== completed.findingsCount) {
+    ctx.ui.notify(
+      `Review findings count mismatch (checklist says ${completed.findingsCount ?? "unknown"}, report text has ${textFindingsCount}); using the report text.`,
+      "warning",
+    );
+  }
+  const effectiveFindingsCount = textFindingsCount ?? completed.findingsCount;
   let fixOptionalOnly = false;
   let fixIncludeOptional = false;
-  if (completed.findingsCount === 0) {
+  if (effectiveFindingsCount === 0) {
     const optional = describePublishedReviewOptional(lastReport);
     // Absent Optional section means no suggestions (workflow omits empty section).
     if (optional.kind === "absent") {
