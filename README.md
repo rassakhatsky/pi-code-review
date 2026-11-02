@@ -94,7 +94,7 @@ Then use the command directly in Pi:
 ### Git
 
 ```bash
-pi install https://github.com/rassakhatsky/pi-code-review
+pi install git:github.com/rassakhatsky/pi-code-review
 ```
 
 ### npm
