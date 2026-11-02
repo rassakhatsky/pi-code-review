@@ -20,7 +20,7 @@ export async function resolveRepoRootAsync(cwd: string): Promise<string | undefi
   } catch (error) {
     const execError = error as { code?: unknown; stderr?: unknown };
     const stderr = typeof execError.stderr === "string" ? execError.stderr : "";
-    if (/not a git repository/i.test(stderr) || execError.code === 128) return undefined;
+    if (/not a git repository/i.test(stderr)) return undefined;
     throw new Error("Could not verify git repository (timeout/permission); check git access and retry.");
   }
 }
