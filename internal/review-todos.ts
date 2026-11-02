@@ -720,7 +720,7 @@ const PUBLISHED_OPTIONAL_HEADER = new RegExp(
 
 /**
  * Optional-feedback status for `--fix`. Findings track issue/todo/suggestion
- * only, so a zero-Findings report can still hold suggestion/nitpick entries.
+ * entries, so a zero-Findings report can still hold nitpick entries.
  * `note` entries are context only and never counted. A single header test
  * decides absent vs present so callers never re-derive with a loose prose
  * match that misfires on incidental mentions.

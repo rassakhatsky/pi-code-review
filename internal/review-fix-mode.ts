@@ -228,7 +228,9 @@ export async function runReviewFixMode(
     // Unstaged fixes land on top of the working tree, so unrelated WIP in
     // the same files could be mixed with fixes or rewritten by the fixer.
     const treeStatus = await readWorkingTreeStatus(fixRepoRoot);
-    if (treeStatus !== undefined && treeStatus.trim().length > 0) {
+    if (treeStatus === undefined) {
+      ctx.ui.notify("Could not verify working tree; proceed with --fix, then review `git diff` carefully to separate fixes from WIP.", "warning");
+    } else if (treeStatus.trim().length > 0) {
       ctx.ui.notify("Working tree has unrelated changes; stash or commit them before --fix, or review `git diff` carefully afterwards to separate fixes from WIP.", "warning");
     }
   }

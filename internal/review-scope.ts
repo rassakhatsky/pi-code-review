@@ -14,7 +14,7 @@ export type ReviewScope = Omit<ReviewTodoScope, "repoRoot" | "branch" | "mergeBa
   headSha: string;
   mergeBase: string;
   diffStat: string;
-  changedFiles: string[];
+  changedFiles: readonly string[];
   changedFilesTruncated?: number;
   committedDiff: string | undefined;
   committedDiffBytes: number;

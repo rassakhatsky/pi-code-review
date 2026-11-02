@@ -85,7 +85,7 @@ export async function ensureReviewModelSetup(
   const existing = settingsStatus.file;
   if (settingsStatus.status === "unreadable" && ctx.hasUI) {
     ctx.ui.notify(
-      `Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); setup will re-prompt and the current file is kept as a backup.`,
+      `Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); setup will re-prompt and replace the current file.`,
       "warning",
     );
   }

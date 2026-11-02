@@ -10,8 +10,8 @@ export type ReviewFeedbackOutcome = (typeof REVIEW_FEEDBACK_OUTCOMES)[number];
 // Bound every summary to recent history: long-lived repos accumulate thousands
 // of lines, and recent lens signal matters more than years-old votes.
 const MAX_FEEDBACK_TAIL_LINES = 500;
-// Scan cap so finding-level spam never forces a whole-file parse: only the
-// newest slice is inspected, lens entries outside it are out of scope.
+// Scan cap so finding-level spam never forces parsing the whole file: only the
+// newest slice is JSON-parsed, lens entries outside it are out of scope.
 const MAX_FEEDBACK_SCAN_LINES = 2000;
 
 export const REVIEW_FEEDBACK_LENSES = REVIEW_AGENT_NAMES;

@@ -8,16 +8,6 @@ export const GENERATED_AGENT_EXCLUDE_PATTERN = ".pi/agents/pi-code-review/";
 export const REVIEW_FEEDBACK_EXCLUDE_PATTERN = ".pi/code-review-feedback.jsonl";
 export const REVIEW_SETTINGS_EXCLUDE_PATTERN = ".pi/code-review-settings.json";
 
-export function resolveRepoRoot(cwd: string): string | undefined {
-  try {
-    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 15_000 }).trim();
-  } catch {
-    // Never fall back to cwd: callers must refuse instead of writing
-    // review assets into a directory that is not a git working tree.
-    return undefined;
-  }
-}
-
 const execFileAsync = promisify(execFile);
 
 // Async variant for command hot paths so slow local git never freezes the TUI event loop.

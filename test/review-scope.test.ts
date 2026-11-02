@@ -163,6 +163,54 @@ describe("review scope stale-main failure", () => {
     expect(formatReviewDiffSize(120001)).toBe("over 120000 bytes");
   });
 
+  test("caps an oversized branch without buffering its stat or diff", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      git("switch", "-c", "review-b");
+      for (let i = 0; i < 55; i++) writeFileSync(join(root, `file-${i}.txt`), `content ${i}\n`);
+      git("add", "-A");
+      git("commit", "-m", "55 files");
+
+      const scope = await resolveReviewScope(root);
+      // Stat and the full diff are skipped on the refusing path so a huge
+      // branch never pays buffer cost before reaching reviewer-coverage refusal.
+      expect(scope.changedFiles).toHaveLength(50);
+      expect(scope.changedFilesTruncated).toBe(5);
+      expect(scope.diffStat).toBe("");
+      expect(scope.committedDiff).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("does not mislabel a non-main failure as a missing local main", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      git("switch", "--detach", "HEAD");
+      const scope = await resolveReviewScope(root);
+      expect(scope.branch).toBe("");
+    } catch (error) {
+      expect(String(error)).not.toContain("Local main branch is missing");
+      throw error;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("reports a missing local main instead of raw git output", async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
     try {
