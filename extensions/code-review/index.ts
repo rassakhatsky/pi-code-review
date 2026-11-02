@@ -897,7 +897,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           let incrementalFiles: string[] | undefined;
           try {
             incrementalFiles = await collectChangedFileList(repoRoot, previousScope.headSha, scope.headSha);
-          } catch {
+          } catch (error) {
+            ctx.ui.notify(`Incremental file list failed (${error instanceof Error ? error.message : String(error)}); using generic wording.`, "warning");
             incrementalFiles = undefined;
           }
           scope = {
