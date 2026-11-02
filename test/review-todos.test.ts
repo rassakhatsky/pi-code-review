@@ -372,6 +372,8 @@ describe("review todo persistence", () => {
         kind: "corrupt",
         state: { active: false, outcome: "incomplete" },
       });
+      if (result.kind !== "corrupt") throw new Error("Expected a corrupt restore.");
+      expect(result.diagnostic).toContain("claimed complete coverage with unfinished rows");
     }
   });
 

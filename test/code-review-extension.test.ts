@@ -4782,6 +4782,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
     expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")?.status).toBe("blocked");
+    expect(harness.notifications.some(({ message }) => message.includes("claimed complete coverage"))).toBe(true);
     expect(harness.activeTools()).toEqual(["bash"]);
   });
 
