@@ -31,6 +31,8 @@ bun run pack-check
 - **`test/`**: Bun tests (`*.test.ts` + `fixtures/`)
 - **`specs/`**: Workflow/guard/reviewer specs
 - **`scripts/`**: Manual eval helpers (`eval-review.sh`)
+- **`CHANGELOG.md` / `SECURITY.md`**: Release notes (with `## Unreleased` section) and vulnerability reporting.
+- **`.github/workflows/ci.yml`**: CI — `bun install --frozen-lockfile`, `bun run typecheck`, `bun run test:fast` on push/PR.
 
 ## Development
 
@@ -38,6 +40,7 @@ bun run pack-check
 - **Runtime / Package Manager**: The project uses Bun. Ensure you use `bun` instead of `npm`. Node.js >= 22.19.0 is supported by the package, matching the required Pi peer, but Bun is preferred for development.
 - **Windows**: Windows support and Windows-only test portability are out of scope. Do not add platform-specific branches or workarounds solely for Windows; prefer the simplest solution for supported environments.
 - **Testing**: Manual testing is done by installing this package in a Pi instance or testing the extension locally.
+- **CI**: Push/PR runs `.github/workflows/ci.yml` (install frozen, typecheck, fast tests). No extra CI command needed locally.
 - **Docs (required per feature)**: Every user-facing feature or behavior change ships with a `CHANGELOG.md` entry (under `## Unreleased`, creating it if missing) plus a matching `README.md` update in the same commit. Pure refactors and fixes with no user-visible change need no docs update.
 - **README validation**: Before committing, verify new/changed flags, commands, and file paths against the implementation (`internal/review-command-args.ts`, `extensions/code-review/index.ts`). README examples must run as written.
 
