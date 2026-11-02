@@ -754,14 +754,25 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const entries = readdirSync(root, { withFileTypes: true });
       for (const entry of entries) {
         if (!entry.isDirectory() || entry.name === keepKey) continue;
-        let mtimeMs = 0;
+        const dirPath = join(root, entry.name);
+        // Dir mtime alone lies: writing files inside does not bump it on
+        // all filesystems. Use newest file inside so a live concurrent
+        // session is never pruned.
+        let latest = 0;
         try {
-          mtimeMs = statSync(join(root, entry.name)).mtimeMs;
+          latest = statSync(dirPath).mtimeMs;
+          for (const file of readdirSync(dirPath)) {
+            try {
+              latest = Math.max(latest, statSync(join(dirPath, file)).mtimeMs);
+            } catch {
+              continue;
+            }
+          }
         } catch {
           continue;
         }
-        if (now - mtimeMs < STALE_REVIEW_AGENT_DIR_MS) continue;
-        rmSync(join(root, entry.name), { recursive: true, force: true });
+        if (now - latest < STALE_REVIEW_AGENT_DIR_MS) continue;
+        rmSync(dirPath, { recursive: true, force: true });
       }
     } catch {
       // Best-effort: never let stale-directory cleanup break review teardown.

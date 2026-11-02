@@ -2896,14 +2896,20 @@ describe("code review extension foreground lifecycle", () => {
     const agentRoot = join(repoRoot, ".pi/agents/pi-code-review");
     const staleDir = join(agentRoot, "stale-generation");
     const freshDir = join(agentRoot, "fresh-generation");
+    const liveDir = join(agentRoot, "live-generation");
     mkdirSync(staleDir, { recursive: true });
     writeFileSync(join(staleDir, "stale.md"), "stale");
     mkdirSync(freshDir, { recursive: true });
     writeFileSync(join(freshDir, "fresh.md"), "fresh");
+    mkdirSync(liveDir, { recursive: true });
+    writeFileSync(join(liveDir, "live.md"), "live");
     // A concurrent session's live directory must survive pruning; only
     // directories idle for more than 7 days are removed.
     const oldTime = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    utimesSync(join(staleDir, "stale.md"), oldTime, oldTime);
     utimesSync(staleDir, oldTime, oldTime);
+    // Dir mtime alone lies: live file inside is fresh even when dir is old.
+    utimesSync(liveDir, oldTime, oldTime);
 
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
@@ -2915,12 +2921,14 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(readdirSync(agentRoot)).toContain("stale-generation");
     expect(readdirSync(agentRoot)).toContain("fresh-generation");
+    expect(readdirSync(agentRoot)).toContain("live-generation");
     expect(readdirSync(agentRoot)).toContain(generationKey);
 
     await finishReviewTurn(harness, context);
 
     expect(readdirSync(agentRoot)).not.toContain("stale-generation");
     expect(readdirSync(agentRoot)).toContain("fresh-generation");
+    expect(readdirSync(agentRoot)).toContain("live-generation");
     expect(readdirSync(agentRoot)).toContain(generationKey);
   });
 
