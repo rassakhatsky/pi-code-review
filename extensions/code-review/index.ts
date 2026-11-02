@@ -110,43 +110,45 @@ export const REVIEW_AGENT_SPECS = [
   {
     name: "code-reviewer",
     tier: "reviewer",
-    description: "Specialized reviewer for AGENTS.md adherence, correctness, regressions, and security issues in changed code.",
+    // Lens wording is shared with the reviewerLenses map in
+    // internal/code-review-workflow.js; the lens consistency test enforces it.
+    description: "AGENTS.md adherence, correctness, regressions, and security issues in changed code.",
     sourcePath: "../../internal/review-agents/code-reviewer.md",
   },
   {
     name: "code-simplifier",
     tier: "light",
-    description: "Specialized reviewer for dangerous complexity and maintainability risks in changed code.",
+    description: "Dangerous complexity that creates a concrete bug, rule violation, or regression risk.",
     sourcePath: "../../internal/review-agents/code-simplifier.md",
   },
   {
     name: "comment-analyzer",
     tier: "light",
-    description: "Specialized reviewer for inaccurate, misleading, or stale changed comments and test descriptions.",
+    description: "Inaccurate, misleading, or stale changed comments and test descriptions.",
     sourcePath: "../../internal/review-agents/comment-analyzer.md",
   },
   {
     name: "pr-test-analyzer",
     tier: "light",
-    description: "Specialized reviewer for high-signal missing test coverage in changed behavior.",
+    description: "High-signal missing test coverage likely to hide a real regression.",
     sourcePath: "../../internal/review-agents/pr-test-analyzer.md",
   },
   {
     name: "silent-failure-hunter",
     tier: "reviewer",
-    description: "Specialized reviewer for silent failures, swallowed errors, and misleading fallback behavior.",
+    description: "Swallowed errors, silent fallbacks, and misleading recovery behavior.",
     sourcePath: "../../internal/review-agents/silent-failure-hunter.md",
   },
   {
     name: "type-design-analyzer",
     tier: "reviewer",
-    description: "Specialized reviewer for typing, interface safety, and type-design issues introduced by the change.",
+    description: "Missing required typing, unsafe interfaces, and type-design issues introduced by the change.",
     sourcePath: "../../internal/review-agents/type-design-analyzer.md",
   },
   {
     name: "scale-lean-reviewer",
     tier: "reviewer",
-    description: "Specialized reviewer for load, speed, and lean waste: races, unbounded growth, and code that should not exist.",
+    description: "Load, speed, and lean waste: races, unbounded growth, repeated work, and code that should not exist.",
     sourcePath: "../../internal/review-agents/scale-lean-reviewer.md",
   },
 ] as const;

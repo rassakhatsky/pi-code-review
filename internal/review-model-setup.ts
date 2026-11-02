@@ -1,5 +1,3 @@
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureGitExclude } from "./review-git-exclude.js";
 import {
@@ -132,11 +130,6 @@ export async function ensureReviewModelSetup(
     if (!(await askTier(missing[0]))) return;
   }
   try {
-    if (settingsStatus.status === "unreadable" && settingsStatus.raw !== undefined) {
-      // Overwrite the backup with the latest corruption: debugging needs
-      // current evidence, not stale first-failure contents.
-      writeFileSync(join(repoRoot, ".pi", "code-review-settings.bak.json"), settingsStatus.raw, "utf8");
-    }
     writeReviewSettingsFile(repoRoot, file);
     ensureGitExclude(repoRoot);
   } catch (error) {

@@ -1002,7 +1002,6 @@ describe("code review extension foreground lifecycle", () => {
       ".pi/agents/pi-code-review/",
       ".pi/code-review-feedback.jsonl",
       ".pi/code-review-settings.json",
-      ".pi/code-review-settings.bak.json",
     ]) {
       expect(content.split(pattern).length - 1).toBe(1);
     }

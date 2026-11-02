@@ -8,7 +8,6 @@ import {
   GENERATED_AGENT_EXCLUDE_PATTERN,
   resolveRepoRootAsync,
   REVIEW_FEEDBACK_EXCLUDE_PATTERN,
-  REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN,
   REVIEW_SETTINGS_EXCLUDE_PATTERN,
 } from "../internal/review-git-exclude.ts";
 
@@ -46,7 +45,6 @@ describe("review git exclude", () => {
       GENERATED_AGENT_EXCLUDE_PATTERN,
       REVIEW_FEEDBACK_EXCLUDE_PATTERN,
       REVIEW_SETTINGS_EXCLUDE_PATTERN,
-      REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN,
     ]) {
       expect(content).toContain(pattern);
       expect(content.split("\n").filter((line) => line === pattern)).toHaveLength(1);
