@@ -11,7 +11,7 @@ import {
 import { dirname, join, relative, sep } from "node:path";
 import reviewerConfig from "../../internal/review-reviewer-config.json" with { type: "json" };
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { writeAtomicFile } from "../../internal/review-atomic-file.js";
+import { STALE_ATOMIC_TEMP_AGE_MS, writeAtomicFile } from "../../internal/review-atomic-file.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
 import { collectCommittedDiff, formatReviewDiffSize, resolveReviewScope, reviewScopeIdentity, REVIEW_INLINE_DIFF_MAX_BUFFER, type ReviewScope } from "../../internal/review-scope.js";
@@ -69,9 +69,6 @@ const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
 // only prune directories idle longer than this so session B never deletes
 // session A's live review assets.
 const STALE_REVIEW_AGENT_DIR_MS = 7 * 24 * 60 * 60 * 1000;
-// Temp files from atomic prompt writes: only sweep files older than this so a
-// concurrent session's fresh temp file is never deleted before it can rename.
-const STALE_REVIEW_AGENT_TEMP_MS = 5 * 60 * 1000;
 // Atomic-write temps look like `<name>.tmp-<pid>-<rand>`; anything else is
 // a real asset and must never match the crash-leftover sweep.
 const REVIEW_AGENT_TEMP_PATTERN = /\.tmp-\d+-[A-Za-z0-9]+$/;
@@ -550,11 +547,10 @@ function assertReviewAgentPath(agentDir: string, filename: string): string {
 }
 
 export function sweepReviewAgentTempFiles(agentDir: string): void {
-  // Crash leftovers: temp files from atomic writes are only removed on
-  // rename failure, so sweep them here before writing fresh prompts.
-  // Only sweep files older than the stale age: a concurrent writer's fresh
-  // temp file must never be deleted before it can rename.
-  const tempCutoff = Date.now() - STALE_REVIEW_AGENT_TEMP_MS;
+  // Temp files from atomic prompt writes: only sweep files older than the
+  // shared stale age so a concurrent session's fresh temp file is never
+  // deleted before it can rename.
+  const tempCutoff = Date.now() - STALE_ATOMIC_TEMP_AGE_MS;
   try {
     for (const file of readdirSync(agentDir)) {
       if (!REVIEW_AGENT_TEMP_PATTERN.test(file)) continue;
