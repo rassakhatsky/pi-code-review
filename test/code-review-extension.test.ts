@@ -2957,6 +2957,11 @@ describe("code review extension foreground lifecycle", () => {
     writeFileSync(join(liveDir, "live.md"), "live");
     mkdirSync(foreignDir, { recursive: true });
     writeFileSync(join(foreignDir, "notes.md"), "notes");
+    // A dangling link inside exercises the fail-closed newest-file read:
+    // statSync throws, latest becomes Infinity, the directory must be kept.
+    const vanishingDir = join(agentRoot, "d".repeat(64));
+    mkdirSync(vanishingDir, { recursive: true });
+    symlinkSync(join(agentRoot, "gone.md"), join(vanishingDir, "ghost.md"));
     // A concurrent session's live directory must survive pruning; only
     // package-owned generation directories idle for more than 7 days are
     // removed, and foreign content under this root is never ours to delete.
@@ -2965,6 +2970,7 @@ describe("code review extension foreground lifecycle", () => {
     utimesSync(staleDir, oldTime, oldTime);
     utimesSync(join(foreignDir, "notes.md"), oldTime, oldTime);
     utimesSync(foreignDir, oldTime, oldTime);
+    utimesSync(vanishingDir, oldTime, oldTime);
     // Dir mtime alone lies: live file inside is fresh even when dir is old.
     utimesSync(liveDir, oldTime, oldTime);
 
@@ -2975,8 +2981,13 @@ describe("code review extension foreground lifecycle", () => {
     const state = harness.appendedStates.at(-1);
     if (!state?.generation || !state.scope) throw new Error("The review state did not retain its generation and scope.");
     const generationKey = createHash("sha256").update(state.generation).digest("hex");
+    // Age the active generation itself: only the keepKey guard can save it.
+    const activeDir = join(agentRoot, generationKey);
+    for (const file of readdirSync(activeDir)) utimesSync(join(activeDir, file), oldTime, oldTime);
+    utimesSync(activeDir, oldTime, oldTime);
 
     expect(readdirSync(agentRoot)).toContain("a".repeat(64));
+    expect(readdirSync(agentRoot)).toContain("d".repeat(64));
     expect(readdirSync(agentRoot)).toContain("b".repeat(64));
     expect(readdirSync(agentRoot)).toContain("c".repeat(64));
     expect(readdirSync(agentRoot)).toContain("notes");
@@ -2985,6 +2996,7 @@ describe("code review extension foreground lifecycle", () => {
     await finishReviewTurn(harness, context);
 
     expect(readdirSync(agentRoot)).not.toContain("a".repeat(64));
+    expect(readdirSync(agentRoot)).toContain("d".repeat(64));
     expect(readdirSync(agentRoot)).toContain("b".repeat(64));
     expect(readdirSync(agentRoot)).toContain("c".repeat(64));
     expect(readdirSync(agentRoot)).toContain("notes");
