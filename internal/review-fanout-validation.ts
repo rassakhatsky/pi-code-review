@@ -208,7 +208,7 @@ export function validateReviewSubagentFanout(
   expectedRuntimeAgents?: Readonly<Record<string, string>>,
   workflowScriptPath?: string,
 ): { valid: boolean; diagnostic: string } {
-  if (workflowScriptPath !== undefined && input.workflow !== workflowScriptPath) {
+  if (workflowScriptPath === undefined || input.workflow !== workflowScriptPath) {
     return {
       valid: false,
       diagnostic: "Reviewer result did not come from the expected foreground review workflow.",
