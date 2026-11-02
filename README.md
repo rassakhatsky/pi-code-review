@@ -140,7 +140,7 @@ The seven lenses are split into two tiers, so you can spend a strong model on bu
 | Reviewer | `code-reviewer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer` | `PI_REVIEW_MODEL_REVIEWER` | `PI_REVIEW_THINKING_REVIEWER` |
 | Light | `code-simplifier`, `comment-analyzer`, `pr-test-analyzer` | `PI_REVIEW_MODEL_LIGHT` | `PI_REVIEW_THINKING_LIGHT` |
 
-Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the saved repo file, then the current session's model or thinking level. Model defaults to `inherit` (the session model). Thinking defaults to the session level, then `off`. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
+Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the current session's model or thinking level. Model defaults to `inherit` (the session model). The saved repo file supplies only `thinking:`; its `model:` is ignored because an untrusted checkout could otherwise pin the reviewer model. Thinking defaults to the session level, then `off`. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
 
 ```bash
 # one model for every lens

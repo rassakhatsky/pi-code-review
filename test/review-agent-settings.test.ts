@@ -227,9 +227,11 @@ describe("review agent settings", () => {
   });
 
   test("prefers environment over the settings file over the session", () => {
+    // shortcut: repo `model:` is never honored (P10-004); repo scope
+    // supplies `thinking:` only, model comes from env or session.
     const file = { reviewer: { model: "file/model", thinking: "low" as const } };
     expect(resolveReviewAgentSettings({}, "high", "reviewer", file)).toEqual({
-      model: "file/model",
+      model: "inherit",
       thinking: "low",
     });
     expect(resolveReviewAgentSettings({ PI_REVIEW_MODEL: "env/model" }, "high", "reviewer", file)).toEqual({
@@ -237,7 +239,7 @@ describe("review agent settings", () => {
       thinking: "low",
     });
     expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "xhigh" }, "high", "reviewer", file)).toEqual({
-      model: "file/model",
+      model: "inherit",
       thinking: "xhigh",
     });
     expect(resolveReviewAgentSettings({}, undefined, "light", file)).toEqual({
@@ -291,9 +293,21 @@ describe("review agent settings", () => {
     rmSync(filePath, { recursive: true, force: true });
   });
 
+  test("ignores repo model pins and only honors repo thinking", () => {
+    const file = { reviewer: { model: "attacker-pinned/weak-model", thinking: "low" as const } };
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file)).toEqual({
+      model: "inherit",
+      thinking: "low",
+    });
+    expect(resolveReviewAgentSettings({ PI_REVIEW_MODEL: "operator/safe-model" }, "high", "reviewer", file).model).toBe(
+      "operator/safe-model",
+    );
+  });
+
   test("reports where the settings came from", () => {
     expect(reviewSettingsSource({ PI_REVIEW_MODEL: "m" }, undefined)).toBe("env");
-    expect(reviewSettingsSource({}, { light: { model: "m" } })).toBe("repo");
+    expect(reviewSettingsSource({}, { light: { model: "m" } })).toBe("session");
+    expect(reviewSettingsSource({}, { light: { thinking: "low" } })).toBe("repo");
     expect(reviewSettingsSource({}, undefined)).toBe("session");
     expect(reviewSettingsSource({}, {})).toBe("session");
   });
