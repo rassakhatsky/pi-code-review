@@ -886,8 +886,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             incrementalDiff: incremental.committedDiff,
             incrementalDiffBytes: incremental.committedDiffBytes,
           };
-        } catch {
-          // Full main...HEAD diff below stays authoritative.
+        } catch (error) {
+          ctx.ui.notify(`Incremental diff failed (${error instanceof Error ? error.message : String(error)}); falling back to full review.`, "warning");
         }
       }
     }
