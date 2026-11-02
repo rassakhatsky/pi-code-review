@@ -1,6 +1,6 @@
 # pi-code-review
 
-A Pi package that brings structured, multi-agent code review to your local Git workflow.
+A Pi package that reviews the committed diff of your current branch against local `main`, fanning out to seven specialized review agents in parallel — all through a single `/code-review` command.
 
 Inspired by the excellent [Claude Code](https://claude.ai/code) `code-review` plugin — a huge fan of that workflow and wanted it in Pi.
 
