@@ -767,7 +767,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             try {
               latest = Math.max(latest, statSync(join(dirPath, file)).mtimeMs);
             } catch {
-              continue;
+              // Fail closed: decide nothing on partial data, so a live
+              // concurrent session is never pruned. Infinity keeps
+              // `now - latest` below the stale threshold (skip pruning).
+              latest = Infinity;
+              break;
             }
           }
         } catch {
