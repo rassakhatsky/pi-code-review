@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { resolveRepoRoot } from "./review-git-exclude.js";
+import { resolveRepoRootAsync } from "./review-git-exclude.js";
 import {
   describePublishedReviewOptional,
   findPublishedReviewFindingsHeader,
@@ -109,7 +109,7 @@ export async function runReviewFixMode(
   // The report describes the pinned review HEAD. Refuse to fix when
   // the branch or local main moved since, so validated fixes never
   // land on code the report did not describe.
-  const fixRepoRoot = fixScope.repoRoot ?? resolveRepoRoot(ctx.cwd);
+  const fixRepoRoot = fixScope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
   if (!fixRepoRoot) {
     ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "warning");
     return;

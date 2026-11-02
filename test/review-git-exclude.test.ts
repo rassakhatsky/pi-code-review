@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   ensureGitExclude,
   GENERATED_AGENT_EXCLUDE_PATTERN,
+  resolveRepoRootAsync,
   REVIEW_FEEDBACK_EXCLUDE_PATTERN,
   REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN,
   REVIEW_SETTINGS_EXCLUDE_PATTERN,
@@ -69,5 +70,12 @@ describe("review git exclude", () => {
     expect(lstatSync(excludePath).isSymbolicLink()).toBe(true);
     expect(readFileSync(target, "utf8")).toBe("# global\n");
     expect(readdirSync(infoDir).filter((file) => file.startsWith("exclude.tmp-"))).toHaveLength(0);
+  });
+
+  test("resolves the repo root without blocking", async () => {
+    const repoRoot = initRepo();
+    await expect(resolveRepoRootAsync(repoRoot)).resolves.toBe(repoRoot);
+    const outside = mkdtempSync(join(tmpdir(), "pi-code-review-no-repo-"));
+    await expect(resolveRepoRootAsync(outside)).resolves.toBeUndefined();
   });
 });

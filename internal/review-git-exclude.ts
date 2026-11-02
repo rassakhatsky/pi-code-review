@@ -1,6 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
 import { sweepStaleTempFiles, writeAtomicFile } from "./review-atomic-file.js";
 
 export const GENERATED_AGENT_EXCLUDE_PATTERN = ".pi/agents/pi-code-review/";
@@ -14,6 +15,18 @@ export function resolveRepoRoot(cwd: string): string | undefined {
   } catch {
     // Never fall back to cwd: callers must refuse instead of writing
     // review assets into a directory that is not a git working tree.
+    return undefined;
+  }
+}
+
+const execFileAsync = promisify(execFile);
+
+// Async variant for command hot paths so slow local git never freezes the TUI event loop.
+export async function resolveRepoRootAsync(cwd: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 15_000 });
+    return stdout.trim();
+  } catch {
     return undefined;
   }
 }

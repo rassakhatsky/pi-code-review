@@ -1701,6 +1701,10 @@ describe("code review extension foreground lifecycle", () => {
     expect(boundReviewFailureDetail("z".repeat(500))).toBe(`${"z".repeat(449)}…`);
     expect(boundReviewFailureDetail(`error: ${"z".repeat(500)}`)).toBe(`error: ${"z".repeat(442)}…`);
     expect(boundReviewFailureDetail(`${"a".repeat(420)} ${"b".repeat(200)}`)).toBe(`${"a".repeat(420)}…`);
+    // Emoji run at the cut: a UTF-16 slice would end on a lone surrogate.
+    const emojiBounded = boundReviewFailureDetail(`${"🚀".repeat(500)}`);
+    expect(emojiBounded).toBe(`${"🚀".repeat(449)}…`);
+    expect(emojiBounded).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 
   test("/code-review --fix reports no findings when the count is zero", async () => {

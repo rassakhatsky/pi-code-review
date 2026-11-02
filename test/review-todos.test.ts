@@ -123,6 +123,7 @@ describe("review todo persistence", () => {
     ].join("\n");
 
     expect(publishedReviewFindingsCount(report("1. issue (blocking): a\n\n2. todo (non-blocking): b"))).toBe(2);
+    expect(publishedReviewFindingsCount(report("1. suggestion (blocking): a\n\n2. issue (blocking): b"))).toBe(2);
     expect(publishedReviewFindingsCount("**Findings**\n\n1. issue (blocking): a\n\n**Optional feedback**\n\n1. suggestion (non-blocking): b")).toBe(1);
     expect(publishedReviewFindingsCount(report("- issue (blocking): a\n\n- todo (non-blocking): b"))).toBe(2);
     expect(publishedReviewFindingsCount(report("* issue (blocking): a"))).toBe(1);

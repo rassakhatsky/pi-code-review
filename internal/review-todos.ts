@@ -702,7 +702,7 @@ export function publishedReviewFindingsCount(text: string): number | undefined {
   const rest = text.slice(header.index + header[0].length);
   const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\((?:blocking|non-blocking)\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
   const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
-  const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:issue|todo)\b[ \t]*\((?:blocking|non-blocking)\)/gim);
+  const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:issue|todo|suggestion)\b[ \t]*\((?:blocking|non-blocking)\)/gim);
   if (entries) return entries.length;
   // Tolerant no-issues match: model may reword mandated sentence.
   if (/no\s+(?:blocking\s+|non-blocking\s+)?issues?\s+found/i.test(section)) return 0;
@@ -719,7 +719,7 @@ const PUBLISHED_OPTIONAL_HEADER = new RegExp(
 );
 
 /**
- * Optional-feedback status for `--fix`. Findings track issue/todo
+ * Optional-feedback status for `--fix`. Findings track issue/todo/suggestion
  * only, so a zero-Findings report can still hold suggestion/nitpick entries.
  * `note` entries are context only and never counted. A single header test
  * decides absent vs present so callers never re-derive with a loose prose

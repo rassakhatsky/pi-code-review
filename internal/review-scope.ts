@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { isRecord, type ReviewTodoScope } from "./review-todos.js";
+import { isRecord, truncateTextByCodePoints, type ReviewTodoScope } from "./review-todos.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -102,15 +102,16 @@ export function prFailureReason(error: unknown, parseError?: unknown, timeoutMs 
   if (error instanceof Error) {
     const execError = error as ReviewPrExecError;
     const stderr = typeof execError.stderr === "string" ? execError.stderr.trim() : "";
-    if (stderr) return stderr.slice(0, 200);
+    // Code-point safe: a UTF-16 slice could halve a surrogate pair.
+    if (stderr) return truncateTextByCodePoints(stderr, 200);
     // A killed child here is our own timeout; name it instead of reporting the
     // bare signal, which reads like a crash or an external kill.
     if (execError.killed) return `timed out after ${timeoutMs}ms`;
     if (typeof execError.signal === "string") return `signal ${execError.signal}`;
     if (typeof execError.code === "number" && execError.code !== 0) return `exit ${execError.code}`;
-    return error.message.slice(0, 200);
+    return truncateTextByCodePoints(error.message, 200);
   }
-  return parseError instanceof Error ? parseError.message.slice(0, 200) : undefined;
+  return parseError instanceof Error ? truncateTextByCodePoints(parseError.message, 200) : undefined;
 }
 
 async function collectPullRequestContext(repoRoot: string, prNumber: number): Promise<{ context?: { title?: string; body?: string; baseRefName?: string }; reason?: string }> {

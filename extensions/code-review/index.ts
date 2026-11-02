@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import {
   lstatSync,
   mkdirSync,
@@ -51,7 +52,7 @@ import {
   readReviewFeedbackSummary,
   REVIEW_FEEDBACK_RELATIVE_PATH,
 } from "../../internal/review-feedback.js";
-import { ensureGitExclude, resolveRepoRoot } from "../../internal/review-git-exclude.js";
+import { ensureGitExclude, resolveRepoRootAsync } from "../../internal/review-git-exclude.js";
 import { ensureReviewModelSetup, reviewRoutingNotice } from "../../internal/review-model-setup.js";
 import {
   assistantMessageText,
@@ -59,6 +60,8 @@ import {
   runReviewFixMode,
 } from "../../internal/review-fix-mode.js";
 export { extractFixReportOverview } from "../../internal/review-fix-mode.js";
+
+const execFileAsync = promisify(execFile);
 
 const COMMAND_MARKER = "[pi-code-review]";
 const REVIEW_DIFF_TOOL_NAME = "review_diff";
@@ -199,13 +202,14 @@ function diagnosticText(value: unknown): string | undefined {
 }
 
 export function boundReviewFailureDetail(detail: string): string {
-  if (detail.length <= 450) return detail;
+  // Array.from splits by code point so a cut never halves a surrogate pair.
+  if (Array.from(detail).length <= 450) return detail;
   // Back up to a separator only when the head stays at least 400 chars, so the
   // dropped tail is a whole token (SHA, path) rather than a halved one. A
   // separator further back is ignored: backing up that far loses too much.
-  const raw = detail.slice(0, 449);
+  const raw = Array.from(detail).slice(0, 449).join("");
   const head = raw.replace(/[\s;]+[^\s;]*$/, "");
-  return `${head.length >= 400 ? head : raw}…`;
+  return `${Array.from(head).length >= 400 ? head : raw}…`;
 }
 
 function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): string {
@@ -835,7 +839,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   const prepareReview = async (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName, fullReview = false, prNumber?: number): Promise<PreparedReview> => {
     // Fail here (surfaced as a notify) rather than in before_agent_start.
     loadReviewWorkflowPrompt();
-    const repoRoot = resolveRepoRoot(ctx.cwd);
+    const repoRoot = await resolveRepoRootAsync(ctx.cwd);
     if (!repoRoot) {
       throw new Error("Not a git repository; run /code-review inside a git working tree.");
     }
@@ -1977,7 +1981,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           agent = "code-reviewer";
         }
 
-        const setupRepoRoot = resolveRepoRoot(ctx.cwd);
+        const setupRepoRoot = await resolveRepoRootAsync(ctx.cwd);
         if (setupRepoRoot === undefined) {
           ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "error");
           return;
@@ -1985,7 +1989,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         const setupThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
         let setupBranch: string | undefined;
         try {
-          setupBranch = execFileSync("git", ["branch", "--show-current"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 }).trim() || undefined;
+          // Async so slow local git never freezes the TUI event loop.
+          const { stdout } = await execFileAsync("git", ["branch", "--show-current"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 });
+          setupBranch = stdout.trim() || undefined;
         } catch {
           setupBranch = undefined;
         }
@@ -2067,7 +2073,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         ctx.ui.notify(parsed.error, "warning");
         return;
       }
-      const repoRoot = resolveRepoRoot(ctx.cwd);
+      const repoRoot = await resolveRepoRootAsync(ctx.cwd);
       if (!repoRoot) {
         ctx.ui.notify("Not a git repository; run /code-review-feedback inside a git working tree.", "warning");
         return;
