@@ -28,6 +28,7 @@ import codeReviewExtension, {
   REVIEW_AGENT_SPECS,
   REVIEW_PROMPT_DISPATCH_TIMEOUT_MS,
   REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS,
+  sweepReviewAgentTempFiles,
   truncatePrBodyForPrompt,
   writeReviewAgentAssetIfChanged,
 } from "../extensions/code-review/index.ts";
@@ -2980,6 +2981,37 @@ describe("code review extension foreground lifecycle", () => {
     expect(readdirSync(agentRoot)).toContain("fresh-generation");
     expect(readdirSync(agentRoot)).toContain("live-generation");
     expect(readdirSync(agentRoot)).toContain(generationKey);
+  });
+
+  test("sweeps only stale crash-leftover temps before writing fresh prompts", async () => {
+    const agentDir = mkdtempSync(join(testRoot, "review-temps-"));
+    const freshTemp = join(agentDir, "code-reviewer.md.tmp-12345-abcdef12");
+    const staleTemp = join(agentDir, "code-reviewer.md.tmp-12345-12345678");
+    const decoy = join(agentDir, "notes.tmp-backup.md");
+    const asset = join(agentDir, "code-reviewer.md");
+    const outside = join(testRoot, "review-temps-target.txt");
+    const linkedTemp = join(agentDir, "code-reviewer.md.tmp-99999-deadbeef");
+    writeFileSync(freshTemp, "fresh");
+    writeFileSync(staleTemp, "stale");
+    writeFileSync(decoy, "decoy");
+    writeFileSync(asset, "asset");
+    writeFileSync(outside, "outside");
+    symlinkSync(outside, linkedTemp);
+    // Only files older than the 5-minute stale age are crash litter: a
+    // concurrent writer's fresh temp must never be deleted before rename.
+    const oldTime = new Date(Date.now() - 10 * 60 * 1000);
+    utimesSync(staleTemp, oldTime, oldTime);
+
+    sweepReviewAgentTempFiles(agentDir);
+
+    expect(existsSync(freshTemp)).toBe(true);
+    expect(existsSync(staleTemp)).toBe(false);
+    // Contains ".tmp-" but does not match the anchored temp pattern.
+    expect(existsSync(decoy)).toBe(true);
+    expect(existsSync(asset)).toBe(true);
+    // Symlinked temps are skipped, never followed.
+    expect(existsSync(linkedTemp)).toBe(true);
+    expect(readFileSync(outside, "utf8")).toBe("outside");
   });
 
   test("refuses symlinked generated reviewer directories", async () => {

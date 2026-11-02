@@ -549,6 +549,29 @@ function assertReviewAgentPath(agentDir: string, filename: string): string {
   return full;
 }
 
+export function sweepReviewAgentTempFiles(agentDir: string): void {
+  // Crash leftovers: temp files from atomic writes are only removed on
+  // rename failure, so sweep them here before writing fresh prompts.
+  // Only sweep files older than the stale age: a concurrent writer's fresh
+  // temp file must never be deleted before it can rename.
+  const tempCutoff = Date.now() - STALE_REVIEW_AGENT_TEMP_MS;
+  try {
+    for (const file of readdirSync(agentDir)) {
+      if (!REVIEW_AGENT_TEMP_PATTERN.test(file)) continue;
+      try {
+        const target = join(agentDir, file);
+        if (lstatSync(target).isSymbolicLink()) continue;
+        if (statSync(target).mtimeMs > tempCutoff) continue;
+        rmSync(target, { force: true });
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+    // Best-effort: stale temp files must never block review setup.
+  }
+}
+
 function ensureReviewAgentDirectory(repoRoot: string, agentDir: string): void {
   const relativePath = relative(repoRoot, agentDir);
   const segments = relativePath.split(sep);
@@ -576,24 +599,7 @@ function ensureReviewAgentDirectory(repoRoot: string, agentDir: string): void {
 
   // Crash leftovers: temp files from atomic writes are only removed on
   // rename failure, so sweep them here before writing fresh prompts.
-  // Only sweep files older than the stale age: a concurrent writer's fresh
-  // temp file must never be deleted before it can rename.
-  const tempCutoff = Date.now() - STALE_REVIEW_AGENT_TEMP_MS;
-  try {
-    for (const file of readdirSync(agentDir)) {
-      if (!REVIEW_AGENT_TEMP_PATTERN.test(file)) continue;
-      try {
-        const target = join(agentDir, file);
-        if (lstatSync(target).isSymbolicLink()) continue;
-        if (statSync(target).mtimeMs > tempCutoff) continue;
-        rmSync(target, { force: true });
-      } catch {
-        continue;
-      }
-    }
-  } catch {
-    // Best-effort: stale temp files must never block review setup.
-  }
+  sweepReviewAgentTempFiles(agentDir);
 }
 
 function assertReviewAgentDir(agentDir: string): void {
