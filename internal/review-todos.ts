@@ -652,7 +652,7 @@ export function reviewIntentMatches(a?: ReviewIntent, b?: ReviewIntent): boolean
 export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): number | undefined {
   const detail = state.items.find((item) => item.id === "report")?.detail;
   if (detail === undefined) return undefined;
-  // shortcut: tolerant of a short prose suffix ("3 findings") because the model authors free-form detail; still rejects decimals/negatives.
+  // Tolerant of a short prose suffix ("3 findings") because the model authors free-form detail; still rejects decimals/negatives.
   const match = detail.trim().match(/^(\d+)(?:\s+(?:findings?|issues?|todos?))?$/i);
   if (!match) return undefined;
   const count = Number(match[1]);
@@ -725,7 +725,7 @@ export function describePublishedReviewOptional(text: string): PublishedReviewOp
   const header = PUBLISHED_OPTIONAL_HEADER.exec(text);
   if (!header) return { kind: "absent" };
   const rest = text.slice(header.index + header[0].length);
-  // shortcut: a fully-bolded entry line must not serve as the section terminator.
+  // A fully-bolded entry line must not serve as the section terminator.
   const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\(non-blocking\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
   const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
   const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:suggestion|nitpick)\b[ \t]*\(non-blocking\)/gim);

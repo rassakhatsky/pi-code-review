@@ -23,7 +23,7 @@ export function ensureGitExclude(repoRoot: string) {
     mkdirSync(dirname(excludePath), { recursive: true });
 
     const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
-    // shortcut: append-only per-pattern so upgrading from an older install never duplicates existing lines.
+    // Append-only per-pattern so upgrading from an older install never duplicates existing lines.
     const existingLines = new Set(existing.split("\n").map((line) => line.trim()));
     const missing = [GENERATED_AGENT_EXCLUDE_PATTERN, REVIEW_FEEDBACK_EXCLUDE_PATTERN, REVIEW_SETTINGS_EXCLUDE_PATTERN, REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN]
       .filter((pattern) => !existingLines.has(pattern));

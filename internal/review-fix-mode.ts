@@ -143,7 +143,7 @@ export async function runReviewFixMode(
       ctx.ui.notify("Optional feedback is present but has no actionable suggestions to apply; apply any remaining items manually.", "info");
       return;
     }
-    // shortcut: non-UI cannot ask, so stop with an actionable message.
+    // Non-UI cannot ask, so stop with an actionable message.
     if (!ctx.hasUI) {
       ctx.ui.notify(`Last review reported no Findings, but ${optional.count} suggestions in Optional feedback. Rerun with UI to apply them.`, "info");
       return;

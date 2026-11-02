@@ -204,7 +204,7 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
   const scopedChangedFiles = changedFilesTruncated > 0
     ? changedFiles.slice(0, MAX_REVIEW_CHANGED_FILES)
     : changedFiles;
-  // shortcut: refusal is unconditional when truncated, so never buffer the
+  // Refusal is unconditional when truncated, so never buffer the
   // full diff first; a huge branch would waste memory or throw maxBuffer
   // instead of reaching the clean reviewer-coverage refusal.
   const { committedDiff, committedDiffBytes } = changedFilesTruncated > 0
