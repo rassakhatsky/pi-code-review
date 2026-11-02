@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveReviewScope, staleMainFailureReason } from "../internal/review-scope.ts";
+import { collectCommittedDiff, formatReviewDiffSize, resolveReviewScope, REVIEW_INLINE_DIFF_MAX_BUFFER, staleMainFailureReason } from "../internal/review-scope.ts";
 
 function errorWith(props: Record<string, unknown>, message = "git failed"): Error {
   return Object.assign(new Error(message), props);
@@ -98,5 +98,68 @@ describe("review scope stale-main failure", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test("degrades to per-file review when the diff exceeds the spawn buffer", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      const sha0 = git("rev-parse", "HEAD");
+      writeFileSync(join(root, "large.txt"), `${"large line\n".repeat(1000)}`);
+      git("add", "large.txt");
+      git("commit", "-m", "large");
+      const sha1 = git("rev-parse", "HEAD");
+      const result = await collectCommittedDiff(root, ["diff", `${sha0}..${sha1}`], { maxBuffer: 1024 });
+      expect(result.committedDiff).toBeUndefined();
+      expect(result.committedDiffBytes).toBeGreaterThan(1024);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("still throws on ordinary git failures instead of silently degrading", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      await expect(collectCommittedDiff(root, ["diff", "deadbeef..cafef00d"])).rejects.toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("fails the inline diff fast past the inline limit", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      const sha0 = git("rev-parse", "HEAD");
+      writeFileSync(join(root, "large.txt"), `${"large line\n".repeat(20000)}`);
+      git("add", "large.txt");
+      git("commit", "-m", "large");
+      const sha1 = git("rev-parse", "HEAD");
+      const result = await collectCommittedDiff(root, ["diff", `${sha0}..${sha1}`], { maxBuffer: REVIEW_INLINE_DIFF_MAX_BUFFER });
+      expect(result.committedDiff).toBeUndefined();
+      expect(formatReviewDiffSize(result.committedDiffBytes)).toBe("over 120000 bytes");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("formats exact sizes below the inline limit", () => {
+    expect(formatReviewDiffSize(0)).toBe("0 bytes");
+    expect(formatReviewDiffSize(120000)).toBe("120000 bytes");
+    expect(formatReviewDiffSize(120001)).toBe("over 120000 bytes");
   });
 });

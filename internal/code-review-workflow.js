@@ -232,34 +232,44 @@ const retryTasks = reviewerTasks.filter((task) => {
 });
 
 if (retryTasks.length > 0 && MAX_REVIEWER_ATTEMPTS > 1) {
-  for (const task of retryTasks) {
-    const retryTask = reviewerRetryTask(task, 1);
-    try {
-      const retryResults = await runs.all([retryTask]);
-      const retryMatches = retryResults.filter((result) => reviewerResultKey(result) === retryTask.key);
+  // One parallel fan-out for all retries: sequential per-lens retries cost
+  // one round trip each when several lenses fail at once.
+  const attempts = retryTasks.map((task) => ({ task, retry: reviewerRetryTask(task, 1) }));
+  const retryKeys = new Set(attempts.map(({ retry }) => retry.key));
+  let retryResults = [];
+  let retryOk = false;
+  try {
+    retryResults = await runs.all(attempts.map(({ retry }) => retry));
+    retryOk = true;
+  } catch (error) {
+    // Preserve genuine first-attempt receipts when the retry fan-out cannot
+    // start. Replace only synthetic placeholders (from an aggregate fan-out
+    // failure) or missing entries so the parent sees the retry diagnostic.
+    const diagnostic = error instanceof Error ? error.message : String(error);
+    for (const { task } of attempts) {
+      if (resultsByKey.get(task.key)?.synthetic === true || !resultsByKey.has(task.key)) {
+        resultsByKey.set(
+          task.key,
+          syntheticReviewerFailure(task.key, `Reviewer retry failed: ${diagnostic}`),
+        );
+      }
+    }
+    retryResults = [];
+  }
+  if (retryOk) {
+    // Other attempts' receipts are expected here, not extras: only results
+    // with no matching retry key are extras.
+    extraResults.push(...retryResults.filter((result) => !retryKeys.has(reviewerResultKey(result))));
+    for (const { task, retry } of attempts) {
+      const retryMatches = retryResults.filter((result) => reviewerResultKey(result) === retry.key);
       const retryResult = retryMatches[0];
-      extraResults.push(
-        ...retryResults.filter((result) => reviewerResultKey(result) !== retryTask.key),
-        ...retryMatches.slice(1),
-      );
+      extraResults.push(...retryMatches.slice(1));
       if (retryResult !== undefined) {
         resultsByKey.set(task.key, remapReviewerResultKey(retryResult, task.key));
       } else if (resultsByKey.get(task.key)?.synthetic === true || !resultsByKey.has(task.key)) {
         resultsByKey.set(
           task.key,
           syntheticReviewerFailure(task.key, `Reviewer retry returned no receipt for '${task.key}'.`),
-        );
-      }
-    } catch (error) {
-      // Preserve a genuine first-attempt receipt when the isolated retry
-      // cannot be started. Replace only the synthetic placeholder created by
-      // an aggregate fan-out failure so the parent sees the specific retry
-      // diagnostic for that reviewer.
-      if (resultsByKey.get(task.key)?.synthetic === true || !resultsByKey.has(task.key)) {
-        const diagnostic = error instanceof Error ? error.message : String(error);
-        resultsByKey.set(
-          task.key,
-          syntheticReviewerFailure(task.key, `Reviewer retry failed: ${diagnostic}`),
         );
       }
     }

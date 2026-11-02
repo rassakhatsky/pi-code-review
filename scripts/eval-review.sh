@@ -22,5 +22,5 @@ cat "$CASE"
 echo
 echo "Steps:"
 echo "  1. Apply the inject snippet to the listed file on a scratch branch."
-echo "  2. In Pi, run /code-review-one <lens> (lens is in the fixture)."
+echo "  2. In Pi, run /code-review --only <lens> (lens is in the fixture)."
 echo "  3. Check the output contains each expected.mustMatch string (case-insensitive)."

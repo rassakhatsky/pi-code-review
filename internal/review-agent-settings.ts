@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const REVIEW_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -23,6 +23,10 @@ const DEFAULT_REVIEW_MODEL = "inherit";
 const DEFAULT_REVIEW_THINKING: ReviewThinkingLevel = "off";
 
 export const REVIEW_SETTINGS_RELATIVE_PATH = ".pi/code-review-settings.json";
+
+// Temp files younger than this are left alone: they may belong to a
+// concurrent writer that has not renamed yet. Older files are crash litter.
+const STALE_SETTINGS_TEMP_AGE_MS = 5 * 60 * 1000;
 
 export type ReviewTierFileSettings = {
   model?: string;
@@ -97,10 +101,6 @@ export function readReviewSettingsFile(repoRoot: string): ReviewSettingsFile | u
   return readReviewSettingsFileWithStatus(repoRoot).file;
 }
 
-export function reviewSettingsFileStatus(repoRoot: string): "missing" | "ok" | "unreadable" {
-  return readReviewSettingsFileWithStatus(repoRoot).status;
-}
-
 // shortcut: separate missing (no file) from unreadable (corrupt/permission) so callers can warn instead of silently re-prompting.
 export function readReviewSettingsFileWithStatus(repoRoot: string): {
   status: "missing" | "ok" | "unreadable";
@@ -162,6 +162,26 @@ export function findInvalidReviewFileThinking(repoRoot: string): string[] {
 export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettingsFile): void {
   const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
   mkdirSync(dirname(path), { recursive: true });
+  // Sweep crash leftovers: temp files are only removed on rename failure,
+  // so a kill between write and rename would otherwise litter .pi forever.
+  // Only sweep files older than the stale age: a concurrent writer's fresh
+  // temp file must never be deleted before it can rename.
+  try {
+    const dir = dirname(path);
+    const prefix = `${basename(path)}.tmp-`;
+    const cutoff = Date.now() - STALE_SETTINGS_TEMP_AGE_MS;
+    for (const file of readdirSync(dir)) {
+      if (!file.startsWith(prefix)) continue;
+      try {
+        if (statSync(join(dir, file)).mtimeMs > cutoff) continue;
+        rmSync(join(dir, file), { force: true });
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+    // Best-effort: stale temp files must never block saving settings.
+  }
   // Atomic temp-file + rename: a crash between truncate and write must never
   // leave an empty settings file behind.
   const tempPath = `${path}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
@@ -169,7 +189,11 @@ export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettin
     writeFileSync(tempPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
     renameSync(tempPath, path);
   } catch (error) {
-    rmSync(tempPath, { force: true });
+    try {
+      rmSync(tempPath, { force: true });
+    } catch {
+      // Ignore cleanup failures so the original error is preserved.
+    }
     throw error;
   }
 }
@@ -214,5 +238,8 @@ export function renderReviewAgentMarkdown(
   settings: ReviewAgentSettings,
   scopeGuardPath: string,
 ) {
-  return `---\nname: ${name}\ndescription: ${description}\ndefaultContext: fresh\ntools: read, grep, find, ls, review_diff\nmodel: ${JSON.stringify(settings.model)}\nthinking: ${JSON.stringify(settings.thinking)}\nsubagentOnlyExtensions: ${JSON.stringify(serializeScopeGuardPath(scopeGuardPath))}\n---\n\n${body.trim()}\n`;
+  // Bash stays available so bounded `git log main..HEAD` lookups for deep
+  // mode and validation can run; the scope-guard bridge still blocks
+  // unscoped diffs, remote refs, and repository mutations in children.
+  return `---\nname: ${name}\ndescription: ${description}\ndefaultContext: fresh\ntools: read, grep, find, ls, bash, review_diff\nmodel: ${JSON.stringify(settings.model)}\nthinking: ${JSON.stringify(settings.thinking)}\nsubagentOnlyExtensions: ${JSON.stringify(serializeScopeGuardPath(scopeGuardPath))}\n---\n\n${body.trim()}\n`;
 }

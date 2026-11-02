@@ -280,9 +280,9 @@ describe("code review workflow delegation", () => {
       selectedRuntimeAgent: "full",
     }, runs) as Array<Record<string, unknown>>;
 
-    expect(calls).toHaveLength(8);
+    expect(calls).toHaveLength(2);
     expect(calls[0]).toHaveLength(7);
-    expect(calls.slice(1).map((tasks) => tasks[0]?.key)).toEqual([
+    expect(calls[1]?.map(({ key }) => key)).toEqual([
       "code-reviewer-retry-1",
       "code-simplifier-retry-1",
       "comment-analyzer-retry-1",
@@ -304,10 +304,11 @@ describe("code review workflow delegation", () => {
         calls.push(tasks);
         if (initialFanout) {
           initialFanout = false;
-          throw new Error("aggregate provider unavailable");
+          return tasks.map(({ key }) => key === unavailableKey
+            ? { key, ok: false, state: "failed", error: "provider unavailable" }
+            : { key, ok: true, state: "completed", output: `output:${key}` });
         }
-        if (tasks[0]?.key === `${unavailableKey}-retry-1`) throw new Error("reviewer unavailable");
-        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+        throw new Error("reviewer unavailable");
       },
     };
     const runWorkflow = createWorkflowFunction();
@@ -319,13 +320,15 @@ describe("code review workflow delegation", () => {
       selectedRuntimeAgent: "full",
     }, runs) as Array<Record<string, unknown>>;
 
-    expect(calls).toHaveLength(8);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.map(({ key }) => key)).toEqual([`${unavailableKey}-retry-1`]);
     expect(result).toHaveLength(7);
     expect(result.find((receipt) => receipt.key === unavailableKey)).toMatchObject({
       key: unavailableKey,
       ok: false,
       state: "failed",
-      error: "Reviewer retry failed: reviewer unavailable",
+      // Genuine first-attempt receipt survives a failed retry fan-out.
+      error: "provider unavailable",
     });
     expect(result.filter((receipt) => receipt.ok === true)).toHaveLength(6);
   });

@@ -9,7 +9,7 @@ Inspired by the excellent [Claude Code](https://claude.ai/code) `code-review` pl
 ### Extension commands
 
 - `/code-review` — run the full review workflow (all 7 agents in parallel) against the current branch relative to local `main`
-- `/code-review-one <agent>` — run a single named review agent against the same local baseline
+- `/code-review --only <agent>` — run a single named review lens against the same local baseline
 - `/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>` — record finding outcomes for per-lens accuracy tuning
 
 
@@ -110,6 +110,7 @@ pi install npm:pi-code-review
 ```text
 /code-review
 /code-review --quick
+/code-review --only <agent>
 /code-review --deep
 /code-review --full
 /code-review --nits
@@ -118,9 +119,9 @@ pi install npm:pi-code-review
 /code-review --help
 ```
 
-`--help` prints the full option list, the review scope (committed `main...HEAD` only, no staged/unstaged/untracked files), and examples; `/code-review-one --help` lists every lens with its focus.
+`--help` prints the full option list, every lens with its focus, the review scope (committed `main...HEAD` only, no staged/unstaged/untracked files), and examples.
 
-`--quick` runs only the `code-reviewer` lens (the same path as `/code-review-one code-reviewer`). `--deep` runs the full seven-lens set and, for each candidate finding, requires a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it. `--quick` and `--deep` are mutually exclusive.
+`--only <agent>` runs a single named lens (for example `--only silent-failure-hunter`) instead of the full set. `--quick` is shorthand for `--only code-reviewer`. `--deep` runs the full seven-lens set and, for each candidate finding, requires a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it. `--quick`, `--deep`, and `--only` are mutually exclusive.
 
 `--pr <n>` fetches the pull request's title, body, and base ref with `gh pr view` and injects them as author-intent context (not ground truth). If `gh` is missing, unauthenticated, or the PR is not found, the command warns and continues with the local diff only. The PR base ref is cross-checked against local `main`, and a mismatch is flagged in the review scope.
 
@@ -132,7 +133,7 @@ Re-runs on an unchanged committed diff are skipped: if a completed full review a
 
 ### Reviewer model and thinking level
 
-First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (or `/code-review-one`) prompts for that tier's model and thinking level, saves them to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`, same as the feedback log), and never asks again. Delete that file to get prompted again. Cancelling the prompt runs the review on the session model instead and asks again next time. There is no per-run confirmation and no slash-command flag for models.
+First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (including `--only`) prompts for that tier's model and thinking level, saves them to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`, same as the feedback log), and never asks again. Delete that file to get prompted again. Cancelling the prompt runs the review on the session model instead and asks again next time. There is no per-run confirmation and no slash-command flag for models.
 
 Every run prints one line saying what the reviewers use and where it came from, for example `Review models (.pi/code-review-settings.json): reviewer anthropic/claude-opus-4-6 / xhigh, light github-copilot/gpt-5.1-mini / low.`
 
@@ -160,12 +161,12 @@ export PI_REVIEW_THINKING_LIGHT="low"
 
 Models take a bare id or `provider/model`, and the value must resolve in `/model` for the reviewer process. Thinking accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; an unrecognized value is ignored and falls through to the next level.
 
-### Run a single review agent
+### Run a single review lens
 
 ```text
-/code-review-one code-reviewer
-/code-review-one silent-failure-hunter
-/code-review-one type-design-analyzer
+/code-review --only code-reviewer
+/code-review --only silent-failure-hunter
+/code-review --only type-design-analyzer
 ```
 
 Available agents: `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer`
@@ -190,7 +191,6 @@ The active review checklist is also available through the model-facing `review_t
 ## Exposed commands
 
 - `/code-review`
-- `/code-review-one`
 - `/code-review-feedback`
 
 ## Development
@@ -203,4 +203,4 @@ bun run typecheck
 bun run pack-check
 ```
 
-Manual review-quality evals (not CI — each case costs tokens): `test/fixtures/evals/` holds 3 recorded bug cases with the expected lens and finding; run `scripts/eval-review.sh <case-id>` for steps, then re-run `/code-review-one <lens>` in Pi after prompt edits.
+Manual review-quality evals (not CI — each case costs tokens): `test/fixtures/evals/` holds 3 recorded bug cases with the expected lens and finding; run `scripts/eval-review.sh <case-id>` for steps, then re-run `/code-review --only <lens>` in Pi after prompt edits.
