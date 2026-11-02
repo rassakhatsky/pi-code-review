@@ -185,22 +185,22 @@ export function staleMainFailureReason(error: unknown): string | undefined {
 
 export async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
   // Independent reads run together so one slow git call never stacks behind the rest.
-  let branch: string;
+  // Main is read alone: only its failure may report a missing local main, so a
+  // failing HEAD/branch read can never be misattributed to refs/heads/main.
   let mainSha: string;
-  let headSha: string;
   try {
-    [branch, mainSha, headSha] = await Promise.all([
-      runGitScopeCommand(repoRoot, ["branch", "--show-current"]),
-      runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]),
-      runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]),
-    ]);
+    mainSha = await runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     if (/refs\/heads\/main|unknown revision|bad revision|Needed a single revision/i.test(detail)) {
-      throw new Error("Local main branch is missing (refs/heads/main not found); create local main before running /code-review.");
+      throw new Error(`Local main branch is missing (refs/heads/main not found); create local main before running /code-review. (${detail})`);
     }
     throw error;
   }
+  const [branch, headSha] = await Promise.all([
+    runGitScopeCommand(repoRoot, ["branch", "--show-current"]),
+    runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]),
+  ]);
   const baseline = `${mainSha}...${headSha}`;
   const [mergeBase, diffStat, changedRaw] = await Promise.all([
     runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]),
