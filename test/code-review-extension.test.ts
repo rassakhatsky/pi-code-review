@@ -465,6 +465,27 @@ describe("code review extension foreground lifecycle", () => {
     expect(prompt).not.toContain("or pass --pr");
   });
 
+  test("warns when local main is behind origin/main", async () => {
+    const { repoRoot } = createReviewRepository();
+    runGit(repoRoot, "switch", "main");
+    runGit(repoRoot, "switch", "-c", "remote-tip");
+    writeFileSync(join(repoRoot, "remote-1.txt"), "remote one\n");
+    runGit(repoRoot, "add", "remote-1.txt");
+    runGit(repoRoot, "commit", "-m", "remote one");
+    writeFileSync(join(repoRoot, "remote-2.txt"), "remote two\n");
+    runGit(repoRoot, "add", "remote-2.txt");
+    runGit(repoRoot, "commit", "-m", "remote two");
+    const originMainSha = runGit(repoRoot, "rev-parse", "HEAD");
+    runGit(repoRoot, "update-ref", "refs/remotes/origin/main", originMainSha);
+    runGit(repoRoot, "switch", "review-b");
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+    expect(prompt).toContain("WARNING: local main is 2 commits behind origin/main");
+  });
+
   test("warns when local main is behind its configured upstream remote", async () => {
     const { repoRoot } = createReviewRepository();
     runGit(repoRoot, "switch", "main");
@@ -4760,11 +4781,12 @@ describe("code review extension foreground lifecycle", () => {
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
-    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")?.status).toBe("pending");
+    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")?.status).toBe("blocked");
+    expect(harness.notifications.some(({ message }) => message.includes("claimed complete coverage"))).toBe(true);
     expect(harness.activeTools()).toEqual(["bash"]);
   });
 
-  test("recovers a published report from a legacy incomplete review", async () => {
+  test("leaves a legacy blocked report incomplete on restore", async () => {
     const base = createReviewTodoState("full", undefined, scope, 123);
     const legacy = finalizeReviewTodoState({
       ...base,
@@ -4788,15 +4810,16 @@ describe("code review extension foreground lifecycle", () => {
           { type: "custom", customType: REVIEW_TODO_ENTRY, data: legacy },
         ],
       },
-    } as ExtensionContext;
+    } as unknown as ExtensionContext;
 
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
-    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete", findingsCount: 1 });
-    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")).toMatchObject({
-      status: "completed",
-      detail: "1",
+    expect(harness.appendedStates).toEqual([]);
+    expect(legacy.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: "Review stopped without a published structured report.",
     });
+    expect(legacy).toMatchObject({ active: false, outcome: "incomplete" });
   });
 
   test("surfaces a malformed latest checklist without reviving an older review", async () => {

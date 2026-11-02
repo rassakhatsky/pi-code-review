@@ -59,7 +59,6 @@ export interface ReviewTodoState {
 }
 
 const MAX_TUI_DETAIL_CHARS = 500;
-const REVIEW_TODO_STATES_NEEDING_PERSISTENCE = new WeakSet<object>();
 
 const REVIEW_TODO_ID = Type.String({ minLength: 1, maxLength: 64 });
 const REVIEW_TODO_DETAIL = Type.String({ maxLength: 500 });
@@ -471,10 +470,6 @@ export function renderReviewTodo(ctx: ExtensionContext, state: ReviewTodoState |
   ctx.ui.setStatus(REVIEW_TODO_STATUS_KEY, statusLine);
 }
 
-export function reviewTodoStateNeedsPersistence(state: ReviewTodoState): boolean {
-  return REVIEW_TODO_STATES_NEEDING_PERSISTENCE.has(state);
-}
-
 export type ReviewTodoRestoreResult =
   | { kind: "missing" }
   | { kind: "restored"; state: ReviewTodoState }
@@ -498,23 +493,21 @@ export function restoreReviewTodoStateResult(ctx: ExtensionContext): ReviewTodoR
   const latestState = parseReviewTodoState(latestEntry.data);
   if (latestState && reviewTodoItemsAreCanonical(latestState)) {
     // A terminal success is only trustworthy when every required row is
-    // complete. Preserve intentionally incomplete terminal states, including
-    // legacy states without an outcome, but repair a contradictory success
-    // claim before the extension renders or persists it.
+    // complete. A contradictory success claim is corruption, not a restore.
     if (!latestState.active && latestState.outcome === "complete" && reviewTodoStateIsIncomplete(latestState)) {
-      const repaired = { ...latestState, outcome: "incomplete" as const };
-      REVIEW_TODO_STATES_NEEDING_PERSISTENCE.add(repaired);
-      return { kind: "restored", state: repaired };
+      return {
+        kind: "corrupt",
+        state: { ...latestState, outcome: "incomplete" as const },
+        diagnostic: "The restored code-review checklist claimed complete coverage with unfinished rows and was marked incomplete.",
+      };
     }
 
     return { kind: "restored", state: latestState };
   }
   if (latestState) {
-    const invalidated = invalidateReviewTodoState(latestState);
-    REVIEW_TODO_STATES_NEEDING_PERSISTENCE.add(invalidated);
     return {
       kind: "corrupt",
-      state: invalidated,
+      state: invalidateReviewTodoState(latestState),
       diagnostic: "The newest code-review checklist has an invalid row layout and was marked incomplete.",
     };
   }
@@ -529,7 +522,6 @@ export function restoreReviewTodoStateResult(ctx: ExtensionContext): ReviewTodoR
     const fallback = parseReviewTodoState(entry.data);
     if (!fallback) continue;
     const invalidated = fallback.active ? invalidateReviewTodoState(fallback) : fallback;
-    if (invalidated !== fallback) REVIEW_TODO_STATES_NEEDING_PERSISTENCE.add(invalidated);
     return {
       kind: "corrupt",
       state: invalidated,
