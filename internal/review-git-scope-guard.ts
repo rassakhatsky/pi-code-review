@@ -152,6 +152,11 @@ const REVIEW_DIFF_PARAMETERS = Type.Object({
 export type ReviewDiffScope = Omit<ReviewTodoScope, "repoRoot"> & {
   readonly repoRoot: string;
 };
+// Older generated scope bridges did not retain the repository root.
+// The guard still accepts them and falls back to ctx.cwd (see execute).
+export type LegacyReviewDiffScope = Omit<ReviewDiffScope, "repoRoot"> & {
+  readonly repoRoot?: string;
+};
 const REVIEW_SHELL_INSPECTION_COMMANDS = new Set([
   "awk",
   "cat",
@@ -894,7 +899,7 @@ export function reviewGitScopeViolation(
 export function registerReviewGitScopeGuard(
   pi: ExtensionAPI,
   enabled: () => boolean = () => true,
-  getReviewScope: () => ReviewDiffScope | undefined = () => undefined,
+  getReviewScope: () => ReviewDiffScope | LegacyReviewDiffScope | undefined = () => undefined,
 ) {
   pi.registerTool({
     name: "review_diff",
