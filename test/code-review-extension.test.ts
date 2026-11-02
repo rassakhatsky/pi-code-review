@@ -1584,6 +1584,35 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.at(-1)?.message).toContain("keeps tail findings");
   });
 
+  test("/code-review --fix truncates long reports without splitting astral characters", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 2,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    // Odd UTF-16 cut offset inside an emoji run: a unit-based head cut would
+    // start on a lone low surrogate.
+    const longReport = `## Code overview\nA${"🚀".repeat(9_000)}\n\n## Findings\n1. issue (blocking): fix the leak\n`;
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("truncated from 9066 chars");
+    expect(harness.sentMessages[0]).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
+
   test("/code-review --fix omits the overview excerpt when the truncated report has none", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
@@ -1620,6 +1649,15 @@ describe("code review extension foreground lifecycle", () => {
     expect(extractFixReportOverview("## Code overview\nSummary.\n\n3. **Findings** (1 blocking)\n1. issue (blocking): a")).toBe("Summary.");
     expect(extractFixReportOverview("## Code overview\nSummary.")).toBeUndefined();
     expect(extractFixReportOverview(`## Code overview\n${"x".repeat(2_500)}\n\n## Findings\nx`)).toBe(`${"x".repeat(2_000)}\n…`);
+  });
+
+  test("truncates the Code overview excerpt without splitting astral characters", () => {
+    // The 2_000-unit cut lands mid-emoji: U+1F680 is one code point but two
+    // UTF-16 units, so a unit-based slice would end on a lone surrogate.
+    const mixed = `x${"🚀".repeat(2_500)}`;
+    const result = extractFixReportOverview(`## Code overview\n${mixed}\n\n## Findings\nx`);
+    expect(result).toBe(`${`x${"🚀".repeat(1_999)}`}\n…`);
+    expect(result).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 
   test("bounds failure diagnostics preferring separator boundaries", () => {
