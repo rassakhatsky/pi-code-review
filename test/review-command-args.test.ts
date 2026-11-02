@@ -1,0 +1,44 @@
+import { describe, expect, test } from "bun:test";
+import { parseReviewCommandArgs } from "../internal/review-command-args.ts";
+
+describe("review command args", () => {
+  test("parses the full review and single-lens forms", () => {
+    expect(parseReviewCommandArgs("")).toEqual(
+      expect.objectContaining({ kind: "run", mode: "full" }),
+    );
+    expect(parseReviewCommandArgs("--quick")).toEqual(
+      expect.objectContaining({ kind: "run", mode: "single", agent: "code-reviewer" }),
+    );
+    expect(parseReviewCommandArgs("--only silent-failure-hunter")).toEqual(
+      expect.objectContaining({ kind: "run", mode: "single", agent: "silent-failure-hunter" }),
+    );
+    expect(parseReviewCommandArgs("--pr 123")).toEqual(
+      expect.objectContaining({ kind: "run", prNumber: 123 }),
+    );
+    expect(parseReviewCommandArgs("--nits --full")).toEqual(
+      expect.objectContaining({ kind: "run", nitsReview: true, fullReview: true }),
+    );
+  });
+
+  test("rejects unknown flags and bad values", () => {
+    expect(parseReviewCommandArgs("--bogus").kind).toBe("error");
+    expect(parseReviewCommandArgs("--only").kind).toBe("error");
+    expect(parseReviewCommandArgs("--only no-such-lens").kind).toBe("error");
+    expect(parseReviewCommandArgs("--pr abc").kind).toBe("error");
+    expect(parseReviewCommandArgs("--pr 0").kind).toBe("error");
+  });
+
+  test("rejects incompatible flag combinations", () => {
+    expect(parseReviewCommandArgs("--fix --quick").kind).toBe("error");
+    expect(parseReviewCommandArgs("--fix --pr 1").kind).toBe("error");
+    expect(parseReviewCommandArgs("--quick --deep").kind).toBe("error");
+    expect(parseReviewCommandArgs("--quick --only code-reviewer").kind).toBe("error");
+    expect(parseReviewCommandArgs("--deep --only code-reviewer").kind).toBe("error");
+    expect(parseReviewCommandArgs("--fix").kind).toBe("run");
+  });
+
+  test("answers --help without running", () => {
+    expect(parseReviewCommandArgs("--help").kind).toBe("help");
+    expect(parseReviewCommandArgs("--help --quick").kind).toBe("help");
+  });
+});

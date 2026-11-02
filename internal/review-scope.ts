@@ -1,18 +1,46 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { isRecord } from "./review-todos.js";
+import { isRecord, type ReviewTodoScope } from "./review-todos.js";
+import { truncateTextByCodePoints } from "./review-text.js";
+
+export const MAX_INLINE_PR_BODY_CHARS = 5_000;
+// New-commit file lists are capped like the 50-file changedFiles scope cap so
+// a merge-heavy re-review cannot bloat the prompt with hundreds of names.
+export const MAX_REVIEW_CHANGED_FILES_SHOWN = 50;
+
+export function truncatePrBodyForPrompt(body: string): string {
+  const chars = Array.from(body);
+  if (chars.length <= MAX_INLINE_PR_BODY_CHARS) return body;
+  return `${truncateTextByCodePoints(body, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${chars.length} chars)`;
+}
+
+export function formatIncrementalFiles(files: readonly string[] | undefined): string {
+  if (files === undefined) return "files changed by the new commits";
+  if (files.length === 0) return "files changed by the new commits (empty range)";
+  // Bound the prompt like the 50-file changedFiles scope cap: one git spawn
+  // per file per lens stalls very large branches, so name the first files
+  // and count the rest instead of inlining hundreds of bullets.
+  const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES_SHOWN);
+  const rest = files.length - shown.length;
+  const bullets = shown.map((file) => `- ${file}`).join("\n");
+  return rest > 0
+    ? `these new-commit files:\n${bullets}\n- ... (+${rest} more)`
+    : `these new-commit files:\n${bullets}`;
+}
 
 const execFileAsync = promisify(execFile);
 
-export type ReviewScope = {
+// Canonical frozen scope lives in review-todos (ReviewTodoScope); the full
+// resolved scope only adds run-specific details on top of it.
+export type ReviewScope = Omit<ReviewTodoScope, "repoRoot" | "branch" | "mergeBase" | "changedFiles"> & {
   repoRoot: string;
   branch: string;
   mainSha: string;
   headSha: string;
   mergeBase: string;
   diffStat: string;
-  changedFiles: string[];
+  changedFiles: readonly string[];
   changedFilesTruncated?: number;
   committedDiff: string | undefined;
   committedDiffBytes: number;
@@ -23,6 +51,7 @@ export type ReviewScope = {
   lastReviewedHead?: string;
   incrementalDiff?: string;
   incrementalDiffBytes?: number;
+  incrementalFiles?: readonly string[];
   prNumber?: number;
   prTitle?: string;
   prBody?: string;
@@ -50,6 +79,13 @@ async function runGitScopeCommand(cwd: string, args: string[], trimOutput = true
   return trimOutput ? stdout.trim() : stdout;
 }
 
+// File list for the new-commits range of a re-review, so the prompt can name
+// the files the new commits touch instead of only saying "prioritize".
+export async function collectChangedFileList(cwd: string, fromSha: string, toSha: string): Promise<readonly string[]> {
+  const raw = await runGitScopeCommand(cwd, ["diff", "--name-only", "-z", `${fromSha}..${toSha}`], false);
+  return raw.split("\0").filter((file) => file.length > 0);
+}
+
 export async function collectCommittedDiff(cwd: string, args: string[], options?: { maxBuffer?: number }) {
   const maxBuffer = options?.maxBuffer ?? REVIEW_SCOPE_GIT_MAX_BUFFER;
   let output: Buffer;
@@ -69,7 +105,8 @@ export async function collectCommittedDiff(cwd: string, args: string[], options?
     const stderr = error instanceof Error && "stderr" in error
       ? String((error as { stderr?: unknown }).stderr ?? "").trim()
       : "";
-    throw new Error(stderr || `git ${args.join(" ")} failed`);
+    const detail = stderr || (error instanceof Error ? error.message : String(error));
+    throw new Error(detail || `git ${args.join(" ")} failed`);
   }
   const committedDiffBytes = output.byteLength;
   if (committedDiffBytes > MAX_INLINE_REVIEW_DIFF_BYTES) {
@@ -99,15 +136,16 @@ export function prFailureReason(error: unknown, parseError?: unknown, timeoutMs 
   if (error instanceof Error) {
     const execError = error as ReviewPrExecError;
     const stderr = typeof execError.stderr === "string" ? execError.stderr.trim() : "";
-    if (stderr) return stderr.slice(0, 200);
+    // Code-point safe: a UTF-16 slice could halve a surrogate pair.
+    if (stderr) return truncateTextByCodePoints(stderr, 200);
     // A killed child here is our own timeout; name it instead of reporting the
     // bare signal, which reads like a crash or an external kill.
     if (execError.killed) return `timed out after ${timeoutMs}ms`;
     if (typeof execError.signal === "string") return `signal ${execError.signal}`;
     if (typeof execError.code === "number" && execError.code !== 0) return `exit ${execError.code}`;
-    return error.message.slice(0, 200);
+    return truncateTextByCodePoints(error.message, 200);
   }
-  return parseError instanceof Error ? parseError.message.slice(0, 200) : undefined;
+  return parseError instanceof Error ? truncateTextByCodePoints(parseError.message, 200) : undefined;
 }
 
 async function collectPullRequestContext(repoRoot: string, prNumber: number): Promise<{ context?: { title?: string; body?: string; baseRefName?: string }; reason?: string }> {
@@ -182,15 +220,25 @@ export function staleMainFailureReason(error: unknown): string | undefined {
 
 export async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
   // Independent reads run together so one slow git call never stacks behind the rest.
-  const [branch, mainSha, headSha] = await Promise.all([
+  // Main is read alone: only its failure may report a missing local main, so a
+  // failing HEAD/branch read can never be misattributed to refs/heads/main.
+  let mainSha: string;
+  try {
+    mainSha = await runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/refs\/heads\/main|unknown revision|bad revision|Needed a single revision/i.test(detail)) {
+      throw new Error(`Local main branch is missing (refs/heads/main not found); create local main before running /code-review. (${detail})`);
+    }
+    throw error;
+  }
+  const [branch, headSha] = await Promise.all([
     runGitScopeCommand(repoRoot, ["branch", "--show-current"]),
-    runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]),
     runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]),
   ]);
   const baseline = `${mainSha}...${headSha}`;
-  const [mergeBase, diffStat, changedRaw] = await Promise.all([
+  const [mergeBase, changedRaw] = await Promise.all([
     runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]),
-    runGitScopeCommand(repoRoot, ["diff", "--stat", baseline]),
     runGitScopeCommand(repoRoot, ["diff", "--name-only", "-z", baseline], false),
   ]);
   const changedFiles = changedRaw
@@ -201,10 +249,15 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
   const changedFilesTruncated = changedFiles.length > MAX_REVIEW_CHANGED_FILES
     ? changedFiles.length - MAX_REVIEW_CHANGED_FILES
     : 0;
+  // Stat is only buffered for reviewable branches; a huge branch refuses
+  // below, so never pay stat cost on the path that always throws.
+  const diffStat = changedFilesTruncated > 0
+    ? ""
+    : await runGitScopeCommand(repoRoot, ["diff", "--stat", baseline]);
   const scopedChangedFiles = changedFilesTruncated > 0
     ? changedFiles.slice(0, MAX_REVIEW_CHANGED_FILES)
     : changedFiles;
-  // shortcut: refusal is unconditional when truncated, so never buffer the
+  // Refusal is unconditional when truncated, so never buffer the
   // full diff first; a huge branch would waste memory or throw maxBuffer
   // instead of reaching the clean reviewer-coverage refusal.
   const { committedDiff, committedDiffBytes } = changedFilesTruncated > 0

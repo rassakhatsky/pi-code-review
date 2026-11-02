@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   appendReviewFeedback,
   parseReviewFeedbackArgs,
@@ -57,7 +57,8 @@ describe("review feedback", () => {
 
     const summary = readReviewFeedbackSummary(repoRoot);
     expect(summary).toContain("comment-analyzer: 1/5 accepted");
-    expect(summary).not.toContain("finding-");
+    expect(summary).toContain("finding-level: 4 recorded");
+    expect(summary).not.toContain("finding-1");
   });
 
   test("counts intentional as accepted and wontfix as dismissed", () => {
@@ -91,5 +92,54 @@ describe("review feedback", () => {
     const summary = readReviewFeedbackSummary(repoRoot);
     expect(summary).toContain("comment-analyzer: 1/5 accepted");
     expect(summary).toContain("3 corrupt lines ignored");
+  });
+
+  test("treats valid-JSON non-objects as corrupt without crashing", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-"));
+    for (let i = 0; i < 5; i++) appendReviewFeedback(repoRoot, "comment-analyzer", "fixed");
+    // Bare null/array/number lines are valid JSON but carry no lens signal.
+    appendFileSync(join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH), "null\n[]\n123\n");
+    const summary = readReviewFeedbackSummary(repoRoot);
+    expect(summary).toContain("comment-analyzer: 5/5 accepted");
+    expect(summary).toContain("3 corrupt lines ignored");
+  });
+
+  test("keeps only the newest lens entries when the log exceeds the tail budget", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-"));
+    // 600 newer lens lines: the 500-entry tail budget keeps the newest 500.
+    const lines: string[] = [];
+    for (let i = 0; i < 600; i++) lines.push(JSON.stringify({ at: "t", lens: "new-lens", outcome: "fixed" }));
+    mkdirSync(dirname(join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH)), { recursive: true });
+    appendFileSync(join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH), `${lines.join("\n")}\n`);
+    const summary = readReviewFeedbackSummary(repoRoot);
+    expect(summary).toContain("new-lens: 500/500 accepted");
+    expect(summary).toContain("500 recent lens entries");
+  });
+
+  test("finding-level spam does not consume the lens entry budget", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-"));
+    // 600 finding lines plus 5 lens lines: findings are log-only and must
+    // not evict the lens signal that the summary threshold needs.
+    const lines: string[] = [];
+    for (let i = 0; i < 600; i++) lines.push(JSON.stringify({ at: "t", lens: `finding-${i + 1}`, outcome: "wrong" }));
+    for (let i = 0; i < 5; i++) lines.push(JSON.stringify({ at: "t", lens: "comment-analyzer", outcome: "fixed" }));
+    mkdirSync(dirname(join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH)), { recursive: true });
+    appendFileSync(join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH), `${lines.join("\n")}\n`);
+    const summary = readReviewFeedbackSummary(repoRoot);
+    expect(summary).toContain("comment-analyzer: 5/5 accepted");
+    expect(summary).toContain("finding-level: 600 recorded");
+  });
+
+  test("drops lens signal outside the newest scan window", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-"));
+    // 100 old lens lines pushed out of the 2000-line scan window by 2000 newer lines.
+    const lines: string[] = [];
+    for (let i = 0; i < 100; i++) lines.push(JSON.stringify({ at: "t", lens: "old-lens", outcome: "fixed" }));
+    for (let i = 0; i < 2000; i++) lines.push(JSON.stringify({ at: "t", lens: "new-lens", outcome: "fixed" }));
+    mkdirSync(dirname(join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH)), { recursive: true });
+    appendFileSync(join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH), `${lines.join("\n")}\n`);
+    const summary = readReviewFeedbackSummary(repoRoot);
+    expect(summary).toContain("new-lens: 500/500 accepted");
+    expect(summary).not.toContain("old-lens");
   });
 });
