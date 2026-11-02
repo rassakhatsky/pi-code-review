@@ -1613,6 +1613,36 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 
+  test("/code-review --fix keeps distinct head and tail markers when truncating", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 2,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    // Distinct markers prove both slices survive: a tail-only revert would
+    // drop HEAD-MARKER, a head-only revert would drop TAIL-MARKER.
+    const longReport = `## Code overview\nHEAD-MARKER-7f3a overview of auth flow.\n\n## Findings\n${"1. issue (blocking): filler finding line for truncation padding\n".repeat(300)}TAIL-MARKER-9c1e final leak detail\n`;
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix", context);
+
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("middle omitted");
+    expect(harness.sentMessages[0]).toContain("HEAD-MARKER-7f3a");
+    expect(harness.sentMessages[0]).toContain("TAIL-MARKER-9c1e");
+  });
+
   test("/code-review --fix omits the overview excerpt when the truncated report has none", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
