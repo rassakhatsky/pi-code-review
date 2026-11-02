@@ -114,4 +114,30 @@ describe("review fix mode baseline guard", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("warns about a dirty tree on unstaged fixes but still dispatches", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
+      const state = completedState({
+        repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+      });
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: state },
+        ],
+      };
+      writeFileSync(join(root, "wip.txt"), "unrelated wip\n");
+      await runReviewFixMode(pi as never, ctx as never, state);
+      expect(sent).toHaveLength(1);
+      expect(notifications.some((n) => n.message.includes("unrelated changes"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

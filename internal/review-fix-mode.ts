@@ -224,6 +224,13 @@ export async function runReviewFixMode(
       ctx.ui.notify("Working tree has unrelated changes; stash or commit them before --fix with per-fix commits, or leave fixes unstaged.", "warning");
       return;
     }
+  } else {
+    // Unstaged fixes land on top of the working tree, so unrelated WIP in
+    // the same files could be mixed with fixes or rewritten by the fixer.
+    const treeStatus = await readWorkingTreeStatus(fixRepoRoot);
+    if (treeStatus !== undefined && treeStatus.trim().length > 0) {
+      ctx.ui.notify("Working tree has unrelated changes; stash or commit them before --fix, or review `git diff` carefully afterwards to separate fixes from WIP.", "warning");
+    }
   }
   const fixCommitInstruction = fixCommitPerFinding
     ? fixOptionalOnly
