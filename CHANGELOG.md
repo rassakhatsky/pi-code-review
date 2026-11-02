@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix P10-005 (High): pin committed and per-file diffs to `git diff --text --no-ext-diff --no-textconv` so repo-controlled `.gitattributes` (`-diff`, `diff=`, textconv) cannot hide reviewed content as `Binary files differ`.
+
 ## 0.1.0
 
 Initial public release.

@@ -969,7 +969,9 @@ export function registerReviewGitScopeGuard(
       }
       const diff = await runReviewGit(
         cwd,
-        ["--literal-pathspecs", "diff", baseline, "--", scopedPath],
+        // Pin text rendering like the inline diff: repo `.gitattributes`
+        // (`-diff`, `diff=`, textconv) must not hide per-file content.
+        ["--literal-pathspecs", "diff", "--text", "--no-ext-diff", "--no-textconv", baseline, "--", scopedPath],
       );
       const text = diff || `(No committed diff for ${scopedPath}.)`;
       if (text.length <= REVIEW_DIFF_CACHE_MAX_CHARS) {

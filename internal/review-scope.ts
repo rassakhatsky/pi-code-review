@@ -88,9 +88,17 @@ export async function collectChangedFileList(cwd: string, fromSha: string, toSha
 
 export async function collectCommittedDiff(cwd: string, args: string[], options?: { maxBuffer?: number }) {
   const maxBuffer = options?.maxBuffer ?? REVIEW_SCOPE_GIT_MAX_BUFFER;
+  // Pin content rendering so repo-controlled `.gitattributes` cannot hide
+  // reviewed content: `-diff` would render backdoored files as
+  // "Binary files differ", while `diff=` / textconv drivers could run
+  // attacker-chosen filters. `--text` forces text output, the `no-*`
+  // flags ignore external drivers. `--name-only` listings stay unpinned.
+  const pinnedArgs = args[0] === "diff" && !args.includes("--name-only")
+    ? ["diff", ...["--text", "--no-ext-diff", "--no-textconv"].filter((flag) => !args.includes(flag)), ...args.slice(1)]
+    : args;
   let output: Buffer;
   try {
-    ({ stdout: output } = await execFileAsync("git", args, {
+    ({ stdout: output } = await execFileAsync("git", pinnedArgs, {
       cwd,
       timeout: 120_000,
       maxBuffer,
@@ -253,7 +261,7 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
   // below, so never pay stat cost on the path that always throws.
   const diffStat = changedFilesTruncated > 0
     ? ""
-    : await runGitScopeCommand(repoRoot, ["diff", "--stat", baseline]);
+    : await runGitScopeCommand(repoRoot, ["diff", "--text", "--no-ext-diff", "--no-textconv", "--stat", baseline]);
   const scopedChangedFiles = changedFilesTruncated > 0
     ? changedFiles.slice(0, MAX_REVIEW_CHANGED_FILES)
     : changedFiles;
