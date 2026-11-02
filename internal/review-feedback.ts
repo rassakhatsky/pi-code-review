@@ -111,11 +111,11 @@ export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([lens, { accepted, total }]) => `- ${lens}: ${accepted}/${total} accepted`);
   if (findingEntries > 0) {
-    lines.push(`- finding-level: ${findingEntries} recorded (log-only, excluded from per-lens accuracy)`);
+    lines.push(`- finding-level: ${findingEntries} recorded in scanned window (log-only, excluded from per-lens accuracy)`);
   }
   const skippedNote = skipped > 0 ? ` (${skipped} corrupt lines ignored)` : "";
   return [
-    `Feedback signal (local outcome log, ${entries} lens entries${skippedNote}; down-weight consistently dismissed lenses):`,
+    `Feedback signal (local outcome log, ${entries} recent lens entries from newest ${MAX_FEEDBACK_SCAN_LINES} lines${skippedNote}; down-weight consistently dismissed lenses):`,
     ...lines,
   ].join("\n");
 }
