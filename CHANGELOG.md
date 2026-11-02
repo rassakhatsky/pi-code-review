@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Fix P10-005 (High): pin committed and per-file diffs to `git diff --text --no-ext-diff --no-textconv` so repo-controlled `.gitattributes` (`-diff`, `diff=`, textconv) cannot hide reviewed content as `Binary files differ`.
+- Fix P10-006 (Medium): allowlist feedback `lens` on read against known lenses/`finding-N` (case-normalized) and mark the summary data-only, so crafted `.pi/code-review-feedback.jsonl` cannot inject prompt lines.
 
 ## 0.1.0
 
