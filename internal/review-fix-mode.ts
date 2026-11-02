@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveRepoRootAsync } from "./review-git-exclude.js";
 import { isRecord, REVIEW_TODO_ENTRY, type ReviewTodoState } from "./review-todos.js";
-import { truncateTextByCodePoints } from "./review-text.js";
+import { sanitizeReviewPathForPrompt, truncateTextByCodePoints } from "./review-text.js";
 import {
   describePublishedReviewOptional,
   extractPublishedReviewSections,
@@ -312,7 +312,8 @@ export async function runReviewFixMode(
   const fixMessage = [
     "[pi-code-review] Apply review fixes.",
     `Branch ${fixScope.branch ?? "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
-    `Changed files: ${fixScope.changedFiles.join(", ")}.`,
+    // shortcut: same display sanitizer as review prompts; fixer still edits raw paths.
+    `Changed files: ${fixScope.changedFiles.map((file) => sanitizeReviewPathForPrompt(file)).join(", ")}.`,
     "Last published review report (authoritative; apply only fixes validated here):",
     fixReport,
     ...(omittedFixEntries > 0 ? [`Note: ${omittedFixEntries} report entries were omitted for length; list each as left unapplied with its subject, never as fixed.`] : []),
