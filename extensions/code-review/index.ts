@@ -72,6 +72,9 @@ const STALE_REVIEW_AGENT_DIR_MS = 7 * 24 * 60 * 60 * 1000;
 // Temp files from atomic prompt writes: only sweep files older than this so a
 // concurrent session's fresh temp file is never deleted before it can rename.
 const STALE_REVIEW_AGENT_TEMP_MS = 5 * 60 * 1000;
+// Atomic-write temps look like `<name>.tmp-<pid>-<rand>`; anything else is
+// a real asset and must never match the crash-leftover sweep.
+const REVIEW_AGENT_TEMP_PATTERN = /\.tmp-\d+-[A-Za-z0-9]+$/;
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
 // Scale for the review settlement timeouts, so the timing-sensitive tests
@@ -578,7 +581,7 @@ function ensureReviewAgentDirectory(repoRoot: string, agentDir: string): void {
   const tempCutoff = Date.now() - STALE_REVIEW_AGENT_TEMP_MS;
   try {
     for (const file of readdirSync(agentDir)) {
-      if (!file.includes(".tmp-")) continue;
+      if (!REVIEW_AGENT_TEMP_PATTERN.test(file)) continue;
       try {
         const target = join(agentDir, file);
         if (lstatSync(target).isSymbolicLink()) continue;
