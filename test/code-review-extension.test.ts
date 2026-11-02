@@ -2653,20 +2653,32 @@ describe("code review extension foreground lifecycle", () => {
     const agentRoot = join(repoRoot, ".pi/agents/pi-code-review");
     const staleDir = join(agentRoot, "a".repeat(64));
     const freshDir = join(agentRoot, "b".repeat(64));
+    const liveDir = join(agentRoot, "c".repeat(64));
     const foreignDir = join(agentRoot, "notes");
     mkdirSync(staleDir, { recursive: true });
     writeFileSync(join(staleDir, "stale.md"), "stale");
     mkdirSync(freshDir, { recursive: true });
     writeFileSync(join(freshDir, "fresh.md"), "fresh");
+    mkdirSync(liveDir, { recursive: true });
+    writeFileSync(join(liveDir, "live.md"), "live");
     mkdirSync(foreignDir, { recursive: true });
     writeFileSync(join(foreignDir, "notes.md"), "notes");
-    // Only package-owned generation directories idle for more than 7 days
-    // are removed; foreign content under this root is never ours to delete.
+    // A dangling link inside exercises the fail-closed newest-file read:
+    // statSync throws, latest becomes Infinity, the directory must be kept.
+    const vanishingDir = join(agentRoot, "d".repeat(64));
+    mkdirSync(vanishingDir, { recursive: true });
+    symlinkSync(join(agentRoot, "gone.md"), join(vanishingDir, "ghost.md"));
+    // A concurrent session's live directory must survive pruning; only
+    // package-owned generation directories idle for more than 7 days are
+    // removed, and foreign content under this root is never ours to delete.
     const oldTime = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
     utimesSync(join(staleDir, "stale.md"), oldTime, oldTime);
     utimesSync(staleDir, oldTime, oldTime);
     utimesSync(join(foreignDir, "notes.md"), oldTime, oldTime);
     utimesSync(foreignDir, oldTime, oldTime);
+    utimesSync(vanishingDir, oldTime, oldTime);
+    // Dir mtime alone lies: live file inside is fresh even when dir is old.
+    utimesSync(liveDir, oldTime, oldTime);
 
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
@@ -2681,14 +2693,18 @@ describe("code review extension foreground lifecycle", () => {
     utimesSync(activeDir, oldTime, oldTime);
 
     expect(readdirSync(agentRoot)).toContain("a".repeat(64));
+    expect(readdirSync(agentRoot)).toContain("d".repeat(64));
     expect(readdirSync(agentRoot)).toContain("b".repeat(64));
+    expect(readdirSync(agentRoot)).toContain("c".repeat(64));
     expect(readdirSync(agentRoot)).toContain("notes");
     expect(readdirSync(agentRoot)).toContain(generationKey);
 
     await finishReviewTurn(harness, context);
 
     expect(readdirSync(agentRoot)).not.toContain("a".repeat(64));
+    expect(readdirSync(agentRoot)).toContain("d".repeat(64));
     expect(readdirSync(agentRoot)).toContain("b".repeat(64));
+    expect(readdirSync(agentRoot)).toContain("c".repeat(64));
     expect(readdirSync(agentRoot)).toContain("notes");
     // The finished generation is removed on release: unique keys per review
     // keep concurrent sessions safe without retaining every run for 7 days.

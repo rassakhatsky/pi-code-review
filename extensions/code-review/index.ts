@@ -489,19 +489,38 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (!repoRoot || !generation) return;
     const keepKey = reviewGenerationAssets(generation).generationKey;
     const root = join(repoRoot, GENERATED_AGENT_DIR);
-    // Generation dirs are unique per review and removed on settle; anything
-    // older than STALE_REVIEW_AGENT_DIR_MS is a crash leftover. Only prune
-    // package-owned 64-hex dirs; the active generation is always kept.
+    // Never delete directories from concurrent sessions: only prune
+    // package-owned generation directories (64-hex keys) idle longer than
+    // STALE_REVIEW_AGENT_DIR_MS. Anything else under this root is not ours.
+    // The active generation is always kept regardless of age.
     const now = Date.now();
     try {
-      for (const entry of readdirSync(root, { withFileTypes: true })) {
+      const entries = readdirSync(root, { withFileTypes: true });
+      for (const entry of entries) {
         if (!entry.isDirectory() || entry.name === keepKey || !/^[0-9a-f]{64}$/.test(entry.name)) continue;
+        const dirPath = join(root, entry.name);
+        // Dir mtime alone lies: writing files inside does not bump it on
+        // all filesystems. Use newest file inside so a live concurrent
+        // session is never pruned.
+        let latest = 0;
         try {
-          if (now - statSync(join(root, entry.name)).mtimeMs < STALE_REVIEW_AGENT_DIR_MS) continue;
-          rmSync(join(root, entry.name), { recursive: true, force: true });
+          latest = statSync(dirPath).mtimeMs;
+          for (const file of readdirSync(dirPath)) {
+            try {
+              latest = Math.max(latest, statSync(join(dirPath, file)).mtimeMs);
+            } catch {
+              // Fail closed: decide nothing on partial data, so a live
+              // concurrent session is never pruned. Infinity keeps
+              // `now - latest` below the stale threshold (skip pruning).
+              latest = Infinity;
+              break;
+            }
+          }
         } catch {
           continue;
         }
+        if (now - latest < STALE_REVIEW_AGENT_DIR_MS) continue;
+        rmSync(dirPath, { recursive: true, force: true });
       }
     } catch {
       // Best-effort: never let stale-directory cleanup break review teardown.
