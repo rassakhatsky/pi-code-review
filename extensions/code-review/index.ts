@@ -79,6 +79,9 @@ const STALE_REVIEW_AGENT_DIR_MS = 7 * 24 * 60 * 60 * 1000;
 // a real asset. Shared predicate in review-atomic-file keeps the producer
 // and all sweeps from drifting.
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
+// New-commit file lists are capped like the 50-file changedFiles scope cap so
+// a merge-heavy re-review cannot bloat the prompt with hundreds of names.
+const MAX_REVIEW_CHANGED_FILES_SHOWN = 50;
 const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
 // Scale for the review settlement timeouts, so the timing-sensitive tests
 // can run fast (PI_CODE_REVIEW_TIMEOUT_SCALE=0.02 bun test). Defaults to 1.
@@ -456,7 +459,15 @@ export function truncatePrBodyForPrompt(body: string): string {
 export function formatIncrementalFiles(files: readonly string[] | undefined): string {
   if (files === undefined) return "files changed by the new commits";
   if (files.length === 0) return "files changed by the new commits (empty range)";
-  return `these new-commit files:\n${files.map((file) => `- ${file}`).join("\n")}`;
+  // Bound the prompt like the 50-file changedFiles scope cap: one git spawn
+  // per file per lens stalls very large branches, so name the first files
+  // and count the rest instead of inlining hundreds of bullets.
+  const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES_SHOWN);
+  const rest = files.length - shown.length;
+  const bullets = shown.map((file) => `- ${file}`).join("\n");
+  return rest > 0
+    ? `these new-commit files:\n${bullets}\n- ... (+${rest} more)`
+    : `these new-commit files:\n${bullets}`;
 }
 
 function formatReviewScope(scope: ReviewScope) {
@@ -474,7 +485,7 @@ function formatReviewScope(scope: ReviewScope) {
       ? [`WARNING: local main is ${scope.staleMainCommits} commits behind ${scope.staleMainRef ?? "origin/main"}; the baseline may be stale. Do not fetch or rebase during the review; tell the user to refresh local main and re-run. (--pr only adds PR title/body as intent context; it does not refresh the baseline.)`]
       : []),
     ...(scope.newCommitsOnly && scope.lastReviewedHead
-      ? [`Re-review: new commits since last review at ${scope.lastReviewedHead}${scope.incrementalFiles ? ` touching ${scope.incrementalFiles.join(", ") || "(no files)"}` : ""}; prioritize the new-commits diff below.`]
+      ? [`Re-review: new commits since last review at ${scope.lastReviewedHead}; prioritize the new-commits diff below.`]
       : []),
     ...(scope.prContextAvailable === true && scope.prNumber !== undefined
       ? [

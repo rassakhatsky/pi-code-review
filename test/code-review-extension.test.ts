@@ -607,8 +607,7 @@ describe("code review extension foreground lifecycle", () => {
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
     const prompt = await startReviewTurn(harness, "code-review", "", context, false);
-    expect(prompt).toContain(`Re-review: new commits since last review at ${previousHead}`);
-    expect(prompt).toContain("touching c.txt");
+    expect(prompt).toContain(`Re-review: new commits since last review at ${previousHead}; prioritize the new-commits diff below.`);
     expect(prompt).toContain("BEGIN NEW COMMITS DIFF");
     expect(prompt).toContain("C scope");
   });
@@ -1719,6 +1718,14 @@ describe("code review extension foreground lifecycle", () => {
     expect(formatIncrementalFiles(["a.txt", "b/c.txt"])).toBe("these new-commit files:\n- a.txt\n- b/c.txt");
     expect(formatIncrementalFiles([])).toBe("files changed by the new commits (empty range)");
     expect(formatIncrementalFiles(undefined)).toBe("files changed by the new commits");
+    // A merge-heavy re-review must not bloat the prompt: only the first 50
+    // files are named, the rest are counted.
+    const many = Array.from({ length: 55 }, (_, i) => `${i}.txt`);
+    const capped = formatIncrementalFiles(many);
+    expect(capped).toContain("- 0.txt");
+    expect(capped).toContain("- 49.txt");
+    expect(capped).not.toContain("- 50.txt");
+    expect(capped).toContain("(+5 more)");
   });
 
   test("/code-review --fix reports no findings when the count is zero", async () => {
