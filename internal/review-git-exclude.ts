@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { sweepStaleTempFiles, writeAtomicFile } from "./review-atomic-file.js";
 
 export const GENERATED_AGENT_EXCLUDE_PATTERN = ".pi/agents/pi-code-review/";
 export const REVIEW_FEEDBACK_EXCLUDE_PATTERN = ".pi/code-review-feedback.jsonl";
@@ -31,19 +31,9 @@ export function ensureGitExclude(repoRoot: string) {
       const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
       const header = existing.includes("# pi-code-review generated subagents") ? "" : "# pi-code-review generated subagents\n";
       const next = `${existing}${prefix}${header}${missing.join("\n")}\n`;
-      // Atomic temp-file + rename: a crash must never leave a truncated exclude file behind.
-      const tempPath = `${excludePath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
-      try {
-        writeFileSync(tempPath, next, "utf8");
-        renameSync(tempPath, excludePath);
-      } catch (error) {
-        try {
-          rmSync(tempPath, { force: true });
-        } catch {
-          // Ignore cleanup failures so the original error is preserved.
-        }
-        throw error;
-      }
+      // Crash-safe write; sweep stale temps so a killed save never litters .git/info.
+      sweepStaleTempFiles(dirname(excludePath), `${basename(excludePath)}.tmp-`);
+      writeAtomicFile(excludePath, next);
     }
   } catch {
     // Best-effort only.
