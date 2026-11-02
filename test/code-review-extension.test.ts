@@ -23,6 +23,7 @@ import reviewerConfig from "../internal/review-reviewer-config.json" with { type
 import codeReviewExtension, {
   boundReviewFailureDetail,
   extractFixReportOverview,
+  formatIncrementalFiles,
   MAX_INLINE_PR_BODY_CHARS,
   REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
   REVIEW_AGENT_SPECS,
@@ -607,6 +608,7 @@ describe("code review extension foreground lifecycle", () => {
 
     const prompt = await startReviewTurn(harness, "code-review", "", context, false);
     expect(prompt).toContain(`Re-review: new commits since last review at ${previousHead}`);
+    expect(prompt).toContain("touching c.txt");
     expect(prompt).toContain("BEGIN NEW COMMITS DIFF");
     expect(prompt).toContain("C scope");
   });
@@ -1580,7 +1582,10 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("truncated from");
     expect(harness.sentMessages[0]).toContain("Code overview (from full report):");
     expect(harness.sentMessages[0]).toContain("Adds auth middleware with new token pattern.");
-    expect(harness.notifications.at(-1)?.message).toContain("keeps head plus tail findings");
+    expect(harness.sentMessages[0]).toContain("1. issue (blocking): fix the leak in module");
+    expect(harness.sentMessages[0]).toContain("of 300 entries omitted");
+    expect(harness.sentMessages[0]).toContain("left unapplied");
+    expect(harness.notifications.at(-1)?.message).toContain("finding entries");
   });
 
   test("/code-review --fix truncates long reports without splitting astral characters", async () => {
@@ -1612,7 +1617,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 
-  test("/code-review --fix keeps distinct head and tail markers when truncating", async () => {
+  test("/code-review --fix keeps whole entries and reports the omitted count when truncating", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
     const headSha = runGit(repoRoot, "rev-parse", "HEAD");
@@ -1625,9 +1630,10 @@ describe("code review extension foreground lifecycle", () => {
       findingsCount: 2,
       items: base.items.map((item) => ({ ...item, status: "completed" as const })),
     }, 456);
-    // Distinct markers prove both slices survive: a tail-only revert would
-    // drop HEAD-MARKER, a head-only revert would drop TAIL-MARKER.
-    const longReport = `## Code overview\nHEAD-MARKER-7f3a overview of auth flow.\n\n## Findings\n${"1. issue (blocking): filler finding line for truncation padding\n".repeat(300)}TAIL-MARKER-9c1e final leak detail\n`;
+    // Whole first entries survive: an entry-based cut never keeps half a
+    // finding. The capped-out tail entry is counted and reported as
+    // unapplied instead of silently vanishing.
+    const longReport = `## Code overview\nHEAD-MARKER-7f3a overview of auth flow.\n\n## Findings\n1. issue (blocking): HEAD-ENTRY-1111 first finding\n${"1. issue (blocking): filler finding line for truncation padding\n".repeat(300)}302. issue (blocking): TAIL-ENTRY-9c1e final leak detail\n`;
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
     await harness.lifecycle.get("session_start")?.(undefined, context);
@@ -1637,9 +1643,11 @@ describe("code review extension foreground lifecycle", () => {
     await command.handler("--fix", context);
 
     expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("middle omitted");
-    expect(harness.sentMessages[0]).toContain("HEAD-MARKER-7f3a");
-    expect(harness.sentMessages[0]).toContain("TAIL-MARKER-9c1e");
+    expect(harness.sentMessages[0]).toContain("HEAD-ENTRY-1111");
+    expect(harness.sentMessages[0]).not.toContain("TAIL-ENTRY-9c1e");
+    expect(harness.sentMessages[0]).toContain("of 302 entries omitted");
+    expect(harness.sentMessages[0]).toContain("left unapplied");
+    expect(harness.notifications.at(-1)?.message).toContain("finding entries");
   });
 
   test("/code-review --fix omits the overview excerpt when the truncated report has none", async () => {
@@ -1704,6 +1712,13 @@ describe("code review extension foreground lifecycle", () => {
     const emojiBounded = boundReviewFailureDetail(`${"🚀".repeat(500)}`);
     expect(emojiBounded).toBe(`${"🚀".repeat(449)}…`);
     expect(emojiBounded).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
+
+  test("names new-commit files for the re-review prompt", () => {
+    expect(formatIncrementalFiles(["c.txt"])).toBe("these new-commit files:\n- c.txt");
+    expect(formatIncrementalFiles(["a.txt", "b/c.txt"])).toBe("these new-commit files:\n- a.txt\n- b/c.txt");
+    expect(formatIncrementalFiles([])).toBe("files changed by the new commits (empty range)");
+    expect(formatIncrementalFiles(undefined)).toBe("files changed by the new commits");
   });
 
   test("/code-review --fix reports no findings when the count is zero", async () => {

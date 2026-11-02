@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
+import { classifyReviewerReceipt } from "../internal/review-outcome.ts";
 
 const workflow = readFileSync(new URL("../internal/code-review-workflow.md", import.meta.url), "utf8");
 const workflowScript = readFileSync(new URL("../internal/code-review-workflow.js", import.meta.url), "utf8");
@@ -25,6 +26,7 @@ type WorkflowResult = {
   message?: string;
   stopped?: boolean;
   detached?: boolean;
+  exitCode?: number;
   terminalOutcome?: unknown;
 };
 
@@ -717,6 +719,57 @@ describe("code review workflow delegation", () => {
     for (const state of reviewerConfig.successStates) {
       expect((await runWithReceipt({ state }))[0]?.ok).toBe(true);
       expect((await runWithReceipt({ state, ok: true }))[0]?.ok).toBe(true);
+    }
+  });
+
+  test("reviewer outcome matches the canonical classifier", async () => {
+    // The workflow script cannot import modules, so it mirrors
+    // classifyReviewerReceipt inline. This pins every verdict of the mirror
+    // against the canonical module, including whitespace-tolerant states
+    // and corrupt conflicting ok/success pairs.
+    const failureStates = new Set(reviewerConfig.failureStates);
+    const successStates = new Set(reviewerConfig.successStates);
+    expect(classifyReviewerReceipt({ state: "completed" }, failureStates, successStates)).toBe(true);
+    expect(classifyReviewerReceipt({ state: " Completed " }, failureStates, successStates)).toBe(true);
+    expect(classifyReviewerReceipt({ state: "failed" }, failureStates, successStates)).toBe(false);
+    // A conflicting ok/success pair with no corroborating signal is
+    // unknown to the classifier; the workflow projects unknown as not-ok.
+    expect(classifyReviewerReceipt({ ok: true, success: false }, failureStates, successStates)).toBeUndefined();
+    expect(classifyReviewerReceipt({ state: "mystery" }, failureStates, successStates)).toBeUndefined();
+    const runWorkflow = createWorkflowFunction();
+    const receipts: WorkflowResult[] = [
+      { state: "completed" },
+      { state: " Completed " },
+      { state: "FAILED" },
+      { state: "failed", ok: true },
+      { ok: true },
+      { ok: false },
+      { success: true },
+      { success: false },
+      { ok: true, success: false },
+      { ok: false, success: true },
+      { exitCode: 0 },
+      { exitCode: 1 },
+      { exitCode: 0, state: "failed" },
+      { exitCode: 1, state: "completed" },
+      { state: "mystery" },
+      { stopped: true, ok: true },
+      { detached: true, state: "completed" },
+      {},
+    ];
+    for (const receipt of receipts) {
+      const [projected] = (await runWorkflow(
+        {
+          ...validScopeArgs,
+          summary: "parity probe",
+          runtimeAgents: runtimeAgentNames,
+          reviewerStates: { failure: [...reviewerConfig.failureStates], success: [...reviewerConfig.successStates] },
+          selectedChecklistId: "code-reviewer",
+          selectedRuntimeAgent: runtimeAgentNames["code-reviewer"],
+        },
+        { all: async (tasks) => tasks.map(({ key }) => ({ ...receipt, key })) },
+      )) as WorkflowResult[];
+      expect(projected?.ok).toBe(classifyReviewerReceipt(receipt, failureStates, successStates) ?? false);
     }
   });
 });

@@ -134,14 +134,18 @@ function reviewerResultKey(result) {
   return typeof key === "string" && key.length > 0 ? key : undefined;
 }
 
+// Canonical precedence lives in internal/review-outcome.ts
+// (classifyReviewerReceipt). This script runs via AsyncFunction and cannot
+// import it, so mirror that function exactly: state whitespace is collapsed
+// before matching, and a conflicting ok/success pair trusts neither.
 function reviewerResultSucceeded(result) {
   if (!result || typeof result !== "object") return false;
   if (result.stopped === true || result.detached === true || result.interrupted === true) return false;
 
-  const state = typeof result.state === "string" ? result.state.toLowerCase() : undefined;
+  const state = typeof result.state === "string" ? result.state.replace(/\s+/g, " ").trim().toLowerCase() || undefined : undefined;
   if (state !== undefined && reviewerFailureStates.has(state)) return false;
-  if (typeof result.ok === "boolean") return result.ok;
-  if (typeof result.success === "boolean") return result.success;
+  if (typeof result.ok === "boolean" && (typeof result.success !== "boolean" || result.success === result.ok)) return result.ok;
+  if (typeof result.ok !== "boolean" && typeof result.success === "boolean") return result.success;
   if (typeof result.exitCode === "number" && Number.isInteger(result.exitCode)) {
     return result.exitCode === 0;
   }

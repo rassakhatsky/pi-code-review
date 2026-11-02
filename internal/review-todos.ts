@@ -132,6 +132,18 @@ export function truncateTextByCodePoints(text: string, maxChars: number): string
   return Array.from(text).slice(0, maxChars).join("");
 }
 
+/**
+ * Code-point safe truncation with an ellipsis. Backs up to a separator when
+ * the head stays at least minHeadChars, so a dropped SHA or path stays whole
+ * instead of leaving a halved token.
+ */
+export function truncateWithSeparatorBackup(text: string, maxChars: number, minHeadChars: number): string {
+  if (Array.from(text).length <= maxChars) return text;
+  const raw = truncateTextByCodePoints(text, maxChars - 1);
+  const head = raw.replace(/[\s;]+[^\s;]*$/, "");
+  return `${Array.from(head).length >= minHeadChars ? head : raw}…`;
+}
+
 function cloneItems(items: readonly ReviewTodoItem[]): ReviewTodoItem[] {
   return items.map((item) => ({ ...item }));
 }
@@ -697,12 +709,9 @@ export function findPublishedReviewFindingsHeader(text: string): RegExpExecArray
  * record the report row without trusting an arbitrary final message.
  */
 export function publishedReviewFindingsCount(text: string): number | undefined {
-  const header = findPublishedReviewFindingsHeader(text);
-  if (!header) return undefined;
-  const rest = text.slice(header.index + header[0].length);
-  const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\((?:blocking|non-blocking)\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
-  const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
-  const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:issue|todo|suggestion)\b[ \t]*\((?:blocking|non-blocking)\)/gim);
+  const { findings: section } = extractPublishedReviewSections(text);
+  if (section === undefined) return undefined;
+  const entries = section.match(PUBLISHED_FINDINGS_ENTRY_PATTERN);
   if (entries) return entries.length;
   // Tolerant no-issues match: model may reword mandated sentence.
   if (/no\s+(?:blocking\s+|non-blocking\s+)?issues?\s+found/i.test(section)) return 0;
@@ -719,6 +728,49 @@ const PUBLISHED_OPTIONAL_HEADER = new RegExp(
 );
 
 /**
+ * Entry-line patterns shared by counting and `--fix` extraction so the two
+ * cannot drift: Findings entries plus the Optional suggestion entries.
+ */
+export const PUBLISHED_FINDINGS_ENTRY_PATTERN = /^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:issue|todo|suggestion)\b[ \t]*\((?:blocking|non-blocking)\)/gim;
+export const PUBLISHED_OPTIONAL_ENTRY_PATTERN = /^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:suggestion|nitpick)\b[ \t]*\(non-blocking\)/gim;
+
+/**
+ * Raw section bodies of the published report (between the section header and
+ * the next header). Shared by counting and `--fix` entry extraction so both
+ * slice the report identically.
+ */
+export function extractPublishedReviewSections(text: string): { findings?: string; optional?: string } {
+  const result: { findings?: string; optional?: string } = {};
+  const findingsHeader = findPublishedReviewFindingsHeader(text);
+  if (findingsHeader) {
+    const rest = text.slice(findingsHeader.index + findingsHeader[0].length);
+    const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\((?:blocking|non-blocking)\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
+    result.findings = nextHeader ? rest.slice(0, nextHeader.index) : rest;
+  }
+  const optionalHeader = PUBLISHED_OPTIONAL_HEADER.exec(text);
+  if (optionalHeader) {
+    const rest = text.slice(optionalHeader.index + optionalHeader[0].length);
+    // A fully-bolded entry line must not serve as the section terminator.
+    const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\(non-blocking\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
+    result.optional = nextHeader ? rest.slice(0, nextHeader.index) : rest;
+  }
+  return result;
+}
+
+/**
+ * Split a section body into whole entry blocks at entry-line starts, so a
+ * length-capped prompt keeps complete findings instead of a halved middle.
+ */
+export function splitReviewEntryBlocks(section: string, entryPattern: RegExp): string[] {
+  const scan = new RegExp(entryPattern.source, entryPattern.flags.includes("g") ? entryPattern.flags : `${entryPattern.flags}g`);
+  const starts: number[] = [];
+  let match: RegExpExecArray | null;
+  // Entry patterns always consume characters, so every exec advances.
+  while ((match = scan.exec(section)) !== null) starts.push(match.index);
+  return starts.map((start, index) => section.slice(start, starts[index + 1] ?? section.length));
+}
+
+/**
  * Optional-feedback status for `--fix`. Findings track issue/todo/suggestion
  * entries, so a zero-Findings report can still hold nitpick entries.
  * `note` entries are context only and never counted. A single header test
@@ -732,13 +784,9 @@ export type PublishedReviewOptionalStatus =
   | { kind: "count"; count: number };
 
 export function describePublishedReviewOptional(text: string): PublishedReviewOptionalStatus {
-  const header = PUBLISHED_OPTIONAL_HEADER.exec(text);
-  if (!header) return { kind: "absent" };
-  const rest = text.slice(header.index + header[0].length);
-  // A fully-bolded entry line must not serve as the section terminator.
-  const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\(non-blocking\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
-  const section = nextHeader ? rest.slice(0, nextHeader.index) : rest;
-  const entries = section.match(/^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|[-*•][ \t]+))?(?:\*\*)?(?:suggestion|nitpick)\b[ \t]*\(non-blocking\)/gim);
+  const { optional: section } = extractPublishedReviewSections(text);
+  if (section === undefined) return { kind: "absent" };
+  const entries = section.match(PUBLISHED_OPTIONAL_ENTRY_PATTERN);
   if (entries) return { kind: "count", count: entries.length };
   // Explicit empty signal means present-but-empty. Otherwise a suggestion-like
   // line that failed to parse is unknown, not empty; truly empty prose stays empty.

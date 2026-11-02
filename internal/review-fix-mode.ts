@@ -4,8 +4,12 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { resolveRepoRootAsync } from "./review-git-exclude.js";
 import {
   describePublishedReviewOptional,
+  extractPublishedReviewSections,
   findPublishedReviewFindingsHeader,
   isRecord,
+  PUBLISHED_FINDINGS_ENTRY_PATTERN,
+  PUBLISHED_OPTIONAL_ENTRY_PATTERN,
+  splitReviewEntryBlocks,
   truncateTextByCodePoints,
   REVIEW_TODO_ENTRY,
   type ReviewTodoState,
@@ -50,13 +54,60 @@ async function readCurrentFixBaseline(repoRoot: string): Promise<{ headSha?: str
   return { headSha, mainSha };
 }
 
-async function readWorkingTreeStatus(repoRoot: string): Promise<string | undefined> {
+async function readWorkingTreeStatus(repoRoot: string, trackedOnly = false): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync("git", ["status", "--porcelain"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
+    // Untracked files cannot mix into tracked hunks or `git diff`, so the
+    // unstaged path ignores them; the per-fix-commit path keeps the full
+    // status because a fixer running `git add .` could sweep them in.
+    const args = trackedOnly ? ["status", "--porcelain", "--untracked-files=no"] : ["status", "--porcelain"];
+    const { stdout } = await execFileAsync("git", args, { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
     return stdout;
   } catch {
     return undefined;
   }
+}
+
+// Length-capped fix prompt that keeps whole finding entries instead of a
+// halved middle: capped-out entries are counted, so the fixer reports them
+// as unapplied rather than silently dropping a blocking fix.
+function buildTruncatedFixReport(report: string): { text: string; keptEntries: number; omittedEntries: number; unparsed: boolean } {
+  const overview = extractFixReportOverview(report);
+  const overviewText = overview ? `Code overview (from full report):\n${overview}\n\n` : "";
+  const { findings, optional } = extractPublishedReviewSections(report);
+  const blocks = [
+    ...(findings === undefined ? [] : splitReviewEntryBlocks(findings, PUBLISHED_FINDINGS_ENTRY_PATTERN)),
+    ...(optional === undefined ? [] : splitReviewEntryBlocks(optional, PUBLISHED_OPTIONAL_ENTRY_PATTERN)),
+  ].map((block) => block.trim()).filter((block) => block.length > 0);
+  const totalChars = Array.from(report).length;
+  if (blocks.length === 0) {
+    const chars = Array.from(report);
+    return {
+      text: `${overviewText}…(middle omitted, truncated from ${chars.length} chars)\n${chars.slice(0, MAX_FIX_REPORT_CHARS / 2).join("")}…\n${chars.slice(chars.length - MAX_FIX_REPORT_CHARS / 2).join("")}`,
+      keptEntries: 0,
+      omittedEntries: 0,
+      unparsed: true,
+    };
+  }
+  const kept: string[] = [];
+  let omitted = 0;
+  // Reserve room for the omission trailer so the prompt stays near the cap.
+  let used = Array.from(overviewText).length + 100;
+  for (const block of blocks) {
+    const blockLength = Array.from(block).length + 2;
+    if (used + blockLength <= MAX_FIX_REPORT_CHARS) {
+      kept.push(block);
+      used += blockLength;
+    } else {
+      omitted += 1;
+    }
+  }
+  const omittedNote = omitted > 0 ? `\n\n…(${omitted} of ${blocks.length} entries omitted for length; report each as left unapplied with its subject)` : "";
+  return {
+    text: `${overviewText}${kept.join("\n\n")}${omittedNote}\n\n(truncated from ${totalChars} chars)`,
+    keptEntries: kept.length,
+    omittedEntries: omitted,
+    unparsed: false,
+  };
 }
 
 export function assistantMessageText(message: Record<string, unknown> | undefined): string | undefined {
@@ -193,19 +244,21 @@ export async function runReviewFixMode(
       }
     }
   }
-  // Array.from splits by code point so a cut never halves a surrogate pair.
-  const reportChars = Array.from(lastReport);
-  const fixReportTruncated = reportChars.length > MAX_FIX_REPORT_CHARS;
-  // Findings span the whole report; keep head plus tail so no
-  // validated fix is silently dropped. Prepend the Code overview
-  // excerpt when present so the fixer still sees what changed.
-  const fixOverview = fixReportTruncated ? extractFixReportOverview(lastReport) : undefined;
-  const fixReport = fixReportTruncated
-    ? `${fixOverview ? `Code overview (from full report):\n${fixOverview}\n\n` : ""}…(middle omitted, truncated from ${reportChars.length} chars)\n${reportChars.slice(0, MAX_FIX_REPORT_CHARS / 2).join("")}…\n${reportChars.slice(reportChars.length - MAX_FIX_REPORT_CHARS / 2).join("")}`
-    : lastReport;
+  // A long report is entry-capped, never middle-halved: capped-out entries
+  // are counted so the fixer reports them as unapplied, not fixed.
+  const fixReportTruncated = Array.from(lastReport).length > MAX_FIX_REPORT_CHARS;
+  let fixReport = lastReport;
+  let omittedFixEntries = 0;
+  let fixReportUnparsed = false;
   if (fixReportTruncated) {
+    const truncated = buildTruncatedFixReport(lastReport);
+    fixReport = truncated.text;
+    omittedFixEntries = truncated.omittedEntries;
+    fixReportUnparsed = truncated.unparsed;
     ctx.ui.notify(
-      `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt keeps head plus tail findings with the Code overview excerpt when present.`,
+      truncated.unparsed
+        ? `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars and its entries could not be parsed; the fix prompt keeps head plus tail with the Code overview excerpt when present.`
+        : `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt keeps the Code overview plus ${truncated.keptEntries} of ${truncated.keptEntries + truncated.omittedEntries} finding entries.`,
       "warning",
     );
   }
@@ -233,7 +286,9 @@ export async function runReviewFixMode(
   } else {
     // Unstaged fixes land on top of the working tree, so unrelated WIP in
     // the same files could be mixed with fixes or rewritten by the fixer.
-    const treeStatus = await readWorkingTreeStatus(fixRepoRoot);
+    // Untracked files cannot mix into tracked hunks or `git diff`, so only a
+    // tracked change warns here; the per-fix-commit path above stays strict.
+    const treeStatus = await readWorkingTreeStatus(fixRepoRoot, true);
     if (treeStatus === undefined) {
       ctx.ui.notify("Could not verify working tree; proceed with --fix, then review `git diff` carefully to separate fixes from WIP.", "warning");
     } else if (treeStatus.trim().length > 0) {
@@ -253,6 +308,8 @@ export async function runReviewFixMode(
     `Changed files: ${fixScope.changedFiles.join(", ")}.`,
     "Last published review report (authoritative; apply only fixes validated here):",
     fixReport,
+    ...(omittedFixEntries > 0 ? [`Note: ${omittedFixEntries} report entries were omitted for length; list each as left unapplied with its subject, never as fixed.`] : []),
+    ...(fixReportUnparsed ? ["Note: the omitted middle could not be parsed into entries; do not claim fixes beyond the entries shown."] : []),
     `Apply each validated fix from the last completed review report (${fixOptionalOnly ? "suggestion blocks under Optional feedback" : fixIncludeOptional ? "Findings and the suggestion blocks under Optional feedback" : "suggestion blocks and the concrete fix directions under Findings"}) to the working tree. ${fixCommitInstruction}`,
     "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
     fixCommitPerFinding

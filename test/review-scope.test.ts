@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectCommittedDiff, formatReviewDiffSize, resolveReviewScope, REVIEW_INLINE_DIFF_MAX_BUFFER, staleMainFailureReason } from "../internal/review-scope.ts";
+import { collectChangedFileList, collectCommittedDiff, formatReviewDiffSize, resolveReviewScope, REVIEW_INLINE_DIFF_MAX_BUFFER, staleMainFailureReason } from "../internal/review-scope.ts";
 
 function errorWith(props: Record<string, unknown>, message = "git failed"): Error {
   return Object.assign(new Error(message), props);
@@ -224,6 +224,31 @@ describe("review scope stale-main failure", () => {
       git("switch", "-c", "review-b");
       git("update-ref", "-d", "refs/heads/main");
       await expect(resolveReviewScope(root)).rejects.toThrow("Local main branch is missing");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("review scope changed files", () => {
+  test("lists files changed between two SHAs", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      git("switch", "-c", "review-b");
+      writeFileSync(join(root, "a.txt"), "a\n");
+      git("add", "a.txt");
+      git("commit", "-m", "a");
+      const from = git("rev-parse", "main");
+      const to = git("rev-parse", "HEAD");
+      expect(await collectChangedFileList(root, from, to)).toEqual(["a.txt"]);
+      expect(await collectChangedFileList(root, to, to)).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
