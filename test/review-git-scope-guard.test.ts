@@ -444,4 +444,67 @@ describe("review Git scope guard", () => {
       rmSync(repository, { recursive: true, force: true });
     }
   });
+
+  test("isolates review_diff cache by baseline", async () => {
+    const repository = mkdtempSync(join(tmpdir(), "pi-code-review-baseline-"));
+    const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+    const changedPath = "changed.txt";
+
+    try {
+      runGit(["init", "-b", "main"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test User"]);
+      writeFileSync(join(repository, changedPath), "main\n");
+      runGit(["add", changedPath]);
+      runGit(["commit", "-m", "main"]);
+      const mainSha = runGit(["rev-parse", "HEAD"]);
+      runGit(["checkout", "-b", "feature"]);
+      writeFileSync(join(repository, changedPath), "feature\n");
+      runGit(["commit", "-am", "feature"]);
+      const headSha1 = runGit(["rev-parse", "HEAD"]);
+
+      clearReviewDiffCache();
+      let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+      const pi = {
+        registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+          if (tool.name === "review_diff") reviewDiff = tool;
+        },
+        on() {},
+      } as unknown as ExtensionAPI;
+      let currentScope: ReviewDiffScope = {
+        repoRoot: repository,
+        mainSha,
+        headSha: headSha1,
+        changedFiles: [changedPath],
+      };
+      registerReviewGitScopeGuard(pi, () => true, () => currentScope);
+      if (!reviewDiff) throw new Error("review_diff was not registered");
+
+      const first = await reviewDiff.execute(
+        "tool-call",
+        { path: changedPath },
+        undefined,
+        undefined,
+        { cwd: repository },
+      ) as { content: Array<{ text: string }> };
+      expect(first.content[0]?.text).toContain("+feature");
+
+      writeFileSync(join(repository, changedPath), "feature2\n");
+      runGit(["commit", "-am", "feature2"]);
+      const headSha2 = runGit(["rev-parse", "HEAD"]);
+      currentScope = { repoRoot: repository, mainSha, headSha: headSha2, changedFiles: [changedPath] };
+
+      const second = await reviewDiff.execute(
+        "tool-call",
+        { path: changedPath },
+        undefined,
+        undefined,
+        { cwd: repository },
+      ) as { content: Array<{ text: string }> };
+      expect(second.content[0]?.text).toContain("+feature2");
+      expect(second.content[0]?.text).not.toBe(first.content[0]?.text);
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
 });
