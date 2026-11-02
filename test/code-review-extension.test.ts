@@ -465,35 +465,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(prompt).not.toContain("or pass --pr");
   });
 
-  test("warns when local main is behind its configured upstream remote", async () => {
-    const { repoRoot } = createReviewRepository();
-    runGit(repoRoot, "switch", "main");
-    runGit(repoRoot, "switch", "-c", "upstream-tip");
-    writeFileSync(join(repoRoot, "upstream-1.txt"), "upstream one\n");
-    runGit(repoRoot, "add", "upstream-1.txt");
-    runGit(repoRoot, "commit", "-m", "upstream one");
-    writeFileSync(join(repoRoot, "upstream-2.txt"), "upstream two\n");
-    runGit(repoRoot, "add", "upstream-2.txt");
-    runGit(repoRoot, "commit", "-m", "upstream two");
-    const upstreamMainSha = runGit(repoRoot, "rev-parse", "HEAD");
-    runGit(repoRoot, "update-ref", "refs/remotes/upstream/main", upstreamMainSha);
-    runGit(repoRoot, "config", "remote.upstream.url", "https://example.com/upstream.git");
-    runGit(repoRoot, "config", "remote.upstream.fetch", "+refs/heads/*:refs/remotes/upstream/*");
-    runGit(repoRoot, "config", "branch.main.remote", "upstream");
-    runGit(repoRoot, "config", "branch.main.merge", "refs/heads/main");
-    runGit(repoRoot, "switch", "review-b");
-
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
-
-    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
-    expect(prompt).toContain("WARNING: local main is 2 commits behind upstream/main");
-  });
-
-  test("falls back to origin/main when the configured upstream ref is missing", async () => {
-    // Upstream configured but never fetched: main@{upstream} resolves to a
-    // ref rev-list cannot count, so the stale-baseline warning must fall
-    // back to the legacy origin/main check instead of staying silent.
+  test("warns when local main is behind origin/main", async () => {
     const { repoRoot } = createReviewRepository();
     runGit(repoRoot, "switch", "main");
     runGit(repoRoot, "switch", "-c", "remote-tip");
@@ -505,10 +477,6 @@ describe("code review extension foreground lifecycle", () => {
     runGit(repoRoot, "commit", "-m", "remote two");
     const originMainSha = runGit(repoRoot, "rev-parse", "HEAD");
     runGit(repoRoot, "update-ref", "refs/remotes/origin/main", originMainSha);
-    runGit(repoRoot, "config", "remote.upstream.url", "https://example.com/upstream.git");
-    runGit(repoRoot, "config", "remote.upstream.fetch", "+refs/heads/*:refs/remotes/upstream/*");
-    runGit(repoRoot, "config", "branch.main.remote", "upstream");
-    runGit(repoRoot, "config", "branch.main.merge", "refs/heads/main");
     runGit(repoRoot, "switch", "review-b");
 
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
@@ -2685,32 +2653,20 @@ describe("code review extension foreground lifecycle", () => {
     const agentRoot = join(repoRoot, ".pi/agents/pi-code-review");
     const staleDir = join(agentRoot, "a".repeat(64));
     const freshDir = join(agentRoot, "b".repeat(64));
-    const liveDir = join(agentRoot, "c".repeat(64));
     const foreignDir = join(agentRoot, "notes");
     mkdirSync(staleDir, { recursive: true });
     writeFileSync(join(staleDir, "stale.md"), "stale");
     mkdirSync(freshDir, { recursive: true });
     writeFileSync(join(freshDir, "fresh.md"), "fresh");
-    mkdirSync(liveDir, { recursive: true });
-    writeFileSync(join(liveDir, "live.md"), "live");
     mkdirSync(foreignDir, { recursive: true });
     writeFileSync(join(foreignDir, "notes.md"), "notes");
-    // A dangling link inside exercises the fail-closed newest-file read:
-    // statSync throws, latest becomes Infinity, the directory must be kept.
-    const vanishingDir = join(agentRoot, "d".repeat(64));
-    mkdirSync(vanishingDir, { recursive: true });
-    symlinkSync(join(agentRoot, "gone.md"), join(vanishingDir, "ghost.md"));
-    // A concurrent session's live directory must survive pruning; only
-    // package-owned generation directories idle for more than 7 days are
-    // removed, and foreign content under this root is never ours to delete.
+    // Only package-owned generation directories idle for more than 7 days
+    // are removed; foreign content under this root is never ours to delete.
     const oldTime = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
     utimesSync(join(staleDir, "stale.md"), oldTime, oldTime);
     utimesSync(staleDir, oldTime, oldTime);
     utimesSync(join(foreignDir, "notes.md"), oldTime, oldTime);
     utimesSync(foreignDir, oldTime, oldTime);
-    utimesSync(vanishingDir, oldTime, oldTime);
-    // Dir mtime alone lies: live file inside is fresh even when dir is old.
-    utimesSync(liveDir, oldTime, oldTime);
 
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
@@ -2725,18 +2681,14 @@ describe("code review extension foreground lifecycle", () => {
     utimesSync(activeDir, oldTime, oldTime);
 
     expect(readdirSync(agentRoot)).toContain("a".repeat(64));
-    expect(readdirSync(agentRoot)).toContain("d".repeat(64));
     expect(readdirSync(agentRoot)).toContain("b".repeat(64));
-    expect(readdirSync(agentRoot)).toContain("c".repeat(64));
     expect(readdirSync(agentRoot)).toContain("notes");
     expect(readdirSync(agentRoot)).toContain(generationKey);
 
     await finishReviewTurn(harness, context);
 
     expect(readdirSync(agentRoot)).not.toContain("a".repeat(64));
-    expect(readdirSync(agentRoot)).toContain("d".repeat(64));
     expect(readdirSync(agentRoot)).toContain("b".repeat(64));
-    expect(readdirSync(agentRoot)).toContain("c".repeat(64));
     expect(readdirSync(agentRoot)).toContain("notes");
     // The finished generation is removed on release: unique keys per review
     // keep concurrent sessions safe without retaining every run for 7 days.
@@ -4760,43 +4712,8 @@ describe("code review extension foreground lifecycle", () => {
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
-    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")?.status).toBe("pending");
+    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")?.status).toBe("blocked");
     expect(harness.activeTools()).toEqual(["bash"]);
-  });
-
-  test("recovers a published report from a legacy incomplete review", async () => {
-    const base = createReviewTodoState("full", undefined, scope, 123);
-    const legacy = finalizeReviewTodoState({
-      ...base,
-      items: base.items.map((item) => item.id === "report"
-        ? { ...item, status: "blocked" as const, detail: "Review stopped without a published structured report." }
-        : { ...item, status: "completed" as const }),
-    });
-    const harness = createExtensionHarness(legacy, ["bash", "review_todo", "review_diff"]);
-    const context = {
-      ...createReviewContext(process.cwd(), harness, legacy),
-      sessionManager: {
-        getBranch: () => [
-          {
-            type: "message",
-            message: {
-              role: "assistant",
-              stopReason: "stop",
-              content: [{ type: "text", text: "## Findings\n\n1. issue (blocking): a" }],
-            },
-          },
-          { type: "custom", customType: REVIEW_TODO_ENTRY, data: legacy },
-        ],
-      },
-    } as ExtensionContext;
-
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete", findingsCount: 1 });
-    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")).toMatchObject({
-      status: "completed",
-      detail: "1",
-    });
   });
 
   test("surfaces a malformed latest checklist without reviving an older review", async () => {

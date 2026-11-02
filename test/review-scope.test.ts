@@ -20,7 +20,7 @@ describe("review scope stale-main failure", () => {
     expect(staleMainFailureReason("not an error")).toBeUndefined();
   });
 
-  test("falls back to origin/main when the configured upstream ref is uncountable", async () => {
+  test("warns when origin/main is ahead of local main", async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
     try {
       const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -37,8 +37,6 @@ describe("review scope stale-main failure", () => {
       const sha1 = git("rev-parse", "HEAD");
       git("update-ref", "refs/remotes/origin/main", sha1);
       git("reset", "--hard", sha0);
-      git("config", "branch.main.remote", "origin");
-      git("config", "branch.main.merge", "refs/heads/nonexistent");
       git("switch", "-c", "review-b");
       writeFileSync(join(root, "b.txt"), "B scope\n");
       git("add", "b.txt");

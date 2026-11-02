@@ -11,7 +11,6 @@ import {
   restoreReviewTodoState,
   restoreReviewTodoStateResult,
   reviewFindingsCount,
-  reviewTodoStateNeedsPersistence,
   REVIEW_AGENT_NAMES,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
@@ -133,9 +132,6 @@ describe("review todo persistence", () => {
       };
       const result = restoreReviewTodoStateResult(contextWithState(malformed));
       expect(result.kind).toBe("corrupt");
-      if (result.kind === "corrupt" && result.state) {
-        expect(reviewTodoStateNeedsPersistence(result.state)).toBe(true);
-      }
     }
   });
 
@@ -150,7 +146,6 @@ describe("review todo persistence", () => {
       kind: "corrupt",
       state: { active: false, outcome: "incomplete" },
     });
-    expect(result.kind === "corrupt" && result.state && reviewTodoStateNeedsPersistence(result.state)).toBe(true);
   });
 
   test("enforces the checklist mode-agent relationship", () => {
@@ -251,7 +246,6 @@ describe("review todo persistence", () => {
       state: { active: false, outcome: "incomplete" },
     });
     expect(result.kind === "restored" && result.state.items.find((item) => item.id === "report")?.status).toBe("pending");
-    expect(result.kind === "restored" && reviewTodoStateNeedsPersistence(result.state)).toBe(false);
   });
 
   test("completes only setup rows after a successful review without hiding skipped coverage", () => {
@@ -375,10 +369,9 @@ describe("review todo persistence", () => {
       const result = restoreReviewTodoStateResult(contextWithState(contradictory));
 
       expect(result).toMatchObject({
-        kind: "restored",
+        kind: "corrupt",
         state: { active: false, outcome: "incomplete" },
       });
-      expect(result.kind === "restored" && reviewTodoStateNeedsPersistence(result.state)).toBe(true);
     }
   });
 
@@ -406,7 +399,6 @@ describe("review todo persistence", () => {
 
     expect(result.kind).toBe("corrupt");
     expect(result).toMatchObject({ state: { active: false, outcome: "incomplete" } });
-    expect(result.kind === "corrupt" && result.state && reviewTodoStateNeedsPersistence(result.state)).toBe(true);
   });
 
   test("marks a malformed newest checklist with an explicit terminal state", () => {
@@ -418,7 +410,6 @@ describe("review todo persistence", () => {
 
     const result = restoreReviewTodoStateResult(contextWithState(malformed));
     expect(result).toMatchObject({ kind: "corrupt", state: { active: false, outcome: "incomplete" } });
-    expect(result.kind === "corrupt" && result.state && reviewTodoStateNeedsPersistence(result.state)).toBe(true);
     expect(finalizeReviewTodoState(malformed).outcome).toBe("incomplete");
   });
 

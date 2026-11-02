@@ -178,25 +178,6 @@ async function collectPullRequestContext(repoRoot: string, prNumber: number): Pr
 
 const STALE_MAIN_TIMEOUT_MS = 15_000;
 
-async function resolveStaleMainRef(repoRoot: string): Promise<string> {
-  // Prefer the configured upstream of local main so forks tracking
-  // upstream/main (not origin/main) still get a stale-baseline warning.
-  // Local git only; failures fall back to the legacy origin/main check.
-  try {
-    const { stdout } = await execFileAsync("git", ["rev-parse", "--symbolic-full-name", "main@{upstream}"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      timeout: STALE_MAIN_TIMEOUT_MS,
-      maxBuffer: 50 * 1024 * 1024,
-    });
-    const ref = stdout.trim();
-    if (/^refs\/remotes\//.test(ref)) return ref;
-  } catch {
-    // Fall through to the legacy origin/main check.
-  }
-  return "origin/main";
-}
-
 async function countStaleMainCommits(repoRoot: string, ref: string): Promise<{ count: number | undefined; reason?: string }> {
   // undefined count on git failure; otherwise the parsed count (0 when up to date).
   try {
@@ -269,29 +250,17 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
 
   let staleMainCommits: number | undefined;
   let staleMainRef: string | undefined;
-  // Start the optional PR fetch alongside the stale-main checks so a slow
+  // Start the optional PR fetch alongside the stale-main check so a slow
   // network never waits on local git, and local git never blocks the loop.
   const prPromise = prNumber !== undefined ? collectPullRequestContext(repoRoot, prNumber) : undefined;
-  const staleMainUpstream = await resolveStaleMainRef(repoRoot);
-  let staleResult = await countStaleMainCommits(repoRoot, staleMainUpstream);
-  let staleCount = staleResult.count;
-  let staleFailureReason = staleResult.reason;
-  let staleRef = staleMainUpstream;
-  if (staleCount === undefined && staleMainUpstream !== "origin/main") {
-    // Configured upstream ref never fetched or pruned: fall back to the
-    // legacy origin/main check instead of silently losing the warning.
-    staleResult = await countStaleMainCommits(repoRoot, "origin/main");
-    staleCount = staleResult.count;
-    staleFailureReason = staleResult.reason;
-    staleRef = "origin/main";
-  }
+  const staleResult = await countStaleMainCommits(repoRoot, "origin/main");
   let staleMainFailureReason: string | undefined;
-  if (staleCount === undefined) {
-    staleMainFailureReason = staleFailureReason;
+  if (staleResult.count === undefined) {
+    staleMainFailureReason = staleResult.reason;
   }
-  if (staleCount !== undefined && staleCount > 0) {
-    staleMainCommits = staleCount;
-    staleMainRef = staleRef.replace(/^refs\/remotes\//, "");
+  if (staleResult.count !== undefined && staleResult.count > 0) {
+    staleMainCommits = staleResult.count;
+    staleMainRef = "origin/main";
   }
 
   const prResult = prPromise ? await prPromise : undefined;

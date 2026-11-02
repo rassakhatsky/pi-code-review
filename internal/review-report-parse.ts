@@ -1,12 +1,8 @@
 // Published-report parsing shared by settlement counting and `--fix` extraction.
-// Moved out of review-todos so the todo state machine stays lean; todos re-exports
-// these names so existing imports keep working.
-const PUBLISHED_FINDINGS_STATUS = String.raw`(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))`;
-const PUBLISHED_FINDINGS_SUFFIX = String.raw`(?:[ \t]*[:\-(\u2013\u2014][ \t]*(?:${PUBLISHED_FINDINGS_STATUS})?[ \t]*\)?)?`;
-// The numbered prefix matches the report template's `3. **Findings**` and
-// `## 3. Findings` headings.
+// Headers match by prefix; any trailing count suffix is accepted without parsing it.
+const PUBLISHED_HEADER_SUFFIX = String.raw`(?:\s*[:\u2014\u2013\-(\[].*)?\s*`;
 const PUBLISHED_FINDINGS_HEADER = new RegExp(
-  String.raw`^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?Findings${PUBLISHED_FINDINGS_SUFFIX}|\*\*Findings${PUBLISHED_FINDINGS_SUFFIX}\*\*${PUBLISHED_FINDINGS_SUFFIX})[ \t]*$`,
+  String.raw`^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?Findings|\*\*Findings(?:\*\*)?)${PUBLISHED_HEADER_SUFFIX}$`,
   "im",
 );
 
@@ -35,14 +31,11 @@ export function publishedReviewFindingsCount(text: string): number | undefined {
   return undefined;
 }
 
-// Count/suffix tolerance mirrors the Findings header so a report that decorates
-// the Optional heading the same way still reaches `--fix`.
-const PUBLISHED_OPTIONAL_STATUS = String.raw`(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:suggestions?|comments?|notes?|items?))?|suggestions?|comments?|notes?|items?)?|none|no[ \t]+(?:suggestions?|comments?|notes?|items?))`;
-const PUBLISHED_OPTIONAL_SUFFIX = String.raw`(?:[ \t]*[:\-(\u2013\u2014][ \t]*(?:${PUBLISHED_OPTIONAL_STATUS})?[ \t]*\)?)?`;
 const PUBLISHED_OPTIONAL_HEADER = new RegExp(
-  String.raw`^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?Optional feedback${PUBLISHED_OPTIONAL_SUFFIX}|\*\*Optional feedback${PUBLISHED_OPTIONAL_SUFFIX}\*\*${PUBLISHED_OPTIONAL_SUFFIX})[ \t]*$`,
+  String.raw`^(?:\d+\.[ \t]+)?(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?Optional feedback|\*\*Optional feedback(?:\*\*)?)${PUBLISHED_HEADER_SUFFIX}$`,
   "im",
 );
+// Any markdown header ends a section; a fully-bolded entry line never does.
 
 /**
  * Entry-line patterns shared by counting and `--fix` extraction so the two
@@ -56,19 +49,20 @@ export const PUBLISHED_OPTIONAL_ENTRY_PATTERN = /^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|
  * the next header). Shared by counting and `--fix` entry extraction so both
  * slice the report identically.
  */
+const PUBLISHED_NEXT_HEADER = /^(?:#{1,6}[ \t]+.+|\*\*(?![^*\n]*\((?:blocking|non-blocking)\))[^*\n]+\*\*)[ \t]*$/m;
+
 export function extractPublishedReviewSections(text: string): { findings?: string; optional?: string } {
   const result: { findings?: string; optional?: string } = {};
   const findingsHeader = findPublishedReviewFindingsHeader(text);
   if (findingsHeader) {
     const rest = text.slice(findingsHeader.index + findingsHeader[0].length);
-    const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\((?:blocking|non-blocking)\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
+    const nextHeader = PUBLISHED_NEXT_HEADER.exec(rest);
     result.findings = nextHeader ? rest.slice(0, nextHeader.index) : rest;
   }
   const optionalHeader = PUBLISHED_OPTIONAL_HEADER.exec(text);
   if (optionalHeader) {
     const rest = text.slice(optionalHeader.index + optionalHeader[0].length);
-    // A fully-bolded entry line must not serve as the section terminator.
-    const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\(non-blocking\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
+    const nextHeader = PUBLISHED_NEXT_HEADER.exec(rest);
     result.optional = nextHeader ? rest.slice(0, nextHeader.index) : rest;
   }
   return result;

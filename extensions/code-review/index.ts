@@ -26,7 +26,6 @@ import {
   restoreReviewTodoStateResult,
   reviewFindingsCount,
   reviewIntentMatches,
-  reviewTodoStateNeedsPersistence,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
   REVIEW_TODO_TOOL_NAME,
@@ -71,7 +70,6 @@ import { ensureGitExclude, resolveRepoRootAsync } from "../../internal/review-gi
 import { ensureReviewModelSetup, reviewRoutingNotice } from "../../internal/review-model-setup.js";
 import {
   assistantMessageText,
-  lastAssistantMessageBeforeLatestTodo,
   runReviewFixMode,
 } from "../../internal/review-fix-mode.js";
 export { extractFixReportOverview } from "../../internal/review-fix-mode.js";
@@ -491,38 +489,19 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (!repoRoot || !generation) return;
     const keepKey = reviewGenerationAssets(generation).generationKey;
     const root = join(repoRoot, GENERATED_AGENT_DIR);
-    // Never delete directories from concurrent sessions: only prune
-    // package-owned generation directories (64-hex keys) idle longer than
-    // STALE_REVIEW_AGENT_DIR_MS. Anything else under this root is not ours.
-    // The active generation is always kept regardless of age.
+    // Generation dirs are unique per review and removed on settle; anything
+    // older than STALE_REVIEW_AGENT_DIR_MS is a crash leftover. Only prune
+    // package-owned 64-hex dirs; the active generation is always kept.
     const now = Date.now();
     try {
-      const entries = readdirSync(root, { withFileTypes: true });
-      for (const entry of entries) {
+      for (const entry of readdirSync(root, { withFileTypes: true })) {
         if (!entry.isDirectory() || entry.name === keepKey || !/^[0-9a-f]{64}$/.test(entry.name)) continue;
-        const dirPath = join(root, entry.name);
-        // Dir mtime alone lies: writing files inside does not bump it on
-        // all filesystems. Use newest file inside so a live concurrent
-        // session is never pruned.
-        let latest = 0;
         try {
-          latest = statSync(dirPath).mtimeMs;
-          for (const file of readdirSync(dirPath)) {
-            try {
-              latest = Math.max(latest, statSync(join(dirPath, file)).mtimeMs);
-            } catch {
-              // Fail closed: decide nothing on partial data, so a live
-              // concurrent session is never pruned. Infinity keeps
-              // `now - latest` below the stale threshold (skip pruning).
-              latest = Infinity;
-              break;
-            }
-          }
+          if (now - statSync(join(root, entry.name)).mtimeMs < STALE_REVIEW_AGENT_DIR_MS) continue;
+          rmSync(join(root, entry.name), { recursive: true, force: true });
         } catch {
           continue;
         }
-        if (now - latest < STALE_REVIEW_AGENT_DIR_MS) continue;
-        rmSync(dirPath, { recursive: true, force: true });
       }
     } catch {
       // Best-effort: never let stale-directory cleanup break review teardown.
@@ -1056,32 +1035,6 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     finishReviewTodo(ctx, diagnostic);
   };
 
-  // Reviews finalized before report-row inference kept the published report in
-  // the session while blocking the row. Recover it so --fix is not lost.
-  const PUBLISHED_REPORT_LEGACY_BLOCK_DETAIL = "Review stopped without a published structured report.";
-
-  const publishedReportBeforeLatestTodo = (ctx: ExtensionContext): number | undefined => {
-    const text = lastAssistantMessageBeforeLatestTodo(ctx);
-    return text === undefined ? undefined : publishedReviewFindingsCount(text);
-  };
-
-  const recoverPublishedReport = (ctx: ExtensionContext, state: ReviewTodoState): ReviewTodoState => {
-    const report = state.items.find((item) => item.id === "report");
-    const unresolvedOtherRows = state.items.some((item) =>
-      item.id !== "report" && item.status !== "completed" && item.status !== "skipped");
-    if (state.outcome !== "incomplete" || report?.status !== "blocked" || unresolvedOtherRows) return state;
-    if (report.detail !== PUBLISHED_REPORT_LEGACY_BLOCK_DETAIL) return state;
-    const findingsCount = publishedReportBeforeLatestTodo(ctx);
-    if (findingsCount === undefined) return state;
-    return finalizeReviewTodoState({
-      ...state,
-      items: state.items.map((item) => item.id === "report"
-        ? { ...item, status: "completed" as const, detail: String(findingsCount) }
-        : item),
-      findingsCount,
-    });
-  };
-
   const restoreReviewSession = (ctx: ExtensionContext) => {
     if (pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return;
     reviewTurnActive = false;
@@ -1130,16 +1083,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       state = markReviewIncomplete(state, interruptionDiagnostic);
     }
     if (corruptionDiagnostic) state = markReviewIncomplete(state, corruptionDiagnostic);
-    const recoveredState = corruptionDiagnostic ? state : recoverPublishedReport(ctx, state);
-    const recoveredPublishedReport = recoveredState !== state;
-    state = recoveredState;
 
     updateReviewTodoStateInMemory(ctx, state);
 
     const needsPersistence = wasActive
-      || recoveredPublishedReport
       || corruptionDiagnostic !== undefined
-      || reviewTodoStateNeedsPersistence(state)
       || restored.kind !== "restored";
     if (needsPersistence) {
       const persistence = setReviewTodoState(ctx, state, {
