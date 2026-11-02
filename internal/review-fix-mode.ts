@@ -103,7 +103,7 @@ export async function runReviewFixMode(
   // land on code the report did not describe.
   const fixRepoRoot = fixScope.repoRoot ?? resolveRepoRoot(ctx.cwd);
   if (!fixRepoRoot) {
-    ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");
+    ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "warning");
     return;
   }
   const fixBaseline = readCurrentFixBaseline(fixRepoRoot);

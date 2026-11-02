@@ -1354,7 +1354,7 @@ describe("code review extension foreground lifecycle", () => {
     await command.handler("--fix", context);
 
     expect(harness.sentMessages).toHaveLength(0);
-    expect(harness.notifications.some(({ message }) => message.includes("Could not verify HEAD and local main"))).toBe(true);
+    expect(harness.notifications.some(({ message }) => message.includes("Not a git repository"))).toBe(true);
   });
 
   test("/code-review --fix refuses per-fix commits when working tree cannot be verified", async () => {
