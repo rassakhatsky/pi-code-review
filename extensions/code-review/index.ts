@@ -70,6 +70,9 @@ const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
 // only prune directories idle longer than this so session B never deletes
 // session A's live review assets.
 const STALE_REVIEW_AGENT_DIR_MS = 7 * 24 * 60 * 60 * 1000;
+// Temp files from atomic prompt writes: only sweep files older than this so a
+// concurrent session's fresh temp file is never deleted before it can rename.
+const STALE_REVIEW_AGENT_TEMP_MS = 5 * 60 * 1000;
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
 // Scale for the review settlement timeouts, so the timing-sensitive tests
@@ -571,12 +574,17 @@ function ensureReviewAgentDirectory(repoRoot: string, agentDir: string): void {
 
   // Crash leftovers: temp files from atomic writes are only removed on
   // rename failure, so sweep them here before writing fresh prompts.
+  // Only sweep files older than the stale age: a concurrent writer's fresh
+  // temp file must never be deleted before it can rename.
+  const tempCutoff = Date.now() - STALE_REVIEW_AGENT_TEMP_MS;
   try {
     for (const file of readdirSync(agentDir)) {
       if (!file.includes(".tmp-")) continue;
       try {
         const target = join(agentDir, file);
-        if (!lstatSync(target).isSymbolicLink()) rmSync(target, { force: true });
+        if (lstatSync(target).isSymbolicLink()) continue;
+        if (statSync(target).mtimeMs > tempCutoff) continue;
+        rmSync(target, { force: true });
       } catch {
         continue;
       }
