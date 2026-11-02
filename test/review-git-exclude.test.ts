@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -51,5 +51,23 @@ describe("review git exclude", () => {
       expect(content.split("\n").filter((line) => line === pattern)).toHaveLength(1);
     }
     expect(content).toContain("# custom");
+  });
+
+  test("leaves a symlinked exclude file alone", () => {
+    const repoRoot = initRepo();
+    const infoDir = join(repoRoot, ".git", "info");
+    const target = join(infoDir, "global-ignore");
+    writeFileSync(target, "# global\n");
+    const excludePath = join(infoDir, "exclude");
+    rmSync(excludePath, { force: true });
+    symlinkSync(target, excludePath);
+
+    ensureGitExclude(repoRoot);
+    ensureGitExclude(repoRoot);
+
+    // The user's link must survive: no replacement, no writes through it.
+    expect(lstatSync(excludePath).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, "utf8")).toBe("# global\n");
+    expect(readdirSync(infoDir).filter((file) => file.startsWith("exclude.tmp-"))).toHaveLength(0);
   });
 });
