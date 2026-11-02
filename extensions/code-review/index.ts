@@ -1985,7 +1985,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         const setupThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
         let setupBranch: string | undefined;
         try {
-          setupBranch = execFileSync("git", ["branch", "--show-current"], { cwd: setupRepoRoot, encoding: "utf8" }).trim() || undefined;
+          setupBranch = execFileSync("git", ["branch", "--show-current"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 }).trim() || undefined;
         } catch {
           setupBranch = undefined;
         }

@@ -1,0 +1,117 @@
+import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runReviewFixMode } from "../internal/review-fix-mode.ts";
+import type { ReviewTodoState } from "../internal/review-todos.ts";
+
+function initRepo() {
+  const root = mkdtempSync(join(tmpdir(), "pi-fix-mode-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  git("init", "-b", "main");
+  git("config", "user.name", "Pi Code Review Test");
+  git("config", "user.email", "pi-code-review-test@example.com");
+  writeFileSync(join(root, "base.txt"), "base\n");
+  git("add", "base.txt");
+  git("commit", "-m", "base");
+  git("switch", "-c", "topic");
+  writeFileSync(join(root, "topic.txt"), "topic\n");
+  git("add", "topic.txt");
+  git("commit", "-m", "topic");
+  return { root, git };
+}
+
+function harness() {
+  const notifications: Array<{ message: string; level: string }> = [];
+  const sent: string[] = [];
+  const pi = { sendUserMessage: (message: string) => { sent.push(message); } };
+  const ctx = {
+    cwd: "",
+    hasUI: false,
+    ui: {
+      notify: (message: string, level: string) => { notifications.push({ message, level }); },
+      select: async () => undefined,
+      input: async () => undefined,
+      confirm: async () => false,
+    },
+    sessionManager: { getBranch: () => [] },
+  };
+  return { pi, ctx, notifications, sent };
+}
+
+function completedState(scope: ReviewTodoState["scope"]): ReviewTodoState {
+  return {
+    version: 1,
+    active: false,
+    mode: "full",
+    scope: scope!,
+    items: [],
+    startedAt: 1,
+    updatedAt: 1,
+    completedAt: 1,
+    outcome: "complete",
+    findingsCount: 1,
+  };
+}
+
+describe("review fix mode baseline guard", () => {
+  test("refuses when HEAD moved since review", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      writeFileSync(join(root, "extra.txt"), "extra\n");
+      git("add", "extra.txt");
+      git("commit", "-m", "extra");
+      await runReviewFixMode(pi as never, ctx as never, completedState({
+        repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+      }));
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("HEAD moved"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses when local main moved since review", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      git("switch", "main");
+      writeFileSync(join(root, "main-extra.txt"), "main extra\n");
+      git("add", "main-extra.txt");
+      git("commit", "-m", "main extra");
+      git("switch", "topic");
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      await runReviewFixMode(pi as never, ctx as never, completedState({
+        repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+      }));
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("Local main moved"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses without a published report in session", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      await runReviewFixMode(pi as never, ctx as never, completedState({
+        repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+      }));
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("No published review report"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

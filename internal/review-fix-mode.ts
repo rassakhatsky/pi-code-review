@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveRepoRoot } from "./review-git-exclude.js";
 import {
@@ -9,6 +10,8 @@ import {
   REVIEW_TODO_ENTRY,
   type ReviewTodoState,
 } from "./review-todos.js";
+
+const execFileAsync = promisify(execFile);
 
 // Fix mode embeds the last published report so a fresh or compacted session
 // does not guess fixes from the checklist alone.
@@ -28,25 +31,29 @@ export function extractFixReportOverview(report: string): string | undefined {
   return Array.from(overview).length > MAX_FIX_OVERVIEW_CHARS ? `${truncateTextByCodePoints(overview, MAX_FIX_OVERVIEW_CHARS)}\n…` : overview;
 }
 
-function readCurrentFixBaseline(repoRoot: string): { headSha?: string; mainSha?: string } {
+async function readCurrentFixBaseline(repoRoot: string): Promise<{ headSha?: string; mainSha?: string }> {
   let headSha: string | undefined;
   let mainSha: string | undefined;
   try {
-    headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 }).trim() || undefined;
+    // Async so slow local git never freezes the TUI event loop.
+    const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
+    headSha = stdout.trim() || undefined;
   } catch {
     headSha = undefined;
   }
   try {
-    mainSha = execFileSync("git", ["rev-parse", "--verify", "refs/heads/main^{commit}"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 }).trim() || undefined;
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--verify", "refs/heads/main^{commit}"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
+    mainSha = stdout.trim() || undefined;
   } catch {
     mainSha = undefined;
   }
   return { headSha, mainSha };
 }
 
-function readWorkingTreeStatus(repoRoot: string): string | undefined {
+async function readWorkingTreeStatus(repoRoot: string): Promise<string | undefined> {
   try {
-    return execFileSync("git", ["status", "--porcelain"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
+    const { stdout } = await execFileAsync("git", ["status", "--porcelain"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
+    return stdout;
   } catch {
     return undefined;
   }
@@ -107,7 +114,7 @@ export async function runReviewFixMode(
     ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "warning");
     return;
   }
-  const fixBaseline = readCurrentFixBaseline(fixRepoRoot);
+  const fixBaseline = await readCurrentFixBaseline(fixRepoRoot);
   if (fixBaseline.headSha === undefined || fixBaseline.mainSha === undefined) {
     ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");
     return;
@@ -208,7 +215,7 @@ export async function runReviewFixMode(
   if (fixCommitPerFinding) {
     // Fixes are not applied yet, so any working-tree change now is
     // unrelated by definition and could be swept into fix commits.
-    const treeStatus = readWorkingTreeStatus(fixRepoRoot);
+    const treeStatus = await readWorkingTreeStatus(fixRepoRoot);
     if (treeStatus === undefined) {
       ctx.ui.notify("Could not verify working tree; stash or commit unrelated changes before --fix with per-fix commits, or leave fixes unstaged.", "warning");
       return;

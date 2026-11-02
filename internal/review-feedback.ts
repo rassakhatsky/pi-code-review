@@ -10,6 +10,9 @@ export type ReviewFeedbackOutcome = (typeof REVIEW_FEEDBACK_OUTCOMES)[number];
 // Bound every summary to recent history: long-lived repos accumulate thousands
 // of lines, and recent lens signal matters more than years-old votes.
 const MAX_FEEDBACK_TAIL_LINES = 500;
+// Scan cap so finding-level spam never forces a whole-file parse: only the
+// newest slice is inspected, lens entries outside it are out of scope.
+const MAX_FEEDBACK_SCAN_LINES = 2000;
 
 export const REVIEW_FEEDBACK_LENSES = REVIEW_AGENT_NAMES;
 
@@ -75,7 +78,8 @@ export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_
   // must never consume the budget and evict older lens signal.
   const allLines = raw.split("\n");
   const kept: { lens: string; outcome: string }[] = [];
-  for (let i = allLines.length - 1; i >= 0 && kept.length < MAX_FEEDBACK_TAIL_LINES; i--) {
+  const scanStart = Math.max(0, allLines.length - MAX_FEEDBACK_SCAN_LINES);
+  for (let i = allLines.length - 1; i >= scanStart && kept.length < MAX_FEEDBACK_TAIL_LINES; i--) {
     const trimmed = allLines[i]?.trim();
     if (!trimmed) continue;
     let parsed: Partial<ReviewFeedbackEntry>;

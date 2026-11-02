@@ -202,9 +202,8 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
     runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]),
   ]);
   const baseline = `${mainSha}...${headSha}`;
-  const [mergeBase, diffStat, changedRaw] = await Promise.all([
+  const [mergeBase, changedRaw] = await Promise.all([
     runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]),
-    runGitScopeCommand(repoRoot, ["diff", "--stat", baseline]),
     runGitScopeCommand(repoRoot, ["diff", "--name-only", "-z", baseline], false),
   ]);
   const changedFiles = changedRaw
@@ -215,6 +214,11 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
   const changedFilesTruncated = changedFiles.length > MAX_REVIEW_CHANGED_FILES
     ? changedFiles.length - MAX_REVIEW_CHANGED_FILES
     : 0;
+  // Stat is only buffered for reviewable branches; a huge branch refuses
+  // below, so never pay stat cost on the path that always throws.
+  const diffStat = changedFilesTruncated > 0
+    ? ""
+    : await runGitScopeCommand(repoRoot, ["diff", "--stat", baseline]);
   const scopedChangedFiles = changedFilesTruncated > 0
     ? changedFiles.slice(0, MAX_REVIEW_CHANGED_FILES)
     : changedFiles;

@@ -97,6 +97,20 @@ describe("review agent settings", () => {
     expect(fileURLToPath(consumerValue)).toBe(scopeGuardPath);
   });
 
+  test("keeps hash, colon, and space paths as one quoted frontmatter entry", () => {
+    const scopeGuardPath = resolve("repo #hash: with space", "internal", "review-git-scope-guard.ts");
+    const markdown = renderReviewAgentMarkdown(
+      "code-reviewer",
+      "Review changed code",
+      "Return findings only.",
+      { model: "inherit", thinking: "off" },
+      scopeGuardPath,
+    );
+    const serialized = markdown.match(/^subagentOnlyExtensions: (.+)$/m)?.[1];
+    if (!serialized) throw new Error("Generated frontmatter has no extension path.");
+    expect(JSON.parse(serialized)).toBe(scopeGuardPath);
+  });
+
   test("uses the latest thinking level from the current session branch", () => {
     expect(currentReviewThinking([
       { type: "thinking_level_change", thinkingLevel: "low" },
