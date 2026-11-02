@@ -1306,6 +1306,48 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.some(({ message }) => message.includes("Could not verify HEAD and local main"))).toBe(true);
   });
 
+  test("/code-review --fix refuses per-fix commits when working tree cannot be verified", async () => {
+    const { repoRoot } = createReviewRepository();
+    const mainSha = runGit(repoRoot, "rev-parse", "main");
+    const headSha = runGit(repoRoot, "rev-parse", "HEAD");
+    const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
+      .split("\0")
+      .filter((file) => file.length > 0);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      findingsCount: 1,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt",
+    ]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    context.ui.select = async () => "Commit each fix as you go (one commit per fix)";
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    // Fail only `git status` via a PATH shim so the baseline reads succeed
+    // but the dirty-tree guard sees an unreadable working tree.
+    const realGit = execFileSync("/bin/sh", ["-c", "command -v git"], { cwd: repoRoot, encoding: "utf8" }).trim();
+    const shimDir = mkdtempSync(join(testRoot, "fake-git-"));
+    const shimPath = join(shimDir, "git");
+    writeFileSync(shimPath, `#!/bin/sh\nif [ "$1" = "status" ]; then exit 1; fi\nexec "${realGit}" "$@"\n`);
+    chmodSync(shimPath, 0o755);
+    const originalPath = process.env.PATH ?? "";
+    process.env.PATH = `${shimDir}:${originalPath}`;
+    try {
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+      await command.handler("--fix", context);
+    } finally {
+      process.env.PATH = originalPath;
+    }
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("Could not verify working tree"))).toBe(true);
+  });
+
   test("/code-review --fix selector commits each finding as it is fixed", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
