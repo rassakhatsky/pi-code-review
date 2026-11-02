@@ -202,7 +202,11 @@ export async function runReviewFixMode(
     // Fixes are not applied yet, so any working-tree change now is
     // unrelated by definition and could be swept into fix commits.
     const treeStatus = readWorkingTreeStatus(fixRepoRoot);
-    if (treeStatus !== undefined && treeStatus.trim().length > 0) {
+    if (treeStatus === undefined) {
+      ctx.ui.notify("Could not verify working tree; stash or commit unrelated changes before --fix with per-fix commits, or leave fixes unstaged.", "warning");
+      return;
+    }
+    if (treeStatus.trim().length > 0) {
       ctx.ui.notify("Working tree has unrelated changes; stash or commit them before --fix with per-fix commits, or leave fixes unstaged.", "warning");
       return;
     }
