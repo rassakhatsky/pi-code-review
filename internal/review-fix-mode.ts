@@ -5,6 +5,7 @@ import {
   describePublishedReviewOptional,
   findPublishedReviewFindingsHeader,
   isRecord,
+  truncateTextByCodePoints,
   REVIEW_TODO_ENTRY,
   type ReviewTodoState,
 } from "./review-todos.js";
@@ -24,21 +25,19 @@ export function extractFixReportOverview(report: string): string | undefined {
   const match = /^(?:#{1,6}[ \t]+(?:\d+\.[ \t]+)?|\d+\.[ \t]+)?(?:\*\*)?Code overview(?:[ \t]*[:\-(–—][^*\n]*)?(?:\*\*)?[ \t]*\n([\s\S]*?)^(?:#{1,6}[ \t]+|\d+\.[ \t]+\*\*[^*\n]+\*\*(?:[ \t]*[:\-(–—][ \t]*(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))?[ \t]*\)?)?[ \t]*$|\*\*[^*\n]+\*\*(?:[ \t]*[:\-(–—][ \t]*(?:\d+[ \t]*(?:(?:non-)?blocking(?:[ \t]+(?:issues?|comments?|findings?))?|issues?|comments?|findings?)?|none|no[ \t]+(?:issues?|findings?))?[ \t]*\)?)?[ \t]*$)/im.exec(report);
   const overview = match?.[1]?.trim();
   if (!overview) return undefined;
-  // Array.from splits by code point so a cut never halves a surrogate pair.
-  const chars = Array.from(overview);
-  return chars.length > MAX_FIX_OVERVIEW_CHARS ? `${chars.slice(0, MAX_FIX_OVERVIEW_CHARS).join("")}\n…` : overview;
+  return Array.from(overview).length > MAX_FIX_OVERVIEW_CHARS ? `${truncateTextByCodePoints(overview, MAX_FIX_OVERVIEW_CHARS)}\n…` : overview;
 }
 
 function readCurrentFixBaseline(repoRoot: string): { headSha?: string; mainSha?: string } {
   let headSha: string | undefined;
   let mainSha: string | undefined;
   try {
-    headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim() || undefined;
+    headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 }).trim() || undefined;
   } catch {
     headSha = undefined;
   }
   try {
-    mainSha = execFileSync("git", ["rev-parse", "--verify", "refs/heads/main^{commit}"], { cwd: repoRoot, encoding: "utf8" }).trim() || undefined;
+    mainSha = execFileSync("git", ["rev-parse", "--verify", "refs/heads/main^{commit}"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 }).trim() || undefined;
   } catch {
     mainSha = undefined;
   }
@@ -47,7 +46,7 @@ function readCurrentFixBaseline(repoRoot: string): { headSha?: string; mainSha?:
 
 function readWorkingTreeStatus(repoRoot: string): string | undefined {
   try {
-    return execFileSync("git", ["status", "--porcelain"], { cwd: repoRoot, encoding: "utf8" });
+    return execFileSync("git", ["status", "--porcelain"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
   } catch {
     return undefined;
   }
@@ -184,16 +183,16 @@ export async function runReviewFixMode(
   // Array.from splits by code point so a cut never halves a surrogate pair.
   const reportChars = Array.from(lastReport);
   const fixReportTruncated = reportChars.length > MAX_FIX_REPORT_CHARS;
-  // Findings live at the end of the report; keep the tail so no
+  // Findings span the whole report; keep head plus tail so no
   // validated fix is silently dropped. Prepend the Code overview
   // excerpt when present so the fixer still sees what changed.
   const fixOverview = fixReportTruncated ? extractFixReportOverview(lastReport) : undefined;
   const fixReport = fixReportTruncated
-    ? `${fixOverview ? `Code overview (from full report):\n${fixOverview}\n\n` : ""}…(head omitted, truncated from ${reportChars.length} chars)\n${reportChars.slice(reportChars.length - MAX_FIX_REPORT_CHARS).join("")}`
+    ? `${fixOverview ? `Code overview (from full report):\n${fixOverview}\n\n` : ""}…(middle omitted, truncated from ${reportChars.length} chars)\n${reportChars.slice(0, MAX_FIX_REPORT_CHARS / 2).join("")}…\n${reportChars.slice(reportChars.length - MAX_FIX_REPORT_CHARS / 2).join("")}`
     : lastReport;
   if (fixReportTruncated) {
     ctx.ui.notify(
-      `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt keeps tail findings plus the Code overview excerpt when present.`,
+      `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the fix prompt keeps head plus tail findings with the Code overview excerpt when present.`,
       "warning",
     );
   }

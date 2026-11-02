@@ -113,7 +113,6 @@ const REVIEW_FINISH_TODOS = [
 ] as const;
 
 const REVIEW_OPTIONAL_TODO_IDS = new Set(["checks"]);
-const REVIEW_SETUP_TODO_IDS: Set<string> = new Set(REVIEW_SETUP_TODOS.map(({ id }) => id));
 
 function isReviewTodoStatus(value: unknown): value is ReviewTodoStatus {
   return typeof value === "string" && (REVIEW_TODO_STATUSES as readonly string[]).includes(value);
@@ -125,6 +124,12 @@ function isReviewTodoOutcome(value: unknown): value is ReviewTodoOutcome {
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Code-point safe truncation shared by prompt builders: Array.from splits by
+// code point so a cut never halves a surrogate pair.
+export function truncateTextByCodePoints(text: string, maxChars: number): string {
+  return Array.from(text).slice(0, maxChars).join("");
 }
 
 function cloneItems(items: readonly ReviewTodoItem[]): ReviewTodoItem[] {
@@ -275,22 +280,28 @@ export function invalidateReviewTodoState(state: ReviewTodoState, now = Date.now
 }
 
 /**
- * Treat a cleanly finished review turn as completion of the setup checklist
- * work the model did not explicitly update. Reviewer, validate, checks, and
+ * Treat a cleanly finished review turn as completion of the extension-provided
+ * setup work the model did not explicitly update. Only scope and diff are
+ * implicit: the extension already froze the scope, so re-marking them is safe.
+ * Guidance stays explicit: the model must show it read AGENTS.md, otherwise the
+ * terminal state reports incomplete coverage. Reviewer, validate, checks, and
  * report rows are never auto-completed: a lens the model did not explicitly
  * finish stays pending so the terminal state reports incomplete coverage.
  * Preserve blocked and skipped rows as before.
  */
 export function completeSuccessfulReviewTodoState(state: ReviewTodoState, now = Date.now()): ReviewTodoState {
-  const hasUnresolvedSetupRows = state.items.some((item) =>
-    REVIEW_SETUP_TODO_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress"),
+  // shortcut: only scope/diff auto-complete; guidance needs explicit model action,
+  // upgrade to full explicit setup when reviewers must prove every step.
+  const IMPLICIT_SETUP_IDS = new Set(["scope", "diff"]);
+  const hasUnresolvedImplicitRows = state.items.some((item) =>
+    IMPLICIT_SETUP_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress"),
   );
-  if (!hasUnresolvedSetupRows) return state;
+  if (!hasUnresolvedImplicitRows) return state;
 
   return {
     ...state,
     items: state.items.map((item) =>
-      REVIEW_SETUP_TODO_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress")
+      IMPLICIT_SETUP_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress")
         ? { ...item, status: "completed" as const }
         : { ...item },
     ),
@@ -411,9 +422,8 @@ export function recordReviewTodoFailure(
 }
 
 function truncateReviewTodoDetail(detail: string): string {
-  return detail.length <= MAX_TUI_DETAIL_CHARS
-    ? detail
-    : `${detail.slice(0, MAX_TUI_DETAIL_CHARS - 1).trimEnd()}…`;
+  if (Array.from(detail).length <= MAX_TUI_DETAIL_CHARS) return detail;
+  return `${truncateTextByCodePoints(detail, MAX_TUI_DETAIL_CHARS - 1).trimEnd()}…`;
 }
 
 export function formatReviewTodoState(state: ReviewTodoState): string {

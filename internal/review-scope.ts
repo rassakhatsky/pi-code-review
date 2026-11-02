@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { isRecord } from "./review-todos.js";
+import { isRecord, type ReviewTodoScope } from "./review-todos.js";
 
 const execFileAsync = promisify(execFile);
 
-export type ReviewScope = {
+// Canonical frozen scope lives in review-todos (ReviewTodoScope); the full
+// resolved scope only adds run-specific details on top of it.
+export type ReviewScope = Omit<ReviewTodoScope, "repoRoot" | "branch" | "mergeBase" | "changedFiles"> & {
   repoRoot: string;
   branch: string;
   mainSha: string;
@@ -183,11 +185,22 @@ export function staleMainFailureReason(error: unknown): string | undefined {
 
 export async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
   // Independent reads run together so one slow git call never stacks behind the rest.
-  const [branch, mainSha, headSha] = await Promise.all([
-    runGitScopeCommand(repoRoot, ["branch", "--show-current"]),
-    runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]),
-    runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]),
-  ]);
+  let branch: string;
+  let mainSha: string;
+  let headSha: string;
+  try {
+    [branch, mainSha, headSha] = await Promise.all([
+      runGitScopeCommand(repoRoot, ["branch", "--show-current"]),
+      runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]),
+      runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]),
+    ]);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/refs\/heads\/main|unknown revision|bad revision|Needed a single revision/i.test(detail)) {
+      throw new Error("Local main branch is missing (refs/heads/main not found); create local main before running /code-review.");
+    }
+    throw error;
+  }
   const baseline = `${mainSha}...${headSha}`;
   const [mergeBase, diffStat, changedRaw] = await Promise.all([
     runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]),

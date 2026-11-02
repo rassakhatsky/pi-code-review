@@ -22,6 +22,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isToolCallEventType, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import type { ReviewTodoScope } from "./review-todos.js";
 
 const BOUNDED_HISTORY_COMMANDS = new Set(["log", "shortlog", "whatchanged"]);
 const UNSCOPED_HISTORY_COMMANDS = new Set(["blame", "show"]);
@@ -148,13 +149,8 @@ const REVIEW_GIT_MAX_BUFFER = 50 * 1024 * 1024;
 const REVIEW_DIFF_PARAMETERS = Type.Object({
   path: Type.String({ description: "Repository-relative path of a file in the resolved review scope." }),
 });
-export type ReviewDiffScope = {
+export type ReviewDiffScope = Omit<ReviewTodoScope, "repoRoot"> & {
   readonly repoRoot: string;
-  readonly branch?: string;
-  readonly mergeBase?: string;
-  readonly mainSha: string;
-  readonly headSha: string;
-  readonly changedFiles: readonly string[];
 };
 const REVIEW_SHELL_INSPECTION_COMMANDS = new Set([
   "awk",

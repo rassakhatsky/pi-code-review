@@ -1581,7 +1581,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("truncated from");
     expect(harness.sentMessages[0]).toContain("Code overview (from full report):");
     expect(harness.sentMessages[0]).toContain("Adds auth middleware with new token pattern.");
-    expect(harness.notifications.at(-1)?.message).toContain("keeps tail findings");
+    expect(harness.notifications.at(-1)?.message).toContain("keeps head plus tail findings");
   });
 
   test("/code-review --fix truncates long reports without splitting astral characters", async () => {
@@ -4905,7 +4905,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 3/13",
+      text: "review ! 2/13",
     });
     expect(harness.activeTools()).toEqual(["bash"]);
 
@@ -4915,7 +4915,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 3/13",
+      text: "review ! 2/13",
     });
   });
 

@@ -10,7 +10,7 @@ export const REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN = ".pi/code-review-settings.
 
 export function resolveRepoRoot(cwd: string): string | undefined {
   try {
-    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();
+    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 15_000 }).trim();
   } catch {
     // Never fall back to cwd: callers must refuse instead of writing
     // review assets into a directory that is not a git working tree.
@@ -20,7 +20,7 @@ export function resolveRepoRoot(cwd: string): string | undefined {
 
 export function ensureGitExclude(repoRoot: string) {
   try {
-    const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8" }).trim();
+    const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 }).trim();
     const excludePath = isAbsolute(gitDir) ? join(gitDir, "info", "exclude") : join(repoRoot, gitDir, "info", "exclude");
     mkdirSync(dirname(excludePath), { recursive: true });
     try {

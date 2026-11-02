@@ -7,6 +7,9 @@ export const REVIEW_FEEDBACK_SUMMARY_MIN_ENTRIES = 5;
 
 export const REVIEW_FEEDBACK_OUTCOMES = ["fixed", "wrong", "intentional", "wontfix"] as const;
 export type ReviewFeedbackOutcome = (typeof REVIEW_FEEDBACK_OUTCOMES)[number];
+// Bound every summary to recent history: long-lived repos accumulate thousands
+// of lines, and recent lens signal matters more than years-old votes.
+const MAX_FEEDBACK_TAIL_LINES = 500;
 
 export const REVIEW_FEEDBACK_LENSES = REVIEW_AGENT_NAMES;
 
@@ -68,7 +71,9 @@ export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_
   let entries = 0;
   let findingEntries = 0;
   let skipped = 0;
-  for (const line of raw.split("\n")) {
+  const allLines = raw.split("\n");
+  const tailLines = allLines.length > MAX_FEEDBACK_TAIL_LINES ? allLines.slice(-MAX_FEEDBACK_TAIL_LINES) : allLines;
+  for (const line of tailLines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
