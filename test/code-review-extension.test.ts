@@ -4480,15 +4480,16 @@ describe("code review extension foreground lifecycle", () => {
     });
   });
 
-  test("a duplicate failed receipt does not block a succeeded reviewer", async () => {
+  test("a conflicting failed receipt blocks coverage", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
 
     await startReviewTurn(harness, "code-review", "", context);
     const input = reviewWorkflowInput(context);
-    // A stale duplicate failed delivery for an otherwise successful reviewer
-    // must not block coverage or trigger a retry.
+    // Fail closed on conflict: a failed receipt for an otherwise successful
+    // reviewer must block coverage, since either receipt may be the stale
+    // duplicate.
     const detailsWithStaleFailure = {
       mode: "workflow",
       results: [
@@ -4503,16 +4504,13 @@ describe("code review extension foreground lifecycle", () => {
       details: detailsWithStaleFailure,
       isError: false,
     }, context);
-    await completeEveryTodo(harness, context);
     await finishReviewTurn(harness, context);
 
-    expect(harness.sentMessages).toHaveLength(1);
     const finalState = harness.appendedStates.at(-1);
-    expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
-      status: "completed",
-    });
-    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
-      status: "completed",
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("duplicate failed delivery"),
     });
   });
 

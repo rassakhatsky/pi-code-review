@@ -285,27 +285,17 @@ function normalizedReviewSubagentResults(details: unknown): ReviewSubagentResult
 function reviewSubagentResultFailures(details: unknown, expectedKeys?: readonly string[]): ReviewSubagentResult[] {
   // When the expected fan-out keys are known, ignore extra receipts (for
   // example duplicate provider deliveries): only mapped reviewer failures
-  // may block coverage. When one key has both success and failure receipts,
-  // success wins: a duplicate failed delivery must not block good coverage.
+  // may block coverage. Fail closed on conflict: any failure receipt for a
+  // key blocks coverage, since a success receipt may be the stale replay
+  // and a failure may report the fresh run.
   const expected = expectedKeys ? new Set(expectedKeys) : undefined;
   const all = normalizedReviewSubagentResults(details).filter((result) => {
     if (expected !== undefined && (typeof result.key !== "string" || !expected.has(result.key))) return false;
     return true;
   });
-  const succeededKeys = new Set<string>();
-  for (const result of all) {
-    if (typeof result.key !== "string") continue;
-    const state = diagnosticText(result.state)?.toLowerCase();
-    if (result.ok === true && (state === undefined || !REVIEW_SUBAGENT_FAILURE_STATES.has(state))) {
-      succeededKeys.add(result.key);
-    }
-  }
   const seenFailureKeys = new Set<string>();
   return all.filter((result) => {
-    if (typeof result.key === "string") {
-      if (succeededKeys.has(result.key)) return false;
-      if (seenFailureKeys.has(result.key)) return false;
-    }
+    if (typeof result.key === "string" && seenFailureKeys.has(result.key)) return false;
     const state = diagnosticText(result.state)?.toLowerCase();
     const failed = result.ok !== true || (state !== undefined && REVIEW_SUBAGENT_FAILURE_STATES.has(state));
     if (failed && typeof result.key === "string") seenFailureKeys.add(result.key);
