@@ -805,6 +805,26 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.at(-1)?.message).toContain("log-only");
   });
 
+  test("refuses review and feedback outside a git repository without writing assets", async () => {
+    const plainDir = mkdtempSync(join(testRoot, "review-plain-"));
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(plainDir, harness);
+    const feedback = harness.commands.get("code-review-feedback");
+    if (!feedback) throw new Error("code-review-feedback was not registered.");
+
+    await feedback.handler("code-reviewer fixed", context);
+    expect(harness.notifications.at(-1)?.level).toBe("warning");
+    expect(harness.notifications.at(-1)?.message).toContain("Not a git repository");
+    expect(existsSync(join(plainDir, ".pi"))).toBe(false);
+
+    const review = harness.commands.get("code-review");
+    if (!review) throw new Error("code-review was not registered.");
+    await review.handler("", context);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.at(-1)?.message).toContain("Not a git repository");
+    expect(existsSync(join(plainDir, ".pi"))).toBe(false);
+  });
+
   test("rejects unknown /code-review arguments", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));

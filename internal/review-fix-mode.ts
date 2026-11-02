@@ -102,6 +102,10 @@ export async function runReviewFixMode(
   // the branch or local main moved since, so validated fixes never
   // land on code the report did not describe.
   const fixRepoRoot = fixScope.repoRoot ?? resolveRepoRoot(ctx.cwd);
+  if (!fixRepoRoot) {
+    ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");
+    return;
+  }
   const fixBaseline = readCurrentFixBaseline(fixRepoRoot);
   if (fixBaseline.headSha === undefined || fixBaseline.mainSha === undefined) {
     ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");

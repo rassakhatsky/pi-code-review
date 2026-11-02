@@ -8,11 +8,13 @@ export const REVIEW_FEEDBACK_EXCLUDE_PATTERN = ".pi/code-review-feedback.jsonl";
 export const REVIEW_SETTINGS_EXCLUDE_PATTERN = ".pi/code-review-settings.json";
 export const REVIEW_SETTINGS_BACKUP_EXCLUDE_PATTERN = ".pi/code-review-settings.bak.json";
 
-export function resolveRepoRoot(cwd: string) {
+export function resolveRepoRoot(cwd: string): string | undefined {
   try {
     return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();
   } catch {
-    return cwd;
+    // Never fall back to cwd: callers must refuse instead of writing
+    // review assets into a directory that is not a git working tree.
+    return undefined;
   }
 }
 

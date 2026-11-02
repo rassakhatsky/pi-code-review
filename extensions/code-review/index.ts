@@ -823,6 +823,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     // Fail here (surfaced as a notify) rather than in before_agent_start.
     loadReviewWorkflowPrompt();
     const repoRoot = resolveRepoRoot(ctx.cwd);
+    if (!repoRoot) {
+      throw new Error("Not a git repository; run /code-review inside a git working tree.");
+    }
     let scope = await resolveReviewScope(repoRoot, prNumber);
     if (!scope.branch) {
       throw new Error("Cannot review a detached HEAD; check out a topic branch first.");
@@ -1963,6 +1966,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
 
         const setupRepoRoot = resolveRepoRoot(ctx.cwd);
+        if (setupRepoRoot === undefined) {
+          ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "error");
+          return;
+        }
         const setupThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
         let setupBranch: string | undefined;
         try {
@@ -2049,6 +2056,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         return;
       }
       const repoRoot = resolveRepoRoot(ctx.cwd);
+      if (!repoRoot) {
+        ctx.ui.notify("Not a git repository; run /code-review-feedback inside a git working tree.", "warning");
+        return;
+      }
       try {
         const entry = appendReviewFeedback(repoRoot, parsed.lens, parsed.outcome);
         ensureGitExclude(repoRoot);
