@@ -97,12 +97,6 @@ Then use the command directly in Pi:
 pi install git:github.com/rassakhatsky/pi-code-review
 ```
 
-### npm
-
-```bash
-pi install npm:pi-code-review
-```
-
 ## Usage
 
 ### Review the current committed branch diff in chat
