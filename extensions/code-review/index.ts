@@ -26,7 +26,6 @@ import {
   restoreReviewTodoStateResult,
   reviewFindingsCount,
   reviewIntentMatches,
-  reviewTodoStateNeedsPersistence,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
   REVIEW_TODO_TOOL_NAME,
@@ -71,7 +70,6 @@ import { ensureGitExclude, resolveRepoRootAsync } from "../../internal/review-gi
 import { ensureReviewModelSetup, reviewRoutingNotice } from "../../internal/review-model-setup.js";
 import {
   assistantMessageText,
-  lastAssistantMessageBeforeLatestTodo,
   runReviewFixMode,
 } from "../../internal/review-fix-mode.js";
 export { extractFixReportOverview } from "../../internal/review-fix-mode.js";
@@ -1056,32 +1054,6 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     finishReviewTodo(ctx, diagnostic);
   };
 
-  // Reviews finalized before report-row inference kept the published report in
-  // the session while blocking the row. Recover it so --fix is not lost.
-  const PUBLISHED_REPORT_LEGACY_BLOCK_DETAIL = "Review stopped without a published structured report.";
-
-  const publishedReportBeforeLatestTodo = (ctx: ExtensionContext): number | undefined => {
-    const text = lastAssistantMessageBeforeLatestTodo(ctx);
-    return text === undefined ? undefined : publishedReviewFindingsCount(text);
-  };
-
-  const recoverPublishedReport = (ctx: ExtensionContext, state: ReviewTodoState): ReviewTodoState => {
-    const report = state.items.find((item) => item.id === "report");
-    const unresolvedOtherRows = state.items.some((item) =>
-      item.id !== "report" && item.status !== "completed" && item.status !== "skipped");
-    if (state.outcome !== "incomplete" || report?.status !== "blocked" || unresolvedOtherRows) return state;
-    if (report.detail !== PUBLISHED_REPORT_LEGACY_BLOCK_DETAIL) return state;
-    const findingsCount = publishedReportBeforeLatestTodo(ctx);
-    if (findingsCount === undefined) return state;
-    return finalizeReviewTodoState({
-      ...state,
-      items: state.items.map((item) => item.id === "report"
-        ? { ...item, status: "completed" as const, detail: String(findingsCount) }
-        : item),
-      findingsCount,
-    });
-  };
-
   const restoreReviewSession = (ctx: ExtensionContext) => {
     if (pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return;
     reviewTurnActive = false;
@@ -1130,16 +1102,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       state = markReviewIncomplete(state, interruptionDiagnostic);
     }
     if (corruptionDiagnostic) state = markReviewIncomplete(state, corruptionDiagnostic);
-    const recoveredState = corruptionDiagnostic ? state : recoverPublishedReport(ctx, state);
-    const recoveredPublishedReport = recoveredState !== state;
-    state = recoveredState;
 
     updateReviewTodoStateInMemory(ctx, state);
 
     const needsPersistence = wasActive
-      || recoveredPublishedReport
       || corruptionDiagnostic !== undefined
-      || reviewTodoStateNeedsPersistence(state)
       || restored.kind !== "restored";
     if (needsPersistence) {
       const persistence = setReviewTodoState(ctx, state, {

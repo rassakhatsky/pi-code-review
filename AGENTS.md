@@ -2,6 +2,11 @@
 
 This is a Pi package that provides the `/code-review` command (including a `--only <agent>` single-lens option) to review local git changes against the primary branch.
 
+## Repository
+
+- Git: https://github.com/rassakhatsky/pi-code-review
+- Install: `pi install git:github.com/rassakhatsky/pi-code-review`
+
 ## Quick Start
 
 ```bash

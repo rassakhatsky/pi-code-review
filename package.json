@@ -2,6 +2,14 @@
   "name": "pi-code-review",
   "version": "0.1.0",
   "description": "Pi package that reviews the current branch against local main via a Pi command.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rassakhatsky/pi-code-review.git"
+  },
+  "homepage": "https://github.com/rassakhatsky/pi-code-review",
+  "bugs": {
+    "url": "https://github.com/rassakhatsky/pi-code-review/issues"
+  },
   "license": "MIT",
   "type": "module",
   "keywords": ["pi-package", "code-review", "git", "local-diff"],
