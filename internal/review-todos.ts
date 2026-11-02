@@ -498,7 +498,7 @@ export function restoreReviewTodoStateResult(ctx: ExtensionContext): ReviewTodoR
       return {
         kind: "corrupt",
         state: { ...latestState, outcome: "incomplete" as const },
-        diagnostic: "The restored code-review checklist claimed complete coverage with pending rows and was marked incomplete.",
+        diagnostic: "The restored code-review checklist claimed complete coverage with unfinished rows and was marked incomplete.",
       };
     }
 
