@@ -97,7 +97,7 @@ const sharedContext = [
   "You may also return at most one unusually useful, concrete non-blocking suggestion or nitpick about changed code; omit routine style preferences.",
 ].join(String.fromCharCode(10));
 
-const reviewerLenses = {
+const reviewerLensesFallback = {
   "code-reviewer": "AGENTS.md adherence, correctness, regressions, and security issues in changed code.",
   "code-simplifier": "Dangerous complexity that creates a concrete bug, rule violation, or regression risk.",
   "comment-analyzer": "Inaccurate, misleading, or stale changed comments and test descriptions.",
@@ -106,6 +106,19 @@ const reviewerLenses = {
   "type-design-analyzer": "Missing required typing, unsafe interfaces, and type-design issues introduced by the change.",
   "scale-lean-reviewer": "Load, speed, and lean waste: races, unbounded growth, repeated work, and code that should not exist.",
 };
+
+// Single source of truth is the parent extension (REVIEW_AGENT_SPECS): it
+// passes reviewerLenses in args. Prefer it when valid; the local copy is
+// only a fallback for older callers, kept identical by the lens
+// consistency test.
+const reviewerLensesArg = args?.reviewerLenses && typeof args.reviewerLenses === "object" && !Array.isArray(args.reviewerLenses)
+  ? args.reviewerLenses
+  : {};
+const reviewerLenses = {};
+for (const [key, fallback] of Object.entries(reviewerLensesFallback)) {
+  const provided = reviewerLensesArg[key];
+  reviewerLenses[key] = typeof provided === "string" && provided.trim().length > 0 ? provided : fallback;
+}
 
 const reviewerPasses = reviewerKeys.map((key) => ({
   key,

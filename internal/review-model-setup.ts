@@ -96,7 +96,10 @@ export async function ensureReviewModelSetup(
       "warning",
     );
   }
-  const missing = tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && existing?.[tier] === undefined);
+  // A tier with an unrecognized saved thinking level counts as missing so
+  // setup re-prompts and overwrites it instead of warning forever.
+  const invalidSet = new Set(invalidThinking);
+  const missing = tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && (existing?.[tier] === undefined || invalidSet.has(tier)));
   if (missing.length === 0) return;
   if (!ctx.hasUI) return;
   const file: ReviewSettingsFile = {};

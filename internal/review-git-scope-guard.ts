@@ -231,6 +231,37 @@ const REVIEW_OPAQUE_SHELL_REASON =
 
 const execFileAsync = promisify(execFile);
 
+// review_diff cache: one generation fans out to 7 lenses that each fetch
+// every changed file, so repeated git spawns for identical content stall
+// large reviews. Cache is keyed by repo+baseline+path and bounded; only
+// modest diffs are kept so a huge file cannot bloat memory.
+const REVIEW_DIFF_CACHE_MAX_ENTRIES = 200;
+const REVIEW_DIFF_CACHE_MAX_CHARS = 200_000;
+const reviewDiffCache = new Map<string, string>();
+
+export function clearReviewDiffCache(): void {
+  reviewDiffCache.clear();
+}
+
+function reviewDiffCacheKey(repoRoot: string, baseline: string, path: string): string {
+  return `${repoRoot}\0${baseline}\0${path}`;
+}
+
+// Model-spelled paths vary ("./a.ts", "a.ts", "a//b.ts"); the scope list
+// holds canonical git-relative names. Normalize spelling before the
+// allowlist check so valid files are not rejected, while absolute paths
+// and parent escapes still fail closed.
+export function normalizeReviewDiffPath(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  const path = trimmed.replace(/^(?:\.\/)+/, "").replace(/\/+/g, "/");
+  if (path.length === 0 || path.startsWith("/")) return undefined;
+  const segments = path.split("/");
+  if (segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")) return undefined;
+  return path;
+}
+
 async function runReviewGit(cwd: string, args: string[]) {
   const { stdout } = await execFileAsync("git", args, {
     cwd,
@@ -914,7 +945,11 @@ export function registerReviewGitScopeGuard(
 
       const reviewScope = getReviewScope();
       if (!reviewScope) throw new Error("No resolved review scope is available for review_diff.");
-      if (!reviewScope.changedFiles.includes(params.path)) {
+      const requestedPath = normalizeReviewDiffPath((params as { path?: unknown })?.path);
+      const scopedPath = requestedPath !== undefined
+        ? reviewScope.changedFiles.find((file) => normalizeReviewDiffPath(file) === requestedPath)
+        : undefined;
+      if (scopedPath === undefined) {
         throw new Error(`Path is not part of the resolved review scope: ${params.path}`);
       }
 
@@ -923,13 +958,30 @@ export function registerReviewGitScopeGuard(
       const baseline = `${reviewScope.mainSha}...${reviewScope.headSha}`;
       // Older generated scope bridges did not retain the repository root. Keep
       // those sessions usable while all newly resolved scopes use the frozen root.
+      const cwd = reviewScope.repoRoot ?? ctx.cwd;
+      const cacheKey = reviewDiffCacheKey(cwd, baseline, scopedPath);
+      const cached = reviewDiffCache.get(cacheKey);
+      if (cached !== undefined) {
+        return {
+          content: [{ type: "text", text: cached }],
+          details: { baseline, path: scopedPath },
+        };
+      }
       const diff = await runReviewGit(
-        reviewScope.repoRoot ?? ctx.cwd,
-        ["--literal-pathspecs", "diff", baseline, "--", params.path],
+        cwd,
+        ["--literal-pathspecs", "diff", baseline, "--", scopedPath],
       );
+      const text = diff || `(No committed diff for ${scopedPath}.)`;
+      if (text.length <= REVIEW_DIFF_CACHE_MAX_CHARS) {
+        if (reviewDiffCache.size >= REVIEW_DIFF_CACHE_MAX_ENTRIES) {
+          const oldest = reviewDiffCache.keys().next();
+          if (!oldest.done) reviewDiffCache.delete(oldest.value);
+        }
+        reviewDiffCache.set(cacheKey, text);
+      }
       return {
-        content: [{ type: "text", text: diff || `(No committed diff for ${params.path}.)` }],
-        details: { baseline, path: params.path },
+        content: [{ type: "text", text }],
+        details: { baseline, path: scopedPath },
       };
     },
   });

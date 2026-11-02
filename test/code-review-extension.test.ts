@@ -1696,20 +1696,24 @@ describe("code review extension foreground lifecycle", () => {
     expect(result).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 
-  test("bounds failure diagnostics preferring separator boundaries", () => {
+  test("bounds failure diagnostics keeping both ends", () => {
+    // Failure diagnostics keep the head and the tail: provider errors often
+    // put the failing lens or file at the end, so a head-only cut hides it.
     expect(boundReviewFailureDetail("short failure")).toBe("short failure");
     expect(boundReviewFailureDetail("x".repeat(450))).toBe("x".repeat(450));
     const sha = "a".repeat(40);
     const bounded = boundReviewFailureDetail(`first part ${sha} ${"y".repeat(500)}`);
-    expect(bounded.endsWith("…")).toBe(true);
+    expect(bounded.startsWith(`first part ${sha} `)).toBe(true);
+    expect(bounded.endsWith("y".repeat(200))).toBe(true);
+    expect(bounded).toContain("…[+152 chars]…");
     expect(bounded.length).toBeLessThanOrEqual(450);
     expect(bounded).toContain(sha);
-    expect(boundReviewFailureDetail("z".repeat(500))).toBe(`${"z".repeat(449)}…`);
-    expect(boundReviewFailureDetail(`error: ${"z".repeat(500)}`)).toBe(`error: ${"z".repeat(442)}…`);
-    expect(boundReviewFailureDetail(`${"a".repeat(420)} ${"b".repeat(200)}`)).toBe(`${"a".repeat(420)}…`);
+    expect(boundReviewFailureDetail("z".repeat(500))).toBe(`${"z".repeat(220)}…[+100 chars]…${"z".repeat(200)}`);
+    expect(boundReviewFailureDetail(`error: ${"z".repeat(500)}`)).toBe(`error: ${"z".repeat(213)}…[+107 chars]…${"z".repeat(200)}`);
+    expect(boundReviewFailureDetail(`${"a".repeat(420)} ${"b".repeat(200)}`)).toBe(`${"a".repeat(220)}…[+221 chars]…${"b".repeat(200)}`);
     // Emoji run at the cut: a UTF-16 slice would end on a lone surrogate.
     const emojiBounded = boundReviewFailureDetail(`${"🚀".repeat(500)}`);
-    expect(emojiBounded).toBe(`${"🚀".repeat(449)}…`);
+    expect(emojiBounded).toBe(`${"🚀".repeat(220)}…[+100 chars]…${"🚀".repeat(200)}`);
     expect(emojiBounded).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 
@@ -3093,7 +3097,9 @@ describe("code review extension foreground lifecycle", () => {
     expect(readdirSync(agentRoot)).toContain("b".repeat(64));
     expect(readdirSync(agentRoot)).toContain("c".repeat(64));
     expect(readdirSync(agentRoot)).toContain("notes");
-    expect(readdirSync(agentRoot)).toContain(generationKey);
+    // The finished generation is removed on release: unique keys per review
+    // keep concurrent sessions safe without retaining every run for 7 days.
+    expect(readdirSync(agentRoot)).not.toContain(generationKey);
   });
 
   test("sweeps only stale crash-leftover temps before writing fresh prompts", async () => {

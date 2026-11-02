@@ -152,6 +152,27 @@ describe("code review workflow delegation", () => {
     }
   });
 
+  test("prefers parent-provided reviewer lenses over the fallback copy", async () => {
+    // The extension owns lens wording (REVIEW_AGENT_SPECS) and passes it in
+    // args; the script fallback only serves older callers.
+    const calls: WorkflowTask[][] = [];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed" }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+    await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      reviewerLenses: { ...Object.fromEntries(reviewerConfig.reviewerKeys.map((key) => [key, `Lens for ${key}`])) },
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs);
+    expect(calls[0]?.[0]?.task).toContain("Lens for code-reviewer");
+  });
+
   test("executes the full reviewer fan-out and projects results", async () => {
     const calls: WorkflowTask[][] = [];
     const runs: WorkflowRuns = {

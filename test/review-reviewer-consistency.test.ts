@@ -4,10 +4,13 @@ import { join } from "node:path";
 import { REVIEW_AGENT_SPECS } from "../extensions/code-review/index.ts";
 import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 import { REVIEW_AGENT_NAMES } from "../internal/review-todos.ts";
+import { REVIEW_COMMAND_AGENT_NAMES } from "../internal/review-command-args.ts";
 
 function workflowLenses(): Record<string, string> {
   const source = readFileSync(join(import.meta.dir, "..", "internal", "code-review-workflow.js"), "utf8");
-  const block = source.match(/const reviewerLenses = \{([\s\S]*?)\};/)?.[1] ?? "";
+  // The extension passes reviewerLenses in args as the single source of
+  // truth; the script keeps a fallback copy for older callers.
+  const block = source.match(/const reviewerLensesFallback = \{([\s\S]*?)\};/)?.[1] ?? "";
   return Object.fromEntries([...block.matchAll(/"([a-z-]+)": "([^"]*)"/g)].map((m) => [m[1]!, m[2]!]));
 }
 
@@ -21,6 +24,9 @@ describe("reviewer lens consistency", () => {
     expect([...REVIEW_AGENT_NAMES].sort()).toEqual(expected);
     expect(REVIEW_AGENT_SPECS.map((spec) => spec.name).sort()).toEqual(expected);
     expect(workflowLensKeys().sort()).toEqual(expected);
+    // The extracted arg parser keeps its own agent list; a new lens must
+    // reach it too, or --only would reject a valid agent.
+    expect([...REVIEW_COMMAND_AGENT_NAMES].sort()).toEqual(expected);
   });
 
   test("extension spec descriptions match the workflow lens wording", () => {
