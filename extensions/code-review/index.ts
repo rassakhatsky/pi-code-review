@@ -75,7 +75,7 @@ const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
 const STALE_REVIEW_AGENT_DIR_MS = 7 * 24 * 60 * 60 * 1000;
 // Crash-leftover sweep must only match atomic-write temps; anything else is
 // a real asset. Shared predicate in review-atomic-file keeps the producer
-// and both sweeps from drifting.
+// and all sweeps from drifting.
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
 // Scale for the review settlement timeouts, so the timing-sensitive tests
@@ -1983,7 +1983,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           agent = "code-reviewer";
         }
 
-        const setupRepoRoot = await resolveRepoRootAsync(ctx.cwd);
+        let setupRepoRoot: string | undefined;
+        try {
+          setupRepoRoot = await resolveRepoRootAsync(ctx.cwd);
+        } catch (error) {
+          ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+          return;
+        }
         if (setupRepoRoot === undefined) {
           ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "error");
           return;
@@ -2075,7 +2081,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         ctx.ui.notify(parsed.error, "warning");
         return;
       }
-      const repoRoot = await resolveRepoRootAsync(ctx.cwd);
+      let repoRoot: string | undefined;
+      try {
+        repoRoot = await resolveRepoRootAsync(ctx.cwd);
+      } catch (error) {
+        ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning");
+        return;
+      }
       if (!repoRoot) {
         ctx.ui.notify("Not a git repository; run /code-review-feedback inside a git working tree.", "warning");
         return;

@@ -11,12 +11,17 @@ export const REVIEW_SETTINGS_EXCLUDE_PATTERN = ".pi/code-review-settings.json";
 const execFileAsync = promisify(execFile);
 
 // Async variant for command hot paths so slow local git never freezes the TUI event loop.
+// Returns undefined only when cwd is not inside a git working tree; transient
+// failures (timeout, permission) throw so callers do not misreport them as outside-a-repo.
 export async function resolveRepoRootAsync(cwd: string): Promise<string | undefined> {
   try {
     const { stdout } = await execFileAsync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 15_000 });
-    return stdout.trim();
-  } catch {
-    return undefined;
+    return stdout.trim() || undefined;
+  } catch (error) {
+    const execError = error as { code?: unknown; stderr?: unknown };
+    const stderr = typeof execError.stderr === "string" ? execError.stderr : "";
+    if (/not a git repository/i.test(stderr) || execError.code === 128) return undefined;
+    throw new Error("Could not verify git repository (timeout/permission); check git access and retry.");
   }
 }
 

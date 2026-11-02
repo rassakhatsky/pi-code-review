@@ -94,6 +94,16 @@ describe("review feedback", () => {
     expect(summary).toContain("3 corrupt lines ignored");
   });
 
+  test("treats valid-JSON non-objects as corrupt without crashing", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-"));
+    for (let i = 0; i < 5; i++) appendReviewFeedback(repoRoot, "comment-analyzer", "fixed");
+    // Bare null/array/number lines are valid JSON but carry no lens signal.
+    appendFileSync(join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH), "null\n[]\n123\n");
+    const summary = readReviewFeedbackSummary(repoRoot);
+    expect(summary).toContain("comment-analyzer: 5/5 accepted");
+    expect(summary).toContain("3 corrupt lines ignored");
+  });
+
   test("keeps only the newest lens entries when the log exceeds the tail budget", () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-"));
     // 600 newer lens lines: the 500-entry tail budget keeps the newest 500.

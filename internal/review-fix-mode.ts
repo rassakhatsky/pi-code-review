@@ -109,7 +109,13 @@ export async function runReviewFixMode(
   // The report describes the pinned review HEAD. Refuse to fix when
   // the branch or local main moved since, so validated fixes never
   // land on code the report did not describe.
-  const fixRepoRoot = fixScope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
+  let fixRepoRoot: string | undefined;
+  try {
+    fixRepoRoot = fixScope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
+  } catch (error) {
+    ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning");
+    return;
+  }
   if (!fixRepoRoot) {
     ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "warning");
     return;

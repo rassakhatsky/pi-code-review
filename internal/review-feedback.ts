@@ -77,19 +77,24 @@ export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_
   // Scan newest-first and keep the recent lens entries: finding-level lines
   // must never consume the budget and evict older lens signal.
   const allLines = raw.split("\n");
-  const kept: { lens: string; outcome: string }[] = [];
+  const kept: { lens: string; outcome: ReviewFeedbackOutcome }[] = [];
   const scanStart = Math.max(0, allLines.length - MAX_FEEDBACK_SCAN_LINES);
   for (let i = allLines.length - 1; i >= scanStart && kept.length < MAX_FEEDBACK_TAIL_LINES; i--) {
     const trimmed = allLines[i]?.trim();
     if (!trimmed) continue;
     let parsed: Partial<ReviewFeedbackEntry>;
     try {
-      parsed = JSON.parse(trimmed) as Partial<ReviewFeedbackEntry>;
+      const rawParsed: unknown = JSON.parse(trimmed);
+      if (rawParsed === null || typeof rawParsed !== "object") {
+        skipped += 1;
+        continue;
+      }
+      parsed = rawParsed as Partial<ReviewFeedbackEntry>;
     } catch {
       skipped += 1;
       continue;
     }
-    if (typeof parsed.lens !== "string" || !isFeedbackOutcome(parsed.outcome ?? "")) {
+    if (typeof parsed.lens !== "string" || typeof parsed.outcome !== "string" || !isFeedbackOutcome(parsed.outcome)) {
       skipped += 1;
       continue;
     }
@@ -97,7 +102,7 @@ export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_
       findingEntries += 1;
       continue;
     }
-    kept.push({ lens: parsed.lens, outcome: parsed.outcome as string });
+    kept.push({ lens: parsed.lens, outcome: parsed.outcome });
   }
   for (const { lens, outcome } of kept) {
     const bucket = totals.get(lens) ?? { accepted: 0, total: 0 };
