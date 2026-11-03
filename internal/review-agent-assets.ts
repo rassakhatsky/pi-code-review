@@ -4,7 +4,7 @@ import { STALE_ATOMIC_TEMP_AGE_MS, sweepStaleTempFiles, writeAtomicFile } from "
 
 // Review-agent asset files (one job: safe file writes under the generated
 // agent directory). Extracted from the extension entry so the lifecycle
-// orchestrator stays lean; behavior is unchanged.
+// orchestrator stays lean; plus EEXIST-tolerant mkdir for concurrent first-reviews.
 export function assertReviewAgentPath(agentDir: string, filename: string): string {
   if (!filename || filename === "." || filename === ".." || filename.includes("/") || filename.includes("\\")) {
     throw new Error(`Invalid review agent asset name: ${filename}`);
