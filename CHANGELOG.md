@@ -9,6 +9,7 @@
 - Fix P10-003 (Medium): sanitize attacker-controlled filenames for prompt display (`\n`/controls → `�`, 200-char cap) in review scope, incremental lists, and shared reviewer context; `review_diff` still uses raw paths.
 - Fix P10-008 (Medium): apply the same filename display sanitizer to the `--fix` prompt (`Changed files:`), so a hostile name cannot forge fix directives next to per-fix commit instructions.
 - Fix P10-002 (Medium): single-line PR titles/branch/base refs (newlines → spaces, controls → `�`) and control-stripped PR bodies, so `--pr` metadata cannot forge prompt structure; bodies stay truncated at 5k chars.
+- Fix P10-001 (Medium): bind inline diff blocks to a per-review 64-bit token (`BEGIN/END COMMITTED DIFF <token>`, fenced ` ```diff`) so a pre-committed forgery without the token stays inert data; `review_diff` already isolates per-file content.
 
 ## 0.1.0
 
