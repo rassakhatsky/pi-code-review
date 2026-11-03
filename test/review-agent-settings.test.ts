@@ -227,7 +227,7 @@ describe("review agent settings", () => {
   });
 
   test("prefers environment over the settings file over the session", () => {
-    // shortcut: repo `model:` is never honored (P10-004); repo scope
+    // security: repo `model:` is never honored (P10-004); repo scope
     // supplies `thinking:` only, model comes from env or session.
     const file = { reviewer: { model: "file/model", thinking: "low" as const } };
     expect(resolveReviewAgentSettings({}, "high", "reviewer", file)).toEqual({

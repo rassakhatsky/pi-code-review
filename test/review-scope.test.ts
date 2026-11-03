@@ -266,7 +266,7 @@ describe("review scope changed files", () => {
       git("commit", "-m", "base");
       const sha0 = git("rev-parse", "HEAD");
       git("switch", "-c", "review-b");
-      // shortcut: attacker-controlled rendering flag, must not hide content.
+      // security: attacker-controlled rendering flag, must not hide content.
       writeFileSync(join(root, ".gitattributes"), "evil.ts -diff\n");
       writeFileSync(join(root, "evil.ts"), "BACKDOOR=1\n");
       git("add", ".gitattributes", "evil.ts");

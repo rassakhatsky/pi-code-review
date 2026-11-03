@@ -185,7 +185,7 @@ export async function runReviewFixMode(
   }
   // A fresh or compacted session has no report in model context;
   // refuse rather than let fix mode guess from the checklist alone.
-  // shortcut: never trust the persisted count alone — a lying `report`
+  // security: never trust the persisted count alone — a lying `report`
   // detail could otherwise suppress real blockers with "no findings".
   const lastReport = lastAssistantMessageBeforeLatestTodo(ctx);
   if (lastReport === undefined) {
@@ -312,7 +312,7 @@ export async function runReviewFixMode(
   const fixMessage = [
     "[pi-code-review] Apply review fixes.",
     `Branch ${fixScope.branch ?? "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
-    // shortcut: same display sanitizer as review prompts; fixer still edits raw paths.
+    // security: same display sanitizer as review prompts; fixer still edits raw paths.
     `Changed files: ${fixScope.changedFiles.map((file) => sanitizeReviewPathForPrompt(file)).join(", ")}.`,
     "Last published review report (authoritative; apply only fixes validated here):",
     fixReport,

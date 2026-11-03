@@ -10,7 +10,7 @@ export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 export const MAX_REVIEW_CHANGED_FILES_SHOWN = 50;
 
 export function truncatePrBodyForPrompt(body: string): string {
-  // shortcut: strip control smuggling before length-capping; newlines stay.
+  // security: strip control smuggling before length-capping; newlines stay.
   const clean = sanitizePromptMultiline(body);
   const chars = Array.from(clean);
   if (chars.length <= MAX_INLINE_PR_BODY_CHARS) return clean;
@@ -23,7 +23,7 @@ export function formatIncrementalFiles(files: readonly string[] | undefined): st
   // Bound the prompt like the 50-file changedFiles scope cap: one git spawn
   // per file per lens stalls very large branches, so name the first files
   // and count the rest instead of inlining hundreds of bullets.
-  // shortcut: hostile names are display-sanitized; tool paths stay raw.
+  // security: hostile names are display-sanitized; tool paths stay raw.
   const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES_SHOWN).map((file) => sanitizeReviewPathForPrompt(file));
   const rest = files.length - shown.length;
   const bullets = shown.map((file) => `- ${file}`).join("\n");

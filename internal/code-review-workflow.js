@@ -18,7 +18,7 @@ if (
   throw new Error("Invalid reviewer scope argument: changedFiles must be a non-empty array of non-empty strings.");
 }
 const changedFiles = changedFilesValue
-  // shortcut: display-sanitize hostile names so a newline cannot forge
+  // security: display-sanitize hostile names so a newline cannot forge
   // prompt structure in shared reviewer context; tool paths stay raw.
   // eslint-disable-next-line no-control-regex -- intentional control-char strip, see above.
   .map((file) => String(file).replace(/[\r\n\x00-\x1F\x7F]+/g, "\uFFFD").slice(0, 200))

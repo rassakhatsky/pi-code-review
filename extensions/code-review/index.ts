@@ -221,7 +221,7 @@ function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): 
 }
 
 function formatReviewScope(scope: ReviewScope, token?: string) {
-  // shortcut: hostile filenames are display-sanitized; review_diff keeps raw paths.
+  // security: hostile filenames are display-sanitized; review_diff keeps raw paths.
   const changedFiles = scope.changedFiles.length > 0
     ? scope.changedFiles.map((file) => `- ${sanitizeReviewPathForPrompt(file)}`).join("\n")
     : "(none)";
@@ -235,7 +235,7 @@ function formatReviewScope(scope: ReviewScope, token?: string) {
 
   return [
     "Resolved review scope (computed by the extension; do not rerun metadata commands):",
-    // shortcut: branch and PR metadata are attacker-shapeable; single-line it.
+    // security: branch and PR metadata are attacker-shapeable; single-line it.
     `Branch: ${scope.branch ? sanitizePromptSingleLine(scope.branch, 200) : "(detached HEAD)"}`,
     `Local main SHA: ${scope.mainSha}`,
     `HEAD SHA: ${scope.headSha}`,
@@ -291,7 +291,7 @@ function reviewCorrelationMarker(generation: string) {
 }
 
 function buildReviewMessage(agentDir: string, details: string, scope: ReviewScope, generation: string) {
-  // shortcut: per-review token makes END markers unforgeable — the attacker
+  // security: per-review token makes END markers unforgeable — the attacker
   // commits before the token exists, so a forged terminator cannot match.
   const token = reviewPromptToken(generation);
   return [

@@ -286,8 +286,7 @@ export function invalidateReviewTodoState(state: ReviewTodoState, now = Date.now
  * Preserve blocked and skipped rows as before.
  */
 export function completeSuccessfulReviewTodoState(state: ReviewTodoState, now = Date.now()): ReviewTodoState {
-  // shortcut: only scope/diff auto-complete; guidance needs explicit model action,
-  // upgrade to full explicit setup when reviewers must prove every step.
+  // shortcut: only scope/diff auto-complete, upgrade to full explicit setup when reviewers must prove every step.
   const IMPLICIT_SETUP_IDS = new Set(["scope", "diff"]);
   const hasUnresolvedImplicitRows = state.items.some((item) =>
     IMPLICIT_SETUP_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress"),

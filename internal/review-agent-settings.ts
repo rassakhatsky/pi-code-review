@@ -168,7 +168,7 @@ export function reviewSettingsSource(
   file: ReviewSettingsFile | undefined,
 ): ReviewSettingsSource {
   if (hasReviewEnvOverrides(env)) return "env";
-  // shortcut: repo `model:` is untrusted routing and is never honored
+  // security: repo `model:` is untrusted routing and is never honored
   // (P10-004), so only repo `thinking:` counts as a repo source.
   if (file?.reviewer?.thinking !== undefined || file?.light?.thinking !== undefined) return "repo";
   return "session";
@@ -183,7 +183,7 @@ export function resolveReviewAgentSettings(
   const modelEnv = tier === "light" ? LIGHT_MODEL_ENV : REVIEWER_MODEL_ENV;
   const thinkingEnv = tier === "light" ? LIGHT_THINKING_ENV : REVIEWER_THINKING_ENV;
   const tierFile = tier === "light" ? file?.light : file?.reviewer;
-  // shortcut: never honor repo `model:` — an untrusted checkout could pin
+  // security: never honor repo `model:` — an untrusted checkout could pin
   // the reviewer to a weak/biased/costly model. Model comes from env or
   // session only; repo scope supplies `thinking:` alone.
   return {
