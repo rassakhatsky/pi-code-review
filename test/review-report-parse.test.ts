@@ -51,6 +51,8 @@ describe("review report parse", () => {
     expect(publishedReviewFindingsCount(report("No issues."))).toBe(0);
     expect(publishedReviewFindingsCount(report("No findings."))).toBe(0);
     expect(publishedReviewFindingsCount(report("None."))).toBe(0);
+    expect(publishedReviewFindingsCount(report("None"))).toBe(0);
+    expect(publishedReviewFindingsCount(report("None of the candidates were reviewed"))).toBeUndefined();
     expect(publishedReviewFindingsCount("## Findings\n\nOnly prose.")).toBeUndefined();
     expect(publishedReviewFindingsCount("## Code overview\nnothing")).toBeUndefined();
   });
