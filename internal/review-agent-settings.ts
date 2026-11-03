@@ -90,7 +90,10 @@ function normalizeFileTierSettings(value: unknown): ReviewTierFileSettings | und
     const thinking = normalizeReviewThinking(record.thinking);
     if (thinking) settings.thinking = thinking;
   }
-  return settings.model !== undefined || settings.thinking !== undefined ? settings : undefined;
+  // Keep an explicit-but-empty tier as an "asked" marker so first-run setup
+  // never re-prompts for a tier whose choice was "follow the session".
+  // Harmless: resolve honors `thinking:` only and ignores `model:`.
+  return settings;
 }
 
 export function readReviewSettingsFile(repoRoot: string): ReviewSettingsFile | undefined {

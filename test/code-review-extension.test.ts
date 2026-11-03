@@ -2161,7 +2161,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 3/13",
+      text: "review ! 2/13",
     });
   });
 
@@ -2511,7 +2511,7 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      const selectAnswers: Array<string | undefined> = ["Session model (inherit)", "Follow session (/thinking)"];
+      const selectAnswers: Array<string | undefined> = ["Follow session (/thinking)"];
       let selectCalls = 0;
       context.ui.select = async () => {
         selectCalls += 1;
@@ -2520,13 +2520,13 @@ describe("code review extension foreground lifecycle", () => {
       context.ui.confirm = async () => true;
       await startReviewTurn(harness, "code-review", "", context);
 
-      expect(selectCalls).toBe(2);
+      expect(selectCalls).toBe(1);
       const settingsPath = join(repoRoot, ".pi", "code-review-settings.json");
       expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
-        reviewer: { model: "inherit" },
-        light: { model: "inherit" },
+        reviewer: {},
+        light: {},
       });
-      // security: repo `model:` is ignored, so routing falls back to session.
+      // No model is prompted for or saved; routing falls back to session.
       expect(harness.notifications.some(({ message }) =>
         message.includes("Review models (the session): all lenses inherit / off."),
       )).toBe(true);
@@ -2570,24 +2570,23 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      const selectAnswers: Array<string | undefined> = ["Type a model id…", "low"];
+      const selectAnswers: Array<string | undefined> = ["low"];
       let selectCalls = 0;
       context.ui.select = async () => {
         selectCalls += 1;
         return selectAnswers.shift();
       };
-      context.ui.input = async () => "cheap/model";
       context.ui.confirm = async () => {
         throw new Error("A single missing tier must not ask to share settings.");
       };
       await startReviewTurn(harness, "code-review", "--only code-simplifier", context);
 
-      expect(selectCalls).toBe(2);
+      expect(selectCalls).toBe(1);
       const settingsPath = join(repoRoot, ".pi", "code-review-settings.json");
       expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
-        light: { model: "cheap/model", thinking: "low" },
+        light: { thinking: "low" },
       });
-      // security: repo `model:` ignored, `thinking:` still honored.
+      // Only `thinking:` is saved; the model always resolves from env or session.
       expect(harness.notifications.some(({ message }) =>
         message.includes("Review models (.pi/code-review-settings.json): reviewer inherit / off, light inherit / low."),
       )).toBe(true);
@@ -4701,7 +4700,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 2/13",
+      text: "review ! 1/13",
     });
     expect(harness.activeTools()).toEqual(["bash"]);
 
@@ -4711,7 +4710,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 2/13",
+      text: "review ! 1/13",
     });
   });
 

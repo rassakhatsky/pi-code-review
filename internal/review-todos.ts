@@ -97,6 +97,7 @@ type ReviewAgentNameTuple = readonly [
   "scale-lean-reviewer",
 ];
 
+// SAFETY: reviewerKeys is package-owned config; its shape is pinned by the reviewer-consistency test.
 export const REVIEW_AGENT_NAMES = reviewerConfig.reviewerKeys as unknown as ReviewAgentNameTuple;
 
 export type ReviewAgentName = (typeof REVIEW_AGENT_NAMES)[number];
@@ -276,17 +277,18 @@ export function invalidateReviewTodoState(state: ReviewTodoState, now = Date.now
 
 /**
  * Treat a cleanly finished review turn as completion of the extension-provided
- * setup work the model did not explicitly update. Only scope and diff are
- * implicit: the extension already froze the scope, so re-marking them is safe.
- * Guidance stays explicit: the model must show it read AGENTS.md, otherwise the
- * terminal state reports incomplete coverage. Reviewer, validate, checks, and
- * report rows are never auto-completed: a lens the model did not explicitly
- * finish stays pending so the terminal state reports incomplete coverage.
+ * setup work the model did not explicitly update. Only scope is implicit:
+ * the extension already froze the scope, so re-marking it is safe. Diff and
+ * guidance stay explicit: the model must show it inspected the committed
+ * diff and read AGENTS.md, otherwise the terminal state reports incomplete
+ * coverage. Reviewer, validate, checks, and report rows are never
+ * auto-completed: a lens the model did not explicitly finish stays pending so
+ * the terminal state reports incomplete coverage.
  * Preserve blocked and skipped rows as before.
  */
 export function completeSuccessfulReviewTodoState(state: ReviewTodoState, now = Date.now()): ReviewTodoState {
-  // shortcut: only scope/diff auto-complete, upgrade to full explicit setup when reviewers must prove every step.
-  const IMPLICIT_SETUP_IDS = new Set(["scope", "diff"]);
+  // shortcut: scope alone auto-completes, upgrade to full explicit setup when reviewers must prove every step.
+  const IMPLICIT_SETUP_IDS = new Set(["scope"]);
   const hasUnresolvedImplicitRows = state.items.some((item) =>
     IMPLICIT_SETUP_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress"),
   );
@@ -478,6 +480,7 @@ export function restoreReviewTodoStateResult(ctx: ExtensionContext): ReviewTodoR
   let latestMatchingIndex = -1;
 
   for (let index = entries.length - 1; index >= 0; index -= 1) {
+    // SAFETY: session entries are untyped at the boundary; narrowed by the type/customType checks below.
     const entry = entries[index] as unknown as { type?: string; customType?: string; data?: unknown };
     if (entry.type === "custom" && entry.customType === REVIEW_TODO_ENTRY) {
       latestMatchingIndex = index;
@@ -487,6 +490,7 @@ export function restoreReviewTodoStateResult(ctx: ExtensionContext): ReviewTodoR
 
   if (latestMatchingIndex < 0) return { kind: "missing" };
 
+  // SAFETY: untyped session entry; data is validated by parseReviewTodoState before use.
   const latestEntry = entries[latestMatchingIndex] as unknown as { data?: unknown };
   const latestState = parseReviewTodoState(latestEntry.data);
   if (latestState && reviewTodoItemsAreCanonical(latestState)) {
@@ -514,6 +518,7 @@ export function restoreReviewTodoStateResult(ctx: ExtensionContext): ReviewTodoR
   // branch point. Never revive an older active review with a stale pinned
   // scope; use an older state only to record a terminal invalidation.
   for (let index = latestMatchingIndex - 1; index >= 0; index -= 1) {
+    // SAFETY: session entries are untyped at the boundary; narrowed by the type/customType checks below.
     const entry = entries[index] as unknown as { type?: string; customType?: string; data?: unknown };
     if (entry.type !== "custom" || entry.customType !== REVIEW_TODO_ENTRY) continue;
 

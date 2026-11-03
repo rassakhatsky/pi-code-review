@@ -129,9 +129,9 @@ Re-runs on an unchanged committed diff are skipped: if a completed full review a
 
 ### Reviewer model and thinking level
 
-First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (including `--only`) prompts for that tier's model and thinking level, saves them to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`, same as the feedback log), and never asks again. Delete that file to get prompted again. Cancelling the prompt runs the review on the session model instead and asks again next time. There is no per-run confirmation and no slash-command flag for models.
+First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (including `--only`) prompts for that tier's thinking level, saves it to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`, same as the feedback log), and never asks again. The reviewer model is never prompted for and never read from the saved file: it resolves from `PI_REVIEW_*` environment variables or the session model, because a repo file is untrusted routing. Delete that file to get prompted again. Cancelling the prompt runs the review on the session thinking level instead and asks again next time. There is no per-run confirmation and no slash-command flag for models.
 
-Every run prints one line saying what the reviewers use and where it came from, for example `Review models (.pi/code-review-settings.json): reviewer anthropic/claude-opus-4-6 / xhigh, light github-copilot/gpt-5.1-mini / low.`
+Every run prints one line saying what the reviewers use and where it came from, for example `Review models (.pi/code-review-settings.json): reviewer inherit / xhigh, light inherit / low.`
 
 The seven lenses are split into two tiers, so you can spend a strong model on bug-finding and a cheap one on guidance:
 

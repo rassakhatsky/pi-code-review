@@ -222,7 +222,9 @@ describe("review agent settings", () => {
     writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "{not json");
     expect(readReviewSettingsFile(repoRoot)).toBeUndefined();
     writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify({ reviewer: { model: "  ", thinking: "bogus" } }));
-    expect(readReviewSettingsFile(repoRoot)).toBeUndefined();
+    // No usable settings survive, but the explicit tier stays a valid empty
+    // marker; the bogus thinking level still flags the tier for re-prompt.
+    expect(readReviewSettingsFile(repoRoot)).toEqual({ reviewer: {} });
     expect(findInvalidReviewFileThinking(repoRoot)).toEqual(["reviewer"]);
   });
 

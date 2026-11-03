@@ -39,21 +39,54 @@ describe("review model setup", () => {
       ui: {
         select: async (title: string, _options: string[]) => {
           selected.push(title);
-          if (title.endsWith("model")) return "Session model (inherit)";
           return "low";
         },
         confirm: async () => false,
         notify: () => {},
-        input: async () => undefined,
       },
     } as unknown as ExtensionContext;
 
     await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
 
-    expect(selected.length).toBeGreaterThan(0);
+    // Setup asks for the thinking level only; the model is never prompted for.
+    expect(selected).toEqual(["Reviewer lenses thinking level"]);
     const raw = readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8");
     expect(raw).not.toContain("bogus-level");
-    expect(JSON.parse(raw)).toEqual({ reviewer: { model: "inherit", thinking: "low" } });
+    expect(JSON.parse(raw)).toEqual({ reviewer: { thinking: "low" } });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("stores a follow-session choice without re-prompting", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+
+    const ctx = {
+      hasUI: true,
+      ui: {
+        select: async () => "Follow session (/thinking)",
+        confirm: async () => false,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: {},
+    });
+
+    const quiet = {
+      hasUI: true,
+      ui: {
+        select: async () => {
+          throw new Error("Setup must not prompt for a tier already asked about.");
+        },
+        confirm: async () => {
+          throw new Error("Setup must not prompt for a tier already asked about.");
+        },
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    await ensureReviewModelSetup(quiet, repoRoot, ["reviewer"], undefined);
     rmSync(repoRoot, { recursive: true, force: true });
   });
 });
