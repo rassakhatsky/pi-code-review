@@ -10,7 +10,7 @@ import { sanitizePromptSingleLine, sanitizeReviewPathForPrompt } from "./review-
 export const COMMAND_MARKER = "[pi-code-review]";
 export const REVIEW_WORKFLOW_VERSION = "2026-09-24T16:11:10Z";
 
-export function formatReviewScope(scope: ReviewScope, token?: string) {
+export function formatReviewScope(scope: ReviewScope, token: string) {
   // security: hostile filenames are display-sanitized; review_diff keeps raw paths.
   const changedFiles = scope.changedFiles.length > 0
     ? scope.changedFiles.map((file) => `- ${sanitizeReviewPathForPrompt(file)}`).join("\n")
@@ -18,7 +18,7 @@ export function formatReviewScope(scope: ReviewScope, token?: string) {
   // Per-review token: only the matching END marker ends the block. An
   // attacker committing before the review cannot guess the 64-bit token,
   // so forged `END COMMITTED DIFF` lines stay inert data inside the fence.
-  const marker = token ?? "unpinned";
+  const marker = token;
   const inlineDiff = scope.committedDiff === undefined
     ? "The diff is intentionally not inlined. Use the review_diff tool once per changed file; do not invoke git diff through Bash."
     : scope.committedDiff || "(empty)";

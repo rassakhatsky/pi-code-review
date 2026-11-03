@@ -226,6 +226,27 @@ function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): 
 
 
 
+function reviewGenerationForState(state: ReviewTodoState | undefined) {
+  // Stateless identity: hoisted to module scope so the extension closure
+  // only keeps stateful orchestration.
+  if (!state) return undefined;
+  if (typeof state.generation === "string" && state.generation.trim().length > 0) return state.generation.trim();
+  const scope = state.scope;
+  return [
+    "legacy",
+    state.startedAt,
+    state.mode,
+    state.agent ?? "",
+    scope?.mainSha ?? "",
+    scope?.headSha ?? "",
+    ...(scope?.changedFiles ?? []),
+  ].join("\u0000");
+}
+
+function removeReviewOnlyTools(tools: readonly string[]) {
+  return tools.filter((name) => !REVIEW_ONLY_TOOL_NAMES.has(name));
+}
+
 function renderReviewScopeGuardBridge(scopeGuardPath: string, scope: ReviewDiffScope) {
   const scopeGuardModuleUrl = pathToFileURL(scopeGuardPath).href;
   return [
@@ -306,21 +327,6 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   let reviewWorkflowRetryCount = 0;
   let reviewWorkflowRetryEligible = false;
   let pendingReviewTodoPersistence: PendingReviewTodoPersistence | undefined;
-
-  const reviewGenerationForState = (state: ReviewTodoState | undefined) => {
-    if (!state) return undefined;
-    if (typeof state.generation === "string" && state.generation.trim().length > 0) return state.generation.trim();
-    const scope = state.scope;
-    return [
-      "legacy",
-      state.startedAt,
-      state.mode,
-      state.agent ?? "",
-      scope?.mainSha ?? "",
-      scope?.headSha ?? "",
-      ...(scope?.changedFiles ?? []),
-    ].join("\u0000");
-  };
 
   const pruneStaleReviewAgentDirectories = (state: ReviewTodoState | undefined) => {
     const repoRoot = state?.scope?.repoRoot;
@@ -641,9 +647,6 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (pending.finalize) releaseReviewTodo();
     return true;
   };
-
-  const removeReviewOnlyTools = (tools: readonly string[]) =>
-    tools.filter((name) => !REVIEW_ONLY_TOOL_NAMES.has(name));
 
   const activateReviewTools = () => {
     if (reviewToolsBefore === undefined) {
@@ -1098,6 +1101,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
     try {
       // Declared return type is void; the runtime may still hand back a promise.
+      // SAFETY: the cast only probes for a thenable (`typeof dispatch?.then`) and never assumes one; a void return stays undefined.
       const dispatch = pi.sendUserMessage(retryMessage) as unknown as Promise<void> | undefined;
       scheduleReviewPromptDispatchTimeout(ctx, generation);
       if (typeof dispatch?.then === "function") {
@@ -1547,6 +1551,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         try {
           // Reviewer fan-out is intentionally foreground-only. The review
           // prompt is claimed by the matching before_agent_start event.
+          // SAFETY: the cast only probes for a thenable (`typeof dispatch?.then`) and never assumes one; a void return stays undefined.
           const dispatch = pi.sendUserMessage(preparedReview.message) as unknown as Promise<void> | undefined;
           // Pi 1.0.2 can discard this dispatch promise in both its
           // ExtensionAPI wrapper and bound runtime action. That runtime has no

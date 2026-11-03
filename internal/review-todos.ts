@@ -127,8 +127,6 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export { truncateTextByCodePoints, truncateWithSeparatorBackup } from "./review-text.js";
-
 function cloneItems(items: readonly ReviewTodoItem[]): ReviewTodoItem[] {
   return items.map((item) => ({ ...item }));
 }
@@ -144,7 +142,7 @@ function cloneReviewTodoScope(scope: ReviewTodoScope): ReviewTodoScope {
   };
 }
 
-function isReviewAgentName(value: unknown): value is ReviewAgentName {
+export function isReviewAgentName(value: unknown): value is ReviewAgentName {
   return typeof value === "string" && (REVIEW_AGENT_NAMES as readonly string[]).includes(value);
 }
 

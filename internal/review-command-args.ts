@@ -1,4 +1,4 @@
-import { REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoMode } from "./review-todos.js";
+import { isReviewAgentName, REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoMode } from "./review-todos.js";
 
 export const REVIEW_COMMAND_AGENT_NAMES = REVIEW_AGENT_NAMES;
 export type { ReviewAgentName };
@@ -18,10 +18,6 @@ export type ParsedReviewCommand =
     mode: ReviewTodoMode;
     agent?: ReviewAgentName;
   };
-
-function isReviewAgentName(value: string): value is ReviewAgentName {
-  return (REVIEW_COMMAND_AGENT_NAMES as readonly string[]).includes(value);
-}
 
 // Pure command-line parsing for /code-review, extracted from the extension
 // handler so arg rules can be unit-tested without a Pi harness.
