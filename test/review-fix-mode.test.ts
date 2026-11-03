@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runReviewFixMode } from "../internal/review-fix-mode.ts";
+import { runReviewFixMode, shouldClearStaleFixBlock } from "../internal/review-fix-mode.ts";
 import type { ReviewTodoState } from "../internal/review-todos.ts";
 
 function initRepo() {
@@ -422,5 +422,15 @@ describe("review fix mode baseline guard", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("stale fix-block reaper", () => {
+  test("only clears an idle dispatch at the bound; busy keeps polling", () => {
+    expect(shouldClearStaleFixBlock(0, true)).toBe(false);
+    expect(shouldClearStaleFixBlock(29_999, true)).toBe(false);
+    expect(shouldClearStaleFixBlock(30_000, true)).toBe(true);
+    expect(shouldClearStaleFixBlock(30_000, false)).toBe(false);
+    expect(shouldClearStaleFixBlock(60_000, false)).toBe(false);
   });
 });

@@ -123,6 +123,11 @@ function buildTruncatedFixReport(report: string): { text: string; keptEntries: n
   };
 }
 
+export function shouldClearStaleFixBlock(elapsedMs: number, isIdle: boolean): boolean {
+  if (elapsedMs < REVIEW_FIX_DISPATCH_MAX_SETTLEMENT_MS) return false;
+  return isIdle;
+}
+
 export function assistantMessageText(message: Record<string, unknown> | undefined): string | undefined {
   const content = message?.content;
   if (typeof content === "string") return content;
@@ -369,7 +374,8 @@ export async function runReviewFixMode(
         if (Date.now() - startedAt >= REVIEW_FIX_DISPATCH_MAX_SETTLEMENT_MS) {
           // Bound expiry only clears a stale idle block. A busy agent may
           // be a running fix turn, so keep polling until settlement clears it.
-          if (typeof ctx.isIdle !== "function" || ctx.isIdle()) {
+          const isIdle = typeof ctx.isIdle !== "function" || ctx.isIdle();
+          if (shouldClearStaleFixBlock(Date.now() - startedAt, isIdle)) {
             onFixDispatch?.(false);
             return;
           }
