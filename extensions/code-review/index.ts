@@ -509,15 +509,12 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           // The diff alone never names the new files when it is too large to
           // inline, so list them separately; a missing list falls back to the
           // generic wording rather than failing the re-review.
-          let incrementalFiles: readonly string[] | undefined;
-          let incrementalFilesTotal: number | undefined;
+          let incrementalFileList: { files: readonly string[]; total: number } | undefined;
           try {
-            const incrementalList = await collectChangedFileList(repoRoot, previousScope.headSha, scope.headSha);
-            incrementalFiles = incrementalList.files;
-            incrementalFilesTotal = incrementalList.total;
+            incrementalFileList = await collectChangedFileList(repoRoot, previousScope.headSha, scope.headSha);
           } catch (error) {
             ctx.ui.notify(`Incremental file list failed (${error instanceof Error ? error.message : String(error)}); using generic wording.`, "warning");
-            incrementalFiles = undefined;
+            incrementalFileList = undefined;
           }
           scope = {
             ...scope,
@@ -525,8 +522,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             lastReviewedHead: previousScope.headSha,
             incrementalDiff: incremental.committedDiff,
             incrementalDiffBytes: incremental.committedDiffBytes,
-            ...(incrementalFiles !== undefined ? { incrementalFiles, incrementalFilesTotal } : {}),
           };
+          if (incrementalFileList !== undefined) scope.incrementalFileList = incrementalFileList;
         } catch (error) {
           ctx.ui.notify(`Incremental diff failed (${error instanceof Error ? error.message : String(error)}); falling back to full review.`, "warning");
         }

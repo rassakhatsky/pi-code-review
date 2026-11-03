@@ -17,9 +17,9 @@ export function truncatePrBodyForPrompt(body: string): string {
   return `${truncateTextByCodePoints(clean, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${chars.length} chars)`;
 }
 
-export function formatIncrementalFiles(files: readonly string[] | undefined, total?: number): string {
-  if (files === undefined) return "files changed by the new commits";
-  const count = total ?? files.length;
+export function formatIncrementalFiles(list: { files: readonly string[]; total: number } | undefined): string {
+  if (list === undefined) return "files changed by the new commits";
+  const { files, total: count } = list;
   if (files.length === 0 && count === 0) return "files changed by the new commits (empty range)";
   // Bound the prompt like the 50-file changedFiles scope cap: one git spawn
   // per file per lens stalls very large branches, so name the first files
@@ -55,8 +55,7 @@ export type ReviewScope = Omit<ReviewTodoScope, "repoRoot" | "branch" | "mergeBa
   lastReviewedHead?: string;
   incrementalDiff?: string;
   incrementalDiffBytes?: number;
-  incrementalFiles?: readonly string[];
-  incrementalFilesTotal?: number;
+  incrementalFileList?: { files: readonly string[]; total: number };
   prNumber?: number;
   prTitle?: string;
   prBody?: string;

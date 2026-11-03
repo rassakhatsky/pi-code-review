@@ -292,7 +292,7 @@ describe("review scope changed files", () => {
       expect(total).toBe(60);
       expect(files[0]).toBe("new-0.txt");
       // Wire-through: collect output into the prompt formatter keeps +10.
-      expect(formatIncrementalFiles(files, total)).toContain("(+10 more)");
+      expect(formatIncrementalFiles({ files, total })).toContain("(+10 more)");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
