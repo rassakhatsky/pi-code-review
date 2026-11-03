@@ -34,7 +34,7 @@ export function publishedReviewFindingsCount(text: string): number | undefined {
   // ("No blocking issues.", "No issues", "None") without trailing "found".
   // Anchored to a standalone line/sentence so prose containing "none"
   // (e.g. "None of the candidates...") cannot false-zero.
-  if (/^\s*(?:none\.?\s*$|no\s+(?:blocking\s+|non-blocking\s+)?(?:issues?|findings?)(?:\s+found)?(?:\.\s*|\s*$))/im.test(section)) return 0;
+  if (/^\s*[`"'*_>#\s-]*(?:none\.?\s*$|no\s+(?:blocking\s+|non-blocking\s+)?(?:issues?|findings?)(?:\s+found)?(?:\.\s*|\s*$))/im.test(section)) return 0;
   return undefined;
 }
 
