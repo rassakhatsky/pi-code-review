@@ -17,7 +17,6 @@
     // Each "off" below is removed by its fix group; only the deferred
     // unicorn trio at the end has no group (mutation-semantics review and
     // an ES2023 lib bump are still open).
-    "typescript/no-useless-default-assignment": "off",
     "typescript/unbound-method": "off",
     "preserve-caught-error": "deny",
     "no-shadow": "deny",
