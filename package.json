@@ -34,7 +34,7 @@
     "typebox": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.0.2",
+    "@earendil-works/pi-coding-agent": "1.4.0",
     "@types/node": "^26.6.6",
     "oxlint": "^1.91.0",
     "oxlint-tsgolint": "^7.0.2005",
