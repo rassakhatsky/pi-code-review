@@ -208,9 +208,7 @@ export function reviewWorkflowScopeDiagnostic(
     && changedFilesMatch
   ) return undefined;
 
-  const receivedChangedFiles = Array.isArray(changedFiles)
-    ? JSON.stringify(changedFiles)
-    : diagnosticText(changedFiles) ?? "(missing)";
+  const receivedChangedFiles = diagnosticText(changedFiles) ?? "(missing)";
   return [
     "Reviewer workflow arguments did not match the frozen review scope.",
     `Expected branch=${scope.branch}, mergeBase=${scope.mergeBase}, head=${scope.headSha}, changedFiles=${JSON.stringify(scope.changedFiles)};`,
