@@ -135,6 +135,15 @@ describe("review todo persistence", () => {
     expect(reviewFindingsCount(kept.state)).toBe(0);
   });
 
+  test("blocks a claimed count when the Findings header is unparsable", () => {
+    const state = createReviewTodoState("full", undefined, scope, 123);
+    const completed = applyReviewTodoAction(state, { action: "complete", id: "report", detail: "0" }, 124);
+    if (completed.error) throw new Error(completed.message);
+    const blocked = correctPublishedReportTodoCount(completed.state, "## Findings\n\n3 findings (1 blocking)", 125);
+    expect(blocked.corrected).toBe(true);
+    expect(blocked.state.items.find((item) => item.id === "report")?.status).toBe("blocked");
+  });
+
   test("reports malformed persisted scopes instead of treating them as missing", () => {
     const state = createReviewTodoState("full", undefined, scope, 123);
     for (const changedFiles of [[], [""], ["  "]]) {

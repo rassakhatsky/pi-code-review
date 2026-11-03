@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import reviewerConfig from "./review-reviewer-config.json" with { type: "json" };
-import { publishedReviewFindingsCount } from "./review-report-parse.js";
+import { findPublishedReviewFindingsHeader, publishedReviewFindingsCount } from "./review-report-parse.js";
 import { truncateTextByCodePoints } from "./review-text.js";
 
 export const REVIEW_TODO_TOOL_NAME = "review_todo";
@@ -673,7 +673,23 @@ export function correctPublishedReportTodoCount(
   // which would otherwise persist into the stored findings count and the
   // next unchanged-diff skip message.
   const textCount = reportText === undefined ? undefined : publishedReviewFindingsCount(reportText);
-  if (textCount === undefined) return { state, corrected: false };
+  if (textCount === undefined) {
+    // Fail-closed like fix mode: a Findings header with an unparsable count
+    // leaves a claimed checklist count unconfirmed, so block rather than
+    // persist a possibly-lying zero into the next skip message. Text with
+    // no Findings header still keeps the row (nothing to confirm against).
+    if (
+      reportText !== undefined
+      && findPublishedReviewFindingsHeader(reportText) !== null
+      && report.status === "completed"
+      && reviewFindingsCount(state) !== undefined
+    ) {
+      const blocked = applyReviewTodoAction(state, { action: "block", id: "report", detail: "Report Findings count could not be parsed; rerun /code-review." }, now);
+      if (blocked.error) return { state, corrected: false };
+      return { state: blocked.state, corrected: true };
+    }
+    return { state, corrected: false };
+  }
   if (report.status === "completed" && reviewFindingsCount(state) === textCount) return { state, corrected: false };
   const completed = applyReviewTodoAction(state, { action: "complete", id: "report", detail: String(textCount) }, now);
   if (completed.error) return { state, corrected: false };
