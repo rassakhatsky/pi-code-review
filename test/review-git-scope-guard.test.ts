@@ -372,6 +372,7 @@ describe("review Git scope guard", () => {
   test("accepts equivalent review_diff path spellings", () => {
     expect(normalizeReviewDiffPath("./allowed.txt")).toBe("allowed.txt");
     expect(normalizeReviewDiffPath("nested//file.ts")).toBe("nested/file.ts");
+    expect(normalizeReviewDiffPath("a/./b.txt")).toBe("a/b.txt");
     expect(normalizeReviewDiffPath("  allowed.txt  ")).toBe("allowed.txt");
     expect(normalizeReviewDiffPath("../outside.txt")).toBeUndefined();
     expect(normalizeReviewDiffPath("/absolute.txt")).toBeUndefined();

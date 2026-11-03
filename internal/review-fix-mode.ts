@@ -207,6 +207,13 @@ export async function runReviewFixMode(
   // Single source of truth is the report text the fixer sees. Re-derive
   // the count and refuse to let a mismatched checklist count drive branches.
   const textFindingsCount = publishedReviewFindingsCount(lastReport);
+  if (textFindingsCount === undefined && completed.findingsCount !== undefined && findPublishedReviewFindingsHeader(lastReport) !== null) {
+    // A Findings header with an unparsable count leaves a claimed checklist
+    // count unconfirmed: it may be lying, so stop instead of letting it pick
+    // the fix/optional branch. A fully unknown count still proceeds below.
+    ctx.ui.notify("Review report Findings count could not be parsed; rerun /code-review before --fix.", "warning");
+    return;
+  }
   if (textFindingsCount !== undefined && textFindingsCount !== completed.findingsCount) {
     ctx.ui.notify(
       `Review findings count mismatch (checklist says ${completed.findingsCount ?? "unknown"}, report text has ${textFindingsCount}); using the report text.`,

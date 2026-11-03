@@ -271,8 +271,11 @@ export function normalizeReviewDiffPath(raw: unknown): string | undefined {
   const path = trimmed.replace(/^(?:\.\/)+/, "").replace(/\/+/g, "/");
   if (path.length === 0 || path.startsWith("/")) return undefined;
   const segments = path.split("/");
-  if (segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")) return undefined;
-  return path;
+  if (segments.some((segment) => segment.length === 0 || segment === "..")) return undefined;
+  // Single-dot segments are valid git spelling, not escapes: resolve them.
+  const resolved = segments.filter((segment) => segment !== ".");
+  if (resolved.length === 0) return undefined;
+  return resolved.join("/");
 }
 
 async function runReviewGit(cwd: string, args: string[]) {

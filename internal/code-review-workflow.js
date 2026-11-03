@@ -21,7 +21,7 @@ const changedFiles = changedFilesValue
   // security: display-sanitize hostile names so a newline cannot forge
   // prompt structure in shared reviewer context; tool paths stay raw.
   // eslint-disable-next-line no-control-regex -- intentional control-char strip, see above.
-  .map((file) => String(file).replace(/[\r\n\x00-\x1F\x7F]+/g, "\uFFFD").slice(0, 200))
+  .map((file) => Array.from(String(file).replace(/[\r\n\x00-\x1F\x7F]+/g, "\uFFFD")).slice(0, 200).join(""))
   .join(String.fromCharCode(10));
 const diffDelivery = requiredScopeString("diffDelivery");
 const summary = requiredScopeString("summary");

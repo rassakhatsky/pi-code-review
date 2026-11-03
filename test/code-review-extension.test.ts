@@ -1533,8 +1533,14 @@ describe("code review extension foreground lifecycle", () => {
     // remaining budget after the overview keeps the prompt near the 8KB
     // cap instead of ~10KB over it.
     const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 2);
+    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    // An unparsed report stops when the checklist claims a count the text
+    // cannot confirm, so size the prompt with a fully unknown count.
+    const completed = finalizeReviewTodoState({
+      ...base,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
     const longReport = `## Code overview\n${"o".repeat(1500)}\n\n## Findings\nUnparseable prose without entries ${"z".repeat(9000)}`;
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
@@ -3590,6 +3596,31 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
     expect(harness.activeTools()).toEqual(["bash"]);
   }, REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS + 2_000);
+
+  test("fails closed when the agent stays busy past settlement", async () => {
+    const { repoRoot } = createReviewRepository();
+    let idle = true;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness, undefined, () => idle);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    idle = false;
+    await finishReviewTurn(harness, context, [{
+      role: "assistant",
+      stopReason: "error",
+      errorMessage: "provider unavailable",
+    }], false);
+
+    await new Promise((resolve) => setTimeout(resolve, REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS + 1_000));
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("stayed busy past the settlement grace period"),
+    });
+    expect(harness.activeTools()).toEqual(["bash"]);
+  }, REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS + 3_000);
 
   test("fails closed for truncated and unexpected terminal reasons", async () => {
     const cases: Array<{ messages: unknown[]; diagnostic: string }> = [

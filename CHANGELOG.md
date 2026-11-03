@@ -37,6 +37,8 @@
 - Single-lens runs (`--quick`/`--only`) write only the selected reviewer agent file instead of all seven.
 - `review_diff` cache now caps total retained bytes (~5MB, oldest-first) in addition to the entry count.
 - The routing notice prints only after the review scope prepares, so failed runs show just the error; scope resolution reuses the setup branch instead of spawning `git branch --show-current` twice.
+- `review_diff` accepts single-dot path spellings (`a/./b` resolves to `a/b`); parent escapes still fail closed.
+- A review agent that stays busy past the settlement grace period now fails closed with a terminal error instead of polling forever.
 
 ## 0.1.0
 

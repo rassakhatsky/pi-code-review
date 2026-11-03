@@ -619,7 +619,7 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
       return undefined;
     }
     const hasDetail = Object.prototype.hasOwnProperty.call(item, "detail");
-    if (hasDetail && (typeof item.detail !== "string" || item.detail.length > MAX_TUI_DETAIL_CHARS)) return undefined;
+    if (hasDetail && (typeof item.detail !== "string" || Array.from(item.detail).length > MAX_TUI_DETAIL_CHARS)) return undefined;
     items.push({
       id: item.id,
       label: item.label,

@@ -166,6 +166,18 @@ describe("review todo persistence", () => {
     }
   });
 
+  test("round-trips emoji-heavy details through truncate and restore", () => {
+    const state = createReviewTodoState("full", undefined, scope, 123);
+    // 300 emoji are 300 code points but 600 UTF-16 units: truncate keeps the
+    // detail, so restore must accept it too.
+    const blocked = recordReviewTodoFailure(state, "code-reviewer", "\uD83D\uDE42".repeat(300), 124);
+    expect(blocked.changed).toBe(true);
+    const stored = blocked.state.items.find((item) => item.id === "code-reviewer")?.detail ?? "";
+    expect(Array.from(stored).length).toBeLessThanOrEqual(500);
+    expect(stored.length).toBeGreaterThan(500);
+    expect(restoreReviewTodoState(contextWithState(blocked.state))).toEqual(blocked.state);
+  });
+
   test("treats an explicitly invalid outcome as checklist corruption", () => {
     const legacyState = createReviewTodoState("full", undefined, scope, 123);
     expect(restoreReviewTodoState(contextWithState(legacyState))).toEqual(legacyState);

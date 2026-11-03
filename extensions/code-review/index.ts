@@ -103,6 +103,9 @@ const REVIEW_TIMEOUT_SCALE = reviewTimeoutScale();
 export const REVIEW_PROMPT_DISPATCH_TIMEOUT_MS = Math.max(1, Math.round(6_000 * REVIEW_TIMEOUT_SCALE));
 export const REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
 export const REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
+// Post-deadline 25ms busy-polls before a never-idle agent fails closed
+// instead of rescheduling forever (8 polls ≈ 200ms of extra grace).
+const MAX_AGENT_END_POST_DEADLINE_CHECKS = 8;
 const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
 const REVIEW_SCOPE_GUARD_BRIDGE_FILENAME = "review-git-scope-guard.ts";
 const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("../../internal/review-git-scope-guard.ts", import.meta.url));
@@ -1051,6 +1054,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (reviewAgentEndSettlementTimer !== undefined) return;
 
     const deadline = Date.now() + REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS;
+    // Bound the busy-poll so a never-idle agent fails closed instead of
+    // rescheduling forever past the deadline.
+    let postDeadlineChecks = 0;
     const check = () => {
       reviewAgentEndSettlementTimer = undefined;
       if (!reviewAgentEndFailed || !reviewTurnActive) return;
@@ -1058,6 +1064,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const idle = typeof ctx.isIdle !== "function" || ctx.isIdle();
       if (!idle) {
         const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          postDeadlineChecks += 1;
+          if (postDeadlineChecks > MAX_AGENT_END_POST_DEADLINE_CHECKS) {
+            reviewAgentEndFailed = false;
+            reviewTurnActive = false;
+            finishReviewAfterTerminalFailure(ctx, "review agent stayed busy past the settlement grace period");
+            return;
+          }
+        }
         // The deadline is only a polling grace period. A busy agent may still be
         // in an automatic retry, so never release review state while it is busy.
         reviewAgentEndSettlementTimer = setTimeout(check, remaining > 0 ? Math.min(25, remaining) : 25);
