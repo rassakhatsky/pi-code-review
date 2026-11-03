@@ -38,7 +38,9 @@ At runtime, the extension bootstraps real project-scoped subagents under `.pi/ag
 The review is intentionally local and compares the current branch with local `main`:
 
 - resolve the local branch, `main`, `HEAD`, merge-base, diff stat, and changed files in TypeScript before starting the review
-- deliver smaller committed diffs inline and retrieve larger diffs per file through the permission-free `review_diff` tool
+- render committed diffs with `git diff --text --no-ext-diff --no-textconv` so repo-controlled `.gitattributes` (`-diff`, `diff=`, textconv) cannot hide reviewed content
+- inline smaller committed diffs in a fenced `diff` block bound to a per-review token (`BEGIN/END COMMITTED DIFF <token>`); only the matching END marker ends the block, larger diffs load per file via the permission-free `review_diff` tool
+- display-sanitize hostile filenames in review and `--fix` prompts (newlines/controls shown as `�`); file tooling keeps raw paths
 - block Bash `git status` and unscoped `git diff` calls during the matching active review turn
 - block routine Bash inspection probes such as `printf`, `ls`, and `rg`; use direct file/review tools instead of entering the permission gate
 - use `main...HEAD` as the committed review scope
@@ -117,11 +119,11 @@ pi install git:github.com/rassakhatsky/pi-code-review
 
 `--only <agent>` runs a single named lens (for example `--only silent-failure-hunter`) instead of the full set. `--quick` is shorthand for `--only code-reviewer`. `--deep` runs the full seven-lens set and, for each candidate finding, requires a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it. `--quick`, `--deep`, and `--only` are mutually exclusive.
 
-`--pr <n>` fetches the pull request's title, body, and base ref with `gh pr view` and injects them as author-intent context (not ground truth). If `gh` is missing, unauthenticated, or the PR is not found, the command warns and continues with the local diff only. The PR base ref is cross-checked against local `main`, and a mismatch is flagged in the review scope.
+`--pr <n>` fetches the pull request's title, body, and base ref with `gh pr view` and injects them as author-intent context (not ground truth). Titles/refs are single-lined and bodies control-stripped for prompt display (raw `gh` output never reaches the model). If `gh` is missing, unauthenticated, or the PR is not found, the command warns and continues with the local diff only. The PR base ref is cross-checked against local `main`, and a mismatch is flagged in the review scope.
 
 `--nits` re-enables the `nitpick` feedback lane, which is dropped from reports by default (nitpicks on an agent-authored commit mostly cost the author a round). `--full` and `--nits` can be combined in either order.
 
-`--fix` asks upfront how fixes should land (`Leave fixes unstaged` or `Commit each fix as you go (one commit per fix)`), then applies each validated fix from the last completed review (suggestion blocks plus the concrete fix directions under Findings) to the working tree and verifies without `review_diff` (targeted checks such as `bun run typecheck` when available). When committing, it commits each Finding as it fixes it (finding subject as message, a shared hunk grouped under the blocking finding's subject, non-Finding edits left unstaged), re-runs targeted checks after each per-Finding commit so every commit is green on its own, and reports each SHA and message. It runs alone after a completed review and cannot be combined with other flags; when Findings is zero it offers to apply Optional-feedback suggestions when present (UI only — headless reports to rerun with UI), and stops with a no-findings message when none exist. When Findings and actionable Optional-feedback suggestions coexist, it first asks what fixes should cover (`Findings only` or `Findings + optional (N suggestions)`), then how fixes should land; the combined scope applies Optional-feedback suggestions/nitpicks alongside Findings (each item committed per-item when the commit option is picked). A review counts as completed when the model closes the `report` checklist row or when its final message is the structured report, so a missed checklist update does not block `--fix`.
+`--fix` asks upfront how fixes should land (`Leave fixes unstaged` or `Commit each fix as you go (one commit per fix)`), then applies each validated fix from the last completed review (suggestion blocks plus the concrete fix directions under Findings) to the working tree and verifies without `review_diff` (targeted checks such as `bun run typecheck` when available). When committing, it commits each Finding as it fixes it (finding subject as message, a shared hunk grouped under the blocking finding's subject, non-Finding edits left unstaged), re-runs targeted checks after each per-Finding commit so every commit is green on its own, and reports each SHA and message. It runs alone after a completed review and cannot be combined with other flags; when Findings is zero it offers to apply Optional-feedback suggestions when present (UI only — headless reports to rerun with UI), and stops with a no-findings message when none exist. When Findings and actionable Optional-feedback suggestions coexist, it first asks what fixes should cover (`Findings only` or `Findings + optional (N suggestions)`), then how fixes should land; the combined scope applies Optional-feedback suggestions/nitpicks alongside Findings (each item committed per-item when the commit option is picked). A review counts as completed when the model closes the `report` checklist row or when its final message is the structured report, so a missed checklist update does not block `--fix`. `--fix` re-derives the findings count from that report text and ignores a mismatched checklist count.
 
 Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same `main`/`HEAD`/changed-file set, the command reports `No changes since last review at <headSha>; N findings stand.` instead of re-running; a completed single-lens review never satisfies the skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review.
 
@@ -139,7 +141,7 @@ The seven lenses are split into two tiers, so you can spend a strong model on bu
 | Reviewer | `code-reviewer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer` | `PI_REVIEW_MODEL_REVIEWER` | `PI_REVIEW_THINKING_REVIEWER` |
 | Light | `code-simplifier`, `comment-analyzer`, `pr-test-analyzer` | `PI_REVIEW_MODEL_LIGHT` | `PI_REVIEW_THINKING_LIGHT` |
 
-Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the saved repo file, then the current session's model or thinking level. Model defaults to `inherit` (the session model). Thinking defaults to the session level, then `off`. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
+Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the current session's model or thinking level. Model defaults to `inherit` (the session model). The saved repo file supplies only `thinking:`; its `model:` is ignored because an untrusted checkout could otherwise pin the reviewer model. Thinking defaults to the session level, then `off`. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
 
 ```bash
 # one model for every lens
@@ -172,7 +174,7 @@ Available agents: `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-te
 /code-review-feedback 2 wrong
 ```
 
-`/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>` appends one JSON line to `.pi/code-review-feedback.jsonl` (kept out of git via `.git/info/exclude`). After 5 lens entries (`finding-N` entries are stored but excluded from the per-lens summary), `/code-review` prepends a per-lens accuracy summary (for example `comment-analyzer: 1/6 accepted`, where `fixed` and `intentional` count as accepted) so the orchestrator can down-weight consistently dismissed lenses.
+`/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>` appends one JSON line to `.pi/code-review-feedback.jsonl` (kept out of git via `.git/info/exclude`). After 5 lens entries (`finding-N` entries are stored but excluded from the per-lens summary), `/code-review` prepends a per-lens accuracy summary (for example `comment-analyzer: 1/6 accepted`, where `fixed` and `intentional` count as accepted) so the orchestrator can down-weight consistently dismissed lenses. Unknown lens values are ignored on read, and the summary is treated as data only.
 
 The active review checklist is also available through the model-facing `review_todo` tool. The terminal checklist is persisted with the session, but an active review is intentionally not resumed after restart or session-tree navigation; it is marked incomplete and should be rerun.
 
@@ -198,3 +200,7 @@ bun run pack-check
 ```
 
 Manual review-quality evals (not CI — each case costs tokens): `test/fixtures/evals/` holds 3 recorded bug cases with the expected lens and finding; run `scripts/eval-review.sh <case-id>` for steps, then re-run `/code-review --only <lens>` in Pi after prompt edits.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for how to report vulnerabilities. Do not paste secrets or tokens into public issues.
