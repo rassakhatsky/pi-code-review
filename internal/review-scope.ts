@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isRecord, type ReviewTodoScope } from "./review-todos.js";
-import { truncateTextByCodePoints } from "./review-text.js";
+import { sanitizePromptMultiline, sanitizeReviewPathForPrompt, truncateTextByCodePoints } from "./review-text.js";
 
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 // New-commit file lists are capped like the 50-file changedFiles scope cap so
@@ -10,9 +10,11 @@ export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 export const MAX_REVIEW_CHANGED_FILES_SHOWN = 50;
 
 export function truncatePrBodyForPrompt(body: string): string {
-  const chars = Array.from(body);
-  if (chars.length <= MAX_INLINE_PR_BODY_CHARS) return body;
-  return `${truncateTextByCodePoints(body, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${chars.length} chars)`;
+  // shortcut: strip control smuggling before length-capping; newlines stay.
+  const clean = sanitizePromptMultiline(body);
+  const chars = Array.from(clean);
+  if (chars.length <= MAX_INLINE_PR_BODY_CHARS) return clean;
+  return `${truncateTextByCodePoints(clean, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${chars.length} chars)`;
 }
 
 export function formatIncrementalFiles(files: readonly string[] | undefined): string {
@@ -21,7 +23,8 @@ export function formatIncrementalFiles(files: readonly string[] | undefined): st
   // Bound the prompt like the 50-file changedFiles scope cap: one git spawn
   // per file per lens stalls very large branches, so name the first files
   // and count the rest instead of inlining hundreds of bullets.
-  const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES_SHOWN);
+  // shortcut: hostile names are display-sanitized; tool paths stay raw.
+  const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES_SHOWN).map((file) => sanitizeReviewPathForPrompt(file));
   const rest = files.length - shown.length;
   const bullets = shown.map((file) => `- ${file}`).join("\n");
   return rest > 0
@@ -88,9 +91,17 @@ export async function collectChangedFileList(cwd: string, fromSha: string, toSha
 
 export async function collectCommittedDiff(cwd: string, args: string[], options?: { maxBuffer?: number }) {
   const maxBuffer = options?.maxBuffer ?? REVIEW_SCOPE_GIT_MAX_BUFFER;
+  // Pin content rendering so repo-controlled `.gitattributes` cannot hide
+  // reviewed content: `-diff` would render backdoored files as
+  // "Binary files differ", while `diff=` / textconv drivers could run
+  // attacker-chosen filters. `--text` forces text output, the `no-*`
+  // flags ignore external drivers. `--name-only` listings stay unpinned.
+  const pinnedArgs = args[0] === "diff" && !args.includes("--name-only")
+    ? ["diff", ...["--text", "--no-ext-diff", "--no-textconv"].filter((flag) => !args.includes(flag)), ...args.slice(1)]
+    : args;
   let output: Buffer;
   try {
-    ({ stdout: output } = await execFileAsync("git", args, {
+    ({ stdout: output } = await execFileAsync("git", pinnedArgs, {
       cwd,
       timeout: 120_000,
       maxBuffer,
@@ -253,7 +264,7 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
   // below, so never pay stat cost on the path that always throws.
   const diffStat = changedFilesTruncated > 0
     ? ""
-    : await runGitScopeCommand(repoRoot, ["diff", "--stat", baseline]);
+    : await runGitScopeCommand(repoRoot, ["diff", "--text", "--no-ext-diff", "--no-textconv", "--stat", baseline]);
   const scopedChangedFiles = changedFilesTruncated > 0
     ? changedFiles.slice(0, MAX_REVIEW_CHANGED_FILES)
     : changedFiles;

@@ -15,3 +15,34 @@ export function truncateWithSeparatorBackup(text: string, maxChars: number, minH
   const head = raw.replace(/[\s;]+[^\s;]*$/, "");
   return `${Array.from(head).length >= minHeadChars ? head : raw}…`;
 }
+
+/**
+ * Render attacker-controlled path names safe for prompt structure.
+ * Git permits newlines in filenames; NUL-split transport preserves them.
+ * Collapse newlines/controls to a visible replacement so a hostile name
+ * cannot forge prompt section markers. Code-point safe, capped at 200.
+ * shortcut: allowlisted display only; tool calls keep the raw path.
+ */
+export function sanitizeReviewPathForPrompt(path: string): string {
+  const replaced = path.replace(/[\r\n\x00-\x1F\x7F]+/g, "\uFFFD");
+  return truncateTextByCodePoints(replaced, 200);
+}
+
+/**
+ * Single-line untrusted fields (PR titles, subjects). Newlines become spaces
+ * so `Title: a\nBody:` breakout cannot forge a second prompt line.
+ */
+export function sanitizePromptSingleLine(text: string, maxChars = 300): string {
+  const single = text.replace(/[\r\n]+/g, " ").replace(/[\x00-\x1F\x7F]+/g, "\uFFFD");
+  const collapsed = single.replace(/ {2,}/g, " ").trim();
+  return truncateTextByCodePoints(collapsed, maxChars);
+}
+
+/**
+ * Multi-line untrusted prose (PR bodies). Preserves newlines for readability
+ * but strips carriage returns and other C0 controls that enable terminal or
+ * structure smuggling. Pair with data-only framing at the sink.
+ */
+export function sanitizePromptMultiline(text: string): string {
+  return text.replace(/\r/g, "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+/g, "\uFFFD");
+}

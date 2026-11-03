@@ -17,7 +17,11 @@ if (
 ) {
   throw new Error("Invalid reviewer scope argument: changedFiles must be a non-empty array of non-empty strings.");
 }
-const changedFiles = changedFilesValue.join(String.fromCharCode(10));
+const changedFiles = changedFilesValue
+  // shortcut: display-sanitize hostile names so a newline cannot forge
+  // prompt structure in shared reviewer context; tool paths stay raw.
+  .map((file) => String(file).replace(/[\r\n\x00-\x1F\x7F]+/g, "\uFFFD").slice(0, 200))
+  .join(String.fromCharCode(10));
 const diffDelivery = requiredScopeString("diffDelivery");
 const summary = requiredScopeString("summary");
 const selectedChecklistId = typeof args?.selectedChecklistId === "string" ? args.selectedChecklistId : "";

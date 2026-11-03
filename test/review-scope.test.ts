@@ -253,4 +253,30 @@ describe("review scope changed files", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("renders -diff gitattributes files as text instead of hiding them", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      const sha0 = git("rev-parse", "HEAD");
+      git("switch", "-c", "review-b");
+      // shortcut: attacker-controlled rendering flag, must not hide content.
+      writeFileSync(join(root, ".gitattributes"), "evil.ts -diff\n");
+      writeFileSync(join(root, "evil.ts"), "BACKDOOR=1\n");
+      git("add", ".gitattributes", "evil.ts");
+      git("commit", "-m", "evil");
+      const sha1 = git("rev-parse", "HEAD");
+      const result = await collectCommittedDiff(root, ["diff", `${sha0}..${sha1}`]);
+      expect(result.committedDiff).toContain("BACKDOOR=1");
+      expect(result.committedDiff).not.toContain("Binary files");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
