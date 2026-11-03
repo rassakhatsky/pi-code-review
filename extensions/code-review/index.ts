@@ -9,12 +9,12 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { STALE_ATOMIC_TEMP_AGE_MS, sweepStaleTempFiles, writeAtomicFile } from "../../internal/review-atomic-file.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
-import { collectChangedFileList, collectCommittedDiff, formatIncrementalFiles, formatReviewDiffSize, resolveReviewScope, reviewScopeIdentity, truncatePrBodyForPrompt, MAX_INLINE_PR_BODY_CHARS, REVIEW_INLINE_DIFF_MAX_BUFFER, type ReviewScope } from "../../internal/review-scope.js";
+import { collectChangedFileList, collectCommittedDiff, formatIncrementalFiles, formatReviewDiffSize, resolveReviewScope, reviewScopeIdentity, truncatePrBodyForPrompt, REVIEW_INLINE_DIFF_MAX_BUFFER, type ReviewScope } from "../../internal/review-scope.js";
 import { sanitizePromptSingleLine, sanitizeReviewPathForPrompt } from "../../internal/review-text.js";
 export { formatIncrementalFiles, truncatePrBodyForPrompt, MAX_INLINE_PR_BODY_CHARS } from "../../internal/review-scope.js";
 import {
@@ -36,7 +36,6 @@ import {
   type ReviewTodoState,
 } from "../../internal/review-todos.js";
 import {
-  findPublishedReviewFindingsHeader,
   publishedReviewFindingsCount,
 } from "../../internal/review-report-parse.js";
 import {
@@ -358,25 +357,6 @@ function assertReviewAgentDir(agentDir: string): void {
   if (entry.isSymbolicLink() || !entry.isDirectory()) {
     throw new Error(`Refusing to use symlinked or non-directory review agent path: ${agentDir}`);
   }
-}
-
-function readReviewAgentAsset(agentDir: string, filename: string): string | null {
-  assertReviewAgentDir(agentDir);
-  const full = assertReviewAgentPath(agentDir, filename);
-  let entry;
-  try {
-    entry = lstatSync(full);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-  if (entry.isSymbolicLink()) {
-    throw new Error(`Refusing to use symlinked review agent asset: ${filename}`);
-  }
-  if (!entry.isFile()) {
-    throw new Error(`Refusing to use non-file review agent asset: ${filename}`);
-  }
-  return readFileSync(full, "utf8");
 }
 
 export function writeReviewAgentAssetIfChanged(agentDir: string, filename: string, content: string) {
