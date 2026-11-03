@@ -47,6 +47,10 @@ describe("review report parse", () => {
     expect(publishedReviewFindingsCount("**Findings** \u2014 the two blockers are the retry loop\n\n1. issue (blocking): a")).toBeUndefined();
     expect(publishedReviewFindingsCount(report("No issues found. Checked for bugs and AGENTS.md compliance."))).toBe(0);
     expect(publishedReviewFindingsCount(report("No issues found."))).toBe(0);
+    expect(publishedReviewFindingsCount(report("No blocking issues."))).toBe(0);
+    expect(publishedReviewFindingsCount(report("No issues."))).toBe(0);
+    expect(publishedReviewFindingsCount(report("No findings."))).toBe(0);
+    expect(publishedReviewFindingsCount(report("None."))).toBe(0);
     expect(publishedReviewFindingsCount("## Findings\n\nOnly prose.")).toBeUndefined();
     expect(publishedReviewFindingsCount("## Code overview\nnothing")).toBeUndefined();
   });

@@ -30,8 +30,9 @@ export function publishedReviewFindingsCount(text: string): number | undefined {
   if (section === undefined) return undefined;
   const entries = section.match(PUBLISHED_FINDINGS_ENTRY_PATTERN);
   if (entries) return entries.length;
-  // Tolerant no-issues match: model may reword mandated sentence.
-  if (/no\s+(?:blocking\s+|non-blocking\s+)?issues?\s+found/i.test(section)) return 0;
+  // Tolerant no-issues match: model may reword mandated sentence
+  // ("No blocking issues.", "No issues", "None") without trailing "found".
+  if (/\b(?:none|no\s+(?:blocking\s+|non-blocking\s+)?(?:issues?|findings?))\b/i.test(section)) return 0;
   return undefined;
 }
 

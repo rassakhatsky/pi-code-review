@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `/code-review --only` matches lens names case-insensitively, consistent with `/code-review-feedback`.
+- Zero-findings detection accepts `No blocking issues.`, `No issues.`, `No findings.`, and `None.` — not only sentences ending in `found`.
+
 - `/code-review` arg strictness: repeat `--only`/`--pr` now errors, and unknown flags error even with `--help` instead of hiding typos.
 - Fix P10-005 (High): pin committed and per-file diffs to `git diff --text --no-ext-diff --no-textconv` so repo-controlled `.gitattributes` (`-diff`, `diff=`, textconv) cannot hide reviewed content as `Binary files differ`.
 - Fix P10-006 (Medium): allowlist feedback `lens` on read against known lenses/`finding-N` (case-normalized) and mark the summary data-only, so crafted `.pi/code-review-feedback.jsonl` cannot inject prompt lines.

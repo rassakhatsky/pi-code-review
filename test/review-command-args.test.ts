@@ -30,6 +30,15 @@ describe("review command args", () => {
     expect(parseReviewCommandArgs("--pr 1 --pr 2").kind).toBe("error");
   });
 
+  test("matches --only agent names case-insensitively", () => {
+    expect(parseReviewCommandArgs("--only Code-Reviewer")).toEqual(
+      expect.objectContaining({ kind: "run", mode: "single", agent: "code-reviewer" }),
+    );
+    expect(parseReviewCommandArgs("--only SILENT-FAILURE-HUNTER")).toEqual(
+      expect.objectContaining({ kind: "run", mode: "single", agent: "silent-failure-hunter" }),
+    );
+  });
+
   test("rejects incompatible flag combinations", () => {
     expect(parseReviewCommandArgs("--fix --quick").kind).toBe("error");
     expect(parseReviewCommandArgs("--fix --pr 1").kind).toBe("error");

@@ -77,13 +77,13 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
           message: `/code-review --only requires an agent name, e.g. /code-review --only code-reviewer. Available agents: ${REVIEW_COMMAND_AGENT_NAMES.join(", ")}`,
         };
       }
-      if (!isReviewAgentName(value)) {
+      if (!isReviewAgentName(value.toLowerCase())) {
         return {
           kind: "error",
           message: `Unknown agent "${value}" for --only. Available agents: ${REVIEW_COMMAND_AGENT_NAMES.join(", ")}`,
         };
       }
-      onlyAgent = value;
+      onlyAgent = value.toLowerCase() as ReviewAgentName;
       index++;
       continue;
     }
