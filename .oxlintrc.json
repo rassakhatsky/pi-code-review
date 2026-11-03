@@ -17,7 +17,6 @@
     // Each "off" below is removed by its fix group; only the deferred
     // unicorn trio at the end has no group (mutation-semantics review and
     // an ES2023 lib bump are still open).
-    "typescript/no-base-to-string": "off",
     "typescript/no-useless-default-assignment": "off",
     "typescript/unbound-method": "off",
     "typescript/require-array-sort-compare": "off",

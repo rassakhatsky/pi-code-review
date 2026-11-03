@@ -11,6 +11,18 @@ export const REVIEW_SUBAGENT_SUCCESS_STATES = new Set<string>(reviewerConfig.suc
 
 export const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
 
+// Last-resort tag for values JSON cannot render (functions, symbols, bigint,
+// circular shapes). Never String(): an awkward object must not smuggle
+// "[object Object]" or function source into prompt diagnostics.
+function diagnosticValueTag(value: unknown): string {
+  if (typeof value === "function") return `[function ${value.name || "anonymous"}]`;
+  if (typeof value === "symbol") {
+    return value.description === undefined ? "Symbol()" : `Symbol(${value.description})`;
+  }
+  if (typeof value === "bigint") return `${value}`;
+  return "[unserializable value]";
+}
+
 export function diagnosticText(value: unknown): string | undefined {
   let text: string | undefined;
   if (typeof value === "string") text = value;
@@ -22,10 +34,9 @@ export function diagnosticText(value: unknown): string | undefined {
   else if (isRecord(value) && typeof value.reason === "string") text = value.reason;
   else if (value !== undefined && value !== null) {
     try {
-      const serialized = JSON.stringify(value);
-      text = serialized === undefined ? String(value) : serialized;
+      text = JSON.stringify(value) ?? diagnosticValueTag(value);
     } catch {
-      text = String(value);
+      text = diagnosticValueTag(value);
     }
   }
   const normalized = text?.replace(/\s+/g, " ").trim();

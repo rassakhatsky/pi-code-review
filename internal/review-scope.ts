@@ -113,9 +113,12 @@ export async function collectCommittedDiff(cwd: string, args: string[], options?
     if (error instanceof Error && (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
       return { committedDiff: undefined, committedDiffBytes: maxBuffer + 1 };
     }
-    const stderr = error instanceof Error && "stderr" in error
-      ? String((error as { stderr?: unknown }).stderr ?? "").trim()
-      : "";
+    const stderrRaw = error instanceof Error && "stderr" in error
+      ? (error as { stderr?: unknown }).stderr
+      : undefined;
+    const stderr = (typeof stderrRaw === "string"
+      ? stderrRaw
+      : stderrRaw instanceof Uint8Array ? Buffer.from(stderrRaw).toString("utf8") : "").trim();
     const detail = stderr || (error instanceof Error ? error.message : String(error));
     throw new Error(detail || `git ${args.join(" ")} failed`);
   }
