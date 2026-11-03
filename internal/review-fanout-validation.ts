@@ -163,10 +163,20 @@ export function expectedReviewReviewerKeys(state: ReviewTodoState | undefined): 
 
 // Total order for fingerprint comparison: the match is order-insensitive
 // because both sides share this comparator, not because of default sort.
-// Keys stay explicit (never String()) so odd shapes sort deterministically.
+// Keys stay explicit (never String()); JSON failures fall back to the
+// diagnostic tag so bigint/circular shapes still sort deterministically.
+function sortKeyForUnknown(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value) ?? diagnosticValueTag(value);
+  } catch {
+    return diagnosticValueTag(value);
+  }
+}
+
 function compareUnknownForSort(a: unknown, b: unknown): number {
-  const keyA = typeof a === "string" ? a : JSON.stringify(a) ?? "";
-  const keyB = typeof b === "string" ? b : JSON.stringify(b) ?? "";
+  const keyA = sortKeyForUnknown(a);
+  const keyB = sortKeyForUnknown(b);
   return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
 }
 
@@ -184,10 +194,13 @@ export function reviewWorkflowScopeDiagnostic(
   }
 
   const changedFiles = args.changedFiles;
-  const changedFilesMatch = Array.isArray(changedFiles)
-    && changedFiles.length === scope.changedFiles.length
-    && [...changedFiles].sort(compareUnknownForSort)
-      .every((file, index) => file === [...scope.changedFiles].sort(compareUnknownForSort)[index]);
+  const sortedReceived = Array.isArray(changedFiles)
+    ? [...changedFiles].sort(compareUnknownForSort)
+    : undefined;
+  const sortedExpected = [...scope.changedFiles].sort(compareUnknownForSort);
+  const changedFilesMatch = sortedReceived !== undefined
+    && sortedReceived.length === sortedExpected.length
+    && sortedReceived.every((file, index) => file === sortedExpected[index]);
   if (
     args.branch === scope.branch
     && args.mergeBase === scope.mergeBase
