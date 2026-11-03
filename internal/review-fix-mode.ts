@@ -18,8 +18,11 @@ const execFileAsync = promisify(execFile);
 
 // Fix dispatch is fire-and-forget with no turn lease: a dropped promise or
 // idle-interrupt start never settles, so no settlement clears the unstaged
-// commit block. Bound the wait; an idle session means no fix turn started.
+// commit block. Poll briefly; a running fix turn keeps the block until it
+// settles, and only sustained idle clears a dispatch that never started.
 const REVIEW_FIX_DISPATCH_SETTLEMENT_TIMEOUT_MS = 6_000;
+const REVIEW_FIX_DISPATCH_MAX_SETTLEMENT_MS = 30_000;
+const REVIEW_FIX_DISPATCH_SETTLEMENT_POLL_MS = 1_000;
 
 // Fix mode embeds the last published report so a fresh or compacted session
 // does not guess fixes from the checklist alone.
@@ -358,12 +361,19 @@ export async function runReviewFixMode(
     onFixDispatch?.(!fixCommitPerFinding);
     if (!fixCommitPerFinding) {
       // Dropped-promise starts never settle and have no rejection to catch:
-      // if no turn is running after a bounded wait, the dispatch never
-      // started one. A running fix turn keeps the block until it settles.
-      setTimeout(() => {
+      // a slow start may still be idle at the first check, so re-poll until
+      // a fix turn is observed (block stays; settlement clears it) or the
+      // bound expires (dispatch never started; clear the stale block).
+      const startedAt = Date.now();
+      const pollDispatchSettlement = () => {
         if (typeof ctx.isIdle === "function" && !ctx.isIdle()) return;
-        onFixDispatch?.(false);
-      }, REVIEW_FIX_DISPATCH_SETTLEMENT_TIMEOUT_MS);
+        if (Date.now() - startedAt >= REVIEW_FIX_DISPATCH_MAX_SETTLEMENT_MS) {
+          onFixDispatch?.(false);
+          return;
+        }
+        setTimeout(pollDispatchSettlement, REVIEW_FIX_DISPATCH_SETTLEMENT_POLL_MS);
+      };
+      setTimeout(pollDispatchSettlement, REVIEW_FIX_DISPATCH_SETTLEMENT_TIMEOUT_MS);
     }
   } catch (error) {
     ctx.ui.notify(`Unable to start review fixes: ${error instanceof Error ? error.message : String(error)}`, "error");
