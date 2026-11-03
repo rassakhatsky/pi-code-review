@@ -2923,6 +2923,43 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.abortCount()).toBe(1);
   });
 
+  test("blocks git commit during unstaged fix runs and releases after settle", async () => {
+    const { repoRoot } = createReviewRepository();
+    const completed = completedScopeState(repoRoot, 1);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): fix the leak\n",
+    ]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    await runFixCommand(harness, context);
+    expect(harness.sentMessages).toHaveLength(1);
+
+    const toolCall = harness.lifecycle.get("tool_call");
+    if (!toolCall) throw new Error("The review scope guard was not registered.");
+    expect(await toolCall({
+      type: "tool_call",
+      toolName: "bash",
+      input: { command: "git commit -m fix" },
+    }, context)).toMatchObject({
+      block: true,
+      reason: expect.stringContaining("unstaged"),
+    });
+    // The fixer still needs read-only verification commands.
+    expect(await toolCall({
+      type: "tool_call",
+      toolName: "bash",
+      input: { command: "git diff main...HEAD --stat" },
+    }, context)).toBeUndefined();
+
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+    expect(await toolCall({
+      type: "tool_call",
+      toolName: "bash",
+      input: { command: "git commit -m fix" },
+    }, context)).toBeUndefined();
+  });
+
   test("lists the active checklist without persisting an unchanged snapshot", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {

@@ -285,4 +285,88 @@ describe("review fix mode baseline guard", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("reports an unstaged dispatch through the callback", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
+      const state = completedState({
+        repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+      });
+      const { pi, ctx, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: state },
+        ],
+      };
+      const calls: boolean[] = [];
+      await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => {
+        calls.push(unstaged);
+      });
+      expect(sent).toHaveLength(1);
+      expect(calls).toEqual([true]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("stays silent through the callback when refusing", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      writeFileSync(join(root, "extra.txt"), "extra\n");
+      git("add", "extra.txt");
+      git("commit", "-m", "extra");
+      const state = completedState({
+        repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+      });
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      const calls: boolean[] = [];
+      await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => {
+        calls.push(unstaged);
+      });
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("HEAD moved"))).toBe(true);
+      expect(calls).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("reports a per-fix-commit dispatch as staged through the callback", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
+      const state = completedState({
+        repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+      });
+      const { pi, ctx, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: state },
+        ],
+      };
+      (ctx as unknown as { hasUI: boolean }).hasUI = true;
+      (ctx.ui as unknown as { select: () => Promise<string | undefined> }).select = async () =>
+        "Commit each fix as you go (one commit per fix)";
+      const calls: boolean[] = [];
+      await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => {
+        calls.push(unstaged);
+      });
+      expect(sent).toHaveLength(1);
+      expect(calls).toEqual([false]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

@@ -140,6 +140,18 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       message: "/code-review --deep and --only <agent> are mutually exclusive; --deep runs the full reviewer set with per-finding history lookups.",
     };
   }
+  if (fullReview && quickReview) {
+    return {
+      kind: "error",
+      message: "/code-review --full and --quick are mutually exclusive; --full forces a whole-diff re-review, --quick runs only the code-reviewer lens.",
+    };
+  }
+  if (fullReview && onlyAgent !== undefined) {
+    return {
+      kind: "error",
+      message: "/code-review --full and --only <agent> are mutually exclusive; --full forces a whole-diff re-review, --only runs a single named lens.",
+    };
+  }
 
   let mode: ReviewTodoMode = "full";
   let agent: ReviewAgentName | undefined;

@@ -302,6 +302,9 @@ async function ensureProjectReviewAgents(
 
 export default function codeReviewExtension(pi: ExtensionAPI) {
   let reviewScopeGuardActive = false;
+  // Commit block for unstaged `--fix` runs: set when an unstaged fix is
+  // dispatched, cleared when its turn settles or the session moves on.
+  let reviewFixCommitBlockActive = false;
   let activeReviewScope: ReviewDiffScope | undefined;
   let reviewTodoState: ReviewTodoState | undefined;
   let reviewToolsBefore: string[] | undefined;
@@ -547,7 +550,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     };
   };
 
-  registerReviewGitScopeGuard(pi, () => reviewScopeGuardActive, () => activeReviewScope);
+  registerReviewGitScopeGuard(pi, () => reviewScopeGuardActive, () => activeReviewScope, () => reviewFixCommitBlockActive);
 
   const persistReviewTodo = (state: ReviewTodoState | undefined = reviewTodoState) => {
     if (state) pi.appendEntry(REVIEW_TODO_ENTRY, state);
@@ -900,6 +903,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return;
     reviewTurnActive = false;
     reviewScopeGuardActive = false;
+    reviewFixCommitBlockActive = false;
     activeReviewScope = undefined;
     pendingReviewPrompt = undefined;
     clearReviewPromptDispatchTimer();
@@ -1181,6 +1185,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
   pi.on("session_before_tree", async (_event, ctx) => {
     reviewTurnActive = false;
+    reviewFixCommitBlockActive = false;
     // Resolve any failed append before the session leaf changes. Restoration
     // can leave a terminal state inactive in memory while its append is still
     // pending, so the active flag alone is not a navigation barrier.
@@ -1381,6 +1386,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   pi.on("agent_settled", async (_event, ctx) => {
+    // An unstaged fix turn ends here; its commit block must not leak into later turns.
+    reviewFixCommitBlockActive = false;
     if (!reviewTurnActive) return;
 
     if (reviewAgentEndFailed) {
@@ -1412,6 +1419,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    reviewFixCommitBlockActive = false;
     if (reviewTodoState?.active) {
       reviewTurnActive = false;
       const finished = finishReviewTodo(ctx, "Review was interrupted by session shutdown; rerun /code-review.");
@@ -1470,12 +1478,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
         }
+        // No turn is active here (a busy agent returned above), so any set
+        // commit block is stale from a dropped fix dispatch; reset it.
+        reviewFixCommitBlockActive = false;
         if (notifyIfReviewIsInProgress(ctx)) return;
         reviewNitsEnabled = nitsReview;
         reviewDeepEnabled = deepReview;
 
         if (fixReview) {
-          await runReviewFixMode(pi, ctx, reviewTodoState);
+          await runReviewFixMode(pi, ctx, reviewTodoState, (unstaged) => {
+            reviewFixCommitBlockActive = unstaged;
+          });
           return;
         }
 

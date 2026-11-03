@@ -4,6 +4,8 @@
 
 - First-run setup prompts for the thinking level only: it no longer asks for a reviewer model and no longer saves `model:` to `.pi/code-review-settings.json` (the saved file holds `thinking:` only). The model always resolves from `PI_REVIEW_*` env or the session (`inherit`). Removes the dead prompt that saved a choice the resolver never honored.
 - The `diff` checklist row no longer auto-completes at settlement: a review that never inspected the committed diff now ends with incomplete coverage instead of a clean complete.
+- `/code-review --full` can no longer be combined with `--quick` or `--only`; the pairing now errors instead of silently dropping `--full`.
+- Unstaged `--fix` blocks `git commit` for the fix turn (code enforcement, not just prompt text); per-fix-commit runs are unaffected.
 
 - Settlement corrects the report row from the published report text: a model-completed `"0"` detail no longer persists a false zero count (and drops the next skip message to "unknown"), matching the `--fix` text-first rule.
 

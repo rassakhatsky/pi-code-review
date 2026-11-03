@@ -144,6 +144,7 @@ export async function runReviewFixMode(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   state: ReviewTodoState | undefined,
+  onFixDispatch?: (unstaged: boolean) => void,
 ): Promise<void> {
   const completed = state
     && !state.active
@@ -329,6 +330,9 @@ export async function runReviewFixMode(
     if (typeof dispatch?.then === "function") {
       dispatch.catch((error) => ctx.ui.notify(`Review fix dispatch failed: ${error instanceof Error ? error.message : String(error)}`, "error"));
     }
+    // Tell the caller whether this dispatch needs the unstaged commit block.
+    // Per-fix-commit runs commit as their workflow; unstaged runs must not.
+    onFixDispatch?.(!fixCommitPerFinding);
   } catch (error) {
     ctx.ui.notify(`Unable to start review fixes: ${error instanceof Error ? error.message : String(error)}`, "error");
   }

@@ -46,6 +46,8 @@ describe("review command args", () => {
     expect(parseReviewCommandArgs("--quick --deep").kind).toBe("error");
     expect(parseReviewCommandArgs("--quick --only code-reviewer").kind).toBe("error");
     expect(parseReviewCommandArgs("--deep --only code-reviewer").kind).toBe("error");
+    expect(parseReviewCommandArgs("--full --quick").kind).toBe("error");
+    expect(parseReviewCommandArgs("--full --only code-reviewer").kind).toBe("error");
     expect(parseReviewCommandArgs("--fix").kind).toBe("run");
   });
 

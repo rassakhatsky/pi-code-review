@@ -8,6 +8,7 @@ import {
   clearReviewDiffCache,
   normalizeReviewDiffPath,
   registerReviewGitScopeGuard,
+  reviewFixCommitViolation,
   reviewGitScopeViolation,
   reviewSubagentArtifactViolation,
   type ReviewDiffScope,
@@ -505,6 +506,29 @@ describe("review Git scope guard", () => {
       expect(second.content[0]?.text).not.toBe(first.content[0]?.text);
     } finally {
       rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
+  test("blocks only git commit for unstaged fix runs", () => {
+    for (const command of [
+      "git commit -m fix",
+      "git commit --amend --no-edit",
+      "git -c user.name=test commit -m fix",
+      "git commit -a -m fix",
+    ]) {
+      expect(reviewFixCommitViolation(command)).toEqual(expect.stringContaining("unstaged"));
+    }
+
+    // Commit-only by design: the fixer still needs diff, log, and status to
+    // verify its work, and other mutations stay the prompt's business.
+    for (const command of [
+      "git diff main...HEAD --stat",
+      "git log main..HEAD --oneline",
+      "git status",
+      "git push",
+      "bun run typecheck",
+    ]) {
+      expect(reviewFixCommitViolation(command)).toBeUndefined();
     }
   });
 });

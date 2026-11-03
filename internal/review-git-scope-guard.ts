@@ -927,10 +927,28 @@ export function reviewGitScopeViolation(
   return undefined;
 }
 
+/**
+ * Commit-only block for unstaged `--fix` runs. The fixer works in the main
+ * session with Bash available, so "keep fixes unstaged" needs code behind it:
+ * any literal `git commit` invocation is blocked while the fixer must leave
+ * its work uncommitted. Other commands pass through; the fixer still needs
+ * `git diff`, `git log`, and `git status` to verify its work.
+ */
+export function reviewFixCommitViolation(command: string): string | undefined {
+  for (const { args: invocation } of findGitArgumentLists(command)) {
+    const { subcommand } = getGitSubcommand(invocation);
+    if (subcommand === "commit") {
+      return "Blocked git commit during unstaged review fixes. Keep fixes unstaged; rerun --fix with per-fix commits to commit each fix.";
+    }
+  }
+  return undefined;
+}
+
 export function registerReviewGitScopeGuard(
   pi: ExtensionAPI,
   enabled: () => boolean = () => true,
   getReviewScope: () => ReviewDiffScope | LegacyReviewDiffScope | undefined = () => undefined,
+  fixCommitBlock: () => boolean = () => false,
 ) {
   pi.registerTool({
     name: "review_diff",
@@ -989,7 +1007,17 @@ export function registerReviewGitScopeGuard(
   });
 
   pi.on("tool_call", (event, ctx) => {
-    if (!enabled()) return;
+    if (!enabled()) {
+      // Unstaged `--fix` runs with the review guard off, but "keep fixes
+      // unstaged" still needs code behind it: block literal `git commit`
+      // while the fixer must leave its work uncommitted. All other commands
+      // pass through so the fixer can still diff, log, and run checks.
+      if (fixCommitBlock() && isToolCallEventType("bash", event)) {
+        const commitReason = reviewFixCommitViolation(event.input.command);
+        if (commitReason) return { block: true, reason: commitReason };
+      }
+      return;
+    }
 
     if (isToolCallEventType("bash", event)) {
       // Bash remains available: these are cooperative-review nudges, not a
