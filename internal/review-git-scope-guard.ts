@@ -243,6 +243,8 @@ const REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS = 5_000_000;
 const REVIEW_DIFF_RETURN_MAX_CHARS = 30_000;
 
 function truncateReviewDiffText(text: string): string {
+  // Fast path: UTF-16 units bound code points from above, so no truncation possible.
+  if (text.length <= REVIEW_DIFF_RETURN_MAX_CHARS) return text;
   const chars = Array.from(text);
   if (chars.length <= REVIEW_DIFF_RETURN_MAX_CHARS) return text;
   return `${chars.slice(0, REVIEW_DIFF_RETURN_MAX_CHARS).join("")}\n…truncated, ${Buffer.byteLength(text, "utf8")} bytes total — partial coverage: remaining tail not reviewed`;
