@@ -24,6 +24,7 @@ export function truncateWithSeparatorBackup(text: string, maxChars: number, minH
  * shortcut: allowlisted display only; tool calls keep the raw path.
  */
 export function sanitizeReviewPathForPrompt(path: string): string {
+  // eslint-disable-next-line no-control-regex -- intentional: collapse hostile controls to U+FFFD.
   const replaced = path.replace(/[\r\n\x00-\x1F\x7F]+/g, "\uFFFD");
   return truncateTextByCodePoints(replaced, 200);
 }
@@ -33,6 +34,7 @@ export function sanitizeReviewPathForPrompt(path: string): string {
  * so `Title: a\nBody:` breakout cannot forge a second prompt line.
  */
 export function sanitizePromptSingleLine(text: string, maxChars = 300): string {
+  // eslint-disable-next-line no-control-regex -- intentional: single-line breakout guard.
   const single = text.replace(/[\r\n]+/g, " ").replace(/[\x00-\x1F\x7F]+/g, "\uFFFD");
   const collapsed = single.replace(/ {2,}/g, " ").trim();
   return truncateTextByCodePoints(collapsed, maxChars);
@@ -44,5 +46,6 @@ export function sanitizePromptSingleLine(text: string, maxChars = 300): string {
  * structure smuggling. Pair with data-only framing at the sink.
  */
 export function sanitizePromptMultiline(text: string): string {
+  // eslint-disable-next-line no-control-regex -- intentional: strip smuggling-prone C0 controls.
   return text.replace(/\r/g, "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+/g, "\uFFFD");
 }

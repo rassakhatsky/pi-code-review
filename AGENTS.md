@@ -15,6 +15,9 @@ bun install
 # Typecheck the project
 bun run typecheck
 
+# Lint the project (oxlint, strict)
+bun run lint
+
 # Run tests
 bun test
 bun run test:fast  # Same suite, scaled timeouts for quick iteration
@@ -32,7 +35,7 @@ bun run pack-check
 - **`specs/`**: Workflow/guard/reviewer specs
 - **`scripts/`**: Manual eval helpers (`eval-review.sh`)
 - **`CHANGELOG.md` / `SECURITY.md`**: Release notes (with `## Unreleased` section) and vulnerability reporting.
-- **`.github/workflows/ci.yml`**: CI — `bun install --frozen-lockfile`, `bun run typecheck`, `bun run test:fast` on push/PR.
+- **`.github/workflows/ci.yml`**: CI — `bun install --frozen-lockfile`, `bun run typecheck`, `bun run lint`, `bun run test:fast` on push/PR.
 
 ## Development
 

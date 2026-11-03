@@ -37,7 +37,7 @@ describe("review model setup", () => {
     const ctx = {
       hasUI: true,
       ui: {
-        select: async (title: string, options: string[]) => {
+        select: async (title: string, _options: string[]) => {
           selected.push(title);
           if (title.endsWith("model")) return "Session model (inherit)";
           return "low";
