@@ -13,7 +13,6 @@ export type ParsedReviewCommand =
     deepReview: boolean;
     fixReview: boolean;
     prNumber?: number;
-    onlyAgent?: ReviewAgentName;
     mode: ReviewTodoMode;
     agent?: ReviewAgentName;
   };
@@ -162,5 +161,5 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     mode = "single";
     agent = "code-reviewer";
   }
-  return { kind: "run", fullReview, nitsReview, quickReview, deepReview, fixReview, prNumber, onlyAgent, mode, agent };
+  return { kind: "run", fullReview, nitsReview, quickReview, deepReview, fixReview, prNumber, mode, agent };
 }

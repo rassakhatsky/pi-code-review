@@ -39,7 +39,14 @@ export function ensureReviewAgentDirectory(repoRoot: string, agentDir: string): 
       entry = lstatSync(current);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      mkdirSync(current);
+      // Two concurrent first-reviews share the parent dir: both can see
+      // ENOENT then race mkdir, so the loser tolerates EEXIST and re-stats
+      // instead of failing the review.
+      try {
+        mkdirSync(current);
+      } catch (mkdirError) {
+        if ((mkdirError as NodeJS.ErrnoException).code !== "EEXIST") throw mkdirError;
+      }
       entry = lstatSync(current);
     }
     if (entry.isSymbolicLink() || !entry.isDirectory()) {
