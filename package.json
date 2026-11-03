@@ -24,6 +24,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "lint": "oxlint --deny-warnings",
     "test": "bun test",
     "test:fast": "PI_CODE_REVIEW_TIMEOUT_SCALE=0.02 bun test",
     "pack-check": "bun pm pack --dry-run"
@@ -35,6 +36,7 @@
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.0.2",
     "@types/node": "^26.6.6",
+    "oxlint": "^1.91.0",
     "typebox": "*",
     "typescript": "^7.0.2"
   },

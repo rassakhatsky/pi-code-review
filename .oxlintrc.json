@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // Each rule below is off only until its fix group lands; the goal is a
+  // strict `--deny-warnings` run with an empty rules block.
+  "rules": {
+    "no-constant-condition": "off",
+    "no-control-regex": "off",
+    "no-unused-vars": "off",
+    "unicorn/no-useless-spread": "off",
+    "unicorn/prefer-string-starts-ends-with": "off"
+  }
+}
