@@ -4576,6 +4576,10 @@ describe("code review extension foreground lifecycle", () => {
 
     const runtime = prompt.match(/Single-agent: ([A-Za-z0-9_-]+)[.]/)?.[1];
     if (!runtime) throw new Error("No generated runtime reviewer name was dispatched.");
+    const singleState = harness.appendedStates.at(-1);
+    if (!singleState?.generation) throw new Error("The single-lens review state did not retain its generation.");
+    const singleKey = createHash("sha256").update(singleState.generation).digest("hex");
+    expect(readdirSync(join(repoRoot, ".pi/agents/pi-code-review", singleKey)).sort()).toEqual([`${runtime}.md`, "review-git-scope-guard.ts"].sort());
     const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
       prompt,
       systemPrompt: "base system",
