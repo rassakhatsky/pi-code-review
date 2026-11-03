@@ -8,6 +8,7 @@ import {
   clearReviewDiffCache,
   normalizeReviewDiffPath,
   registerReviewGitScopeGuard,
+  reviewDiffCacheStats,
   reviewFixCommitViolation,
   reviewGitScopeViolation,
   reviewSubagentArtifactViolation,
@@ -567,6 +568,55 @@ describe("review Git scope guard", () => {
         { cwd: repository },
       ) as { content: Array<{ text: string }> };
       expect(second.content[0]?.text).toBe(text);
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
+  test("bounds review_diff cache by entries and total bytes", async () => {
+    // 200 truncated entries would otherwise hold ~6MB across reviews;
+    // LRU refresh plus the 5MB total cap keeps hot paths while evicting.
+    const repository = mkdtempSync(join(tmpdir(), "pi-code-review-cachebound-"));
+    const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+    const fileCount = 205;
+    const changedFiles = Array.from({ length: fileCount }, (_, index) => `file-${index}.txt`);
+
+    try {
+      runGit(["init", "-b", "main"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test User"]);
+      for (const file of changedFiles) writeFileSync(join(repository, file), "main\n");
+      runGit(["add", "."]);
+      runGit(["commit", "-m", "main"]);
+      const mainSha = runGit(["rev-parse", "HEAD"]);
+      runGit(["checkout", "-b", "feature"]);
+      for (const file of changedFiles) writeFileSync(join(repository, file), "feature\n");
+      runGit(["commit", "-am", "feature"]);
+      const headSha = runGit(["rev-parse", "HEAD"]);
+
+      clearReviewDiffCache();
+      let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+      const pi = {
+        registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+          if (tool.name === "review_diff") reviewDiff = tool;
+        },
+        on() {},
+      } as unknown as ExtensionAPI;
+      const scope: ReviewDiffScope = { repoRoot: repository, mainSha, headSha, changedFiles };
+      registerReviewGitScopeGuard(pi, () => true, () => scope);
+      if (!reviewDiff) throw new Error("review_diff was not registered");
+
+      for (const file of changedFiles) {
+        await reviewDiff.execute("tool-call", { path: file }, undefined, undefined, { cwd: repository });
+      }
+      const stats = reviewDiffCacheStats();
+      expect(stats.entries).toBeLessThanOrEqual(200);
+      expect(stats.chars).toBeLessThanOrEqual(5_000_000);
+
+      // A repeat hit refreshes LRU order without growing retained bytes.
+      const before = reviewDiffCacheStats();
+      await reviewDiff.execute("tool-call", { path: changedFiles[changedFiles.length - 1]! }, undefined, undefined, { cwd: repository });
+      expect(reviewDiffCacheStats()).toEqual(before);
     } finally {
       rmSync(repository, { recursive: true, force: true });
     }

@@ -255,6 +255,10 @@ export function clearReviewDiffCache(): void {
   reviewDiffCacheChars = 0;
 }
 
+export function reviewDiffCacheStats(): { entries: number; chars: number } {
+  return { entries: reviewDiffCache.size, chars: reviewDiffCacheChars };
+}
+
 function reviewDiffCacheKey(repoRoot: string, baseline: string, path: string): string {
   return `${repoRoot}\0${baseline}\0${path}`;
 }
