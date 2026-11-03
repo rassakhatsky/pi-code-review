@@ -21,16 +21,11 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 import codeReviewExtension, {
-  boundReviewFailureDetail,
-  extractFixReportOverview,
-  formatIncrementalFiles,
-  MAX_INLINE_PR_BODY_CHARS,
   REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
   REVIEW_AGENT_SPECS,
   REVIEW_PROMPT_DISPATCH_TIMEOUT_MS,
   REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS,
   sweepReviewAgentTempFiles,
-  truncatePrBodyForPrompt,
   writeReviewAgentAssetIfChanged,
 } from "../extensions/code-review/index.ts";
 import {
@@ -41,7 +36,9 @@ import {
   type ReviewTodoScope,
   type ReviewTodoState,
 } from "../internal/review-todos.ts";
-import { PR_CONTEXT_TIMEOUT_MS, prFailureReason } from "../internal/review-scope.ts";
+import { PR_CONTEXT_TIMEOUT_MS, formatIncrementalFiles, MAX_INLINE_PR_BODY_CHARS, prFailureReason, truncatePrBodyForPrompt } from "../internal/review-scope.ts";
+import { extractFixReportOverview } from "../internal/review-fix-mode.ts";
+import { boundReviewFailureDetail } from "../internal/review-fanout-validation.ts";
 
 type Handler = (...args: unknown[]) => unknown;
 

@@ -115,9 +115,9 @@ pi install git:github.com/rassakhatsky/pi-code-review
 /code-review --help
 ```
 
-`--help` prints the full option list, every lens with its focus, the review scope (committed `main...HEAD` only, no staged/unstaged/untracked files), and examples.
+`--help` prints the full option list, every lens with its focus, the review scope (committed `main...HEAD` only, no staged/unstaged/untracked files), and examples. Unknown flags still error even with `--help`.
 
-`--only <agent>` runs a single named lens (for example `--only silent-failure-hunter`) instead of the full set. `--quick` is shorthand for `--only code-reviewer`. `--deep` runs the full seven-lens set and, for each candidate finding, requires a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it. `--quick`, `--deep`, and `--only` are mutually exclusive.
+`--only <agent>` runs a single named lens (for example `--only silent-failure-hunter`) instead of the full set. Use `--only` and `--pr` at most once per run. `--quick` is shorthand for `--only code-reviewer`. `--deep` runs the full seven-lens set and, for each candidate finding, requires a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it. `--quick`, `--deep`, and `--only` are mutually exclusive.
 
 `--pr <n>` fetches the pull request's title, body, and base ref with `gh pr view` and injects them as author-intent context (not ground truth). Titles/refs are single-lined and bodies control-stripped for prompt display (raw `gh` output never reaches the model). If `gh` is missing, unauthenticated, or the PR is not found, the command warns and continues with the local diff only. The PR base ref is cross-checked against local `main`, and a mismatch is flagged in the review scope.
 

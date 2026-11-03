@@ -26,6 +26,8 @@ describe("review command args", () => {
     expect(parseReviewCommandArgs("--only no-such-lens").kind).toBe("error");
     expect(parseReviewCommandArgs("--pr abc").kind).toBe("error");
     expect(parseReviewCommandArgs("--pr 0").kind).toBe("error");
+    expect(parseReviewCommandArgs("--only code-reviewer --only pr-test-analyzer").kind).toBe("error");
+    expect(parseReviewCommandArgs("--pr 1 --pr 2").kind).toBe("error");
   });
 
   test("rejects incompatible flag combinations", () => {
@@ -40,5 +42,7 @@ describe("review command args", () => {
   test("answers --help without running", () => {
     expect(parseReviewCommandArgs("--help").kind).toBe("help");
     expect(parseReviewCommandArgs("--help --quick").kind).toBe("help");
+    expect(parseReviewCommandArgs("--help --bogus").kind).toBe("error");
+    expect(parseReviewCommandArgs("--help --only bogus").kind).toBe("error");
   });
 });

@@ -5,9 +5,9 @@ import { isRecord, type ReviewTodoScope } from "./review-todos.js";
 import { sanitizePromptMultiline, sanitizeReviewPathForPrompt, truncateTextByCodePoints } from "./review-text.js";
 
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
-// New-commit file lists are capped like the 50-file changedFiles scope cap so
-// a merge-heavy re-review cannot bloat the prompt with hundreds of names.
-export const MAX_REVIEW_CHANGED_FILES_SHOWN = 50;
+// Single cap for in-scope files and prompt naming: one git spawn per file
+// per lens stalls very large branches, so review first files and count rest.
+export const MAX_REVIEW_CHANGED_FILES = 50;
 
 export function truncatePrBodyForPrompt(body: string): string {
   // security: strip control smuggling before length-capping; newlines stay.
@@ -24,7 +24,7 @@ export function formatIncrementalFiles(files: readonly string[] | undefined): st
   // per file per lens stalls very large branches, so name the first files
   // and count the rest instead of inlining hundreds of bullets.
   // security: hostile names are display-sanitized; tool paths stay raw.
-  const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES_SHOWN).map((file) => sanitizeReviewPathForPrompt(file));
+  const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES).map((file) => sanitizeReviewPathForPrompt(file));
   const rest = files.length - shown.length;
   const bullets = shown.map((file) => `- ${file}`).join("\n");
   return rest > 0
@@ -67,9 +67,6 @@ const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
 export const REVIEW_INLINE_DIFF_MAX_BUFFER = MAX_INLINE_REVIEW_DIFF_BYTES + 4096;
 export const REVIEW_SCOPE_GIT_MAX_BUFFER = 50 * 1024 * 1024;
 export const PR_CONTEXT_TIMEOUT_MS = 15_000;
-// Per-file review_diff calls cost one git spawn per file per lens; cap the
-// in-scope file list so very large branches cannot stall the review.
-const MAX_REVIEW_CHANGED_FILES = 50;
 
 async function runGitScopeCommand(cwd: string, args: string[], trimOutput = true) {
   // Async so slow local git never freezes the TUI event loop.

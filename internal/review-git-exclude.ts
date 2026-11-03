@@ -28,6 +28,22 @@ export async function resolveRepoRootAsync(cwd: string): Promise<string | undefi
 export function ensureGitExclude(repoRoot: string) {
   try {
     const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 }).trim();
+    applyGitExclude(repoRoot, gitDir);
+  } catch {
+    // Best-effort only.
+  }
+}
+
+export async function ensureGitExcludeAsync(repoRoot: string): Promise<void> {
+  try {
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
+    applyGitExclude(repoRoot, stdout.trim());
+  } catch {
+    // Best-effort only.
+  }
+}
+
+function applyGitExclude(repoRoot: string, gitDir: string) {
     const excludePath = isAbsolute(gitDir) ? join(gitDir, "info", "exclude") : join(repoRoot, gitDir, "info", "exclude");
     mkdirSync(dirname(excludePath), { recursive: true });
     try {
@@ -50,7 +66,4 @@ export function ensureGitExclude(repoRoot: string) {
       sweepStaleTempFiles(dirname(excludePath), `${basename(excludePath)}.tmp-`);
       writeAtomicFile(excludePath, next);
     }
-  } catch {
-    // Best-effort only.
-  }
 }

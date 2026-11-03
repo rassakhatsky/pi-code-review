@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { ensureGitExclude } from "./review-git-exclude.js";
+import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import {
   findInvalidReviewFileThinking,
   normalizeReviewThinking,
@@ -134,7 +134,7 @@ export async function ensureReviewModelSetup(
   }
   try {
     writeReviewSettingsFile(repoRoot, file);
-    ensureGitExclude(repoRoot);
+    await ensureGitExcludeAsync(repoRoot);
   } catch (error) {
     ctx.ui.notify(
       `Unable to save review model settings: ${error instanceof Error ? error.message : String(error)}`,

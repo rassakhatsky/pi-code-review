@@ -26,8 +26,8 @@ function isReviewAgentName(value: string): value is ReviewAgentName {
 // Pure command-line parsing for /code-review, extracted from the extension
 // handler so arg rules can be unit-tested without a Pi harness.
 export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
-  if (args.trim().split(/\s+/).includes("--help")) return { kind: "help" };
-
+  const tokens = args.trim().split(/\s+/).filter((token) => token.length > 0);
+  let hasHelp = false;
   let fullReview = false;
   let nitsReview = false;
   let quickReview = false;
@@ -36,10 +36,13 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   let prNumber: number | undefined;
   let onlyAgent: ReviewAgentName | undefined;
 
-  const tokens = args.trim().split(/\s+/).filter((token) => token.length > 0);
   const unknownTokens: string[] = [];
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index]!;
+    if (token === "--help") {
+      hasHelp = true;
+      continue;
+    }
     if (token === "--full") {
       fullReview = true;
       continue;
@@ -61,6 +64,12 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       continue;
     }
     if (token === "--only") {
+      if (onlyAgent !== undefined) {
+        return {
+          kind: "error",
+          message: "/code-review --only can be used only once with a single agent name.",
+        };
+      }
       const value = tokens[index + 1];
       if (value === undefined || value.startsWith("--")) {
         return {
@@ -79,6 +88,12 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       continue;
     }
     if (token === "--pr") {
+      if (prNumber !== undefined) {
+        return {
+          kind: "error",
+          message: "/code-review --pr can be used only once with a single PR number.",
+        };
+      }
       const value = tokens[index + 1];
       if (value === undefined || !/^[1-9]\d*$/.test(value)) {
         return {
@@ -98,6 +113,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       message: "/code-review accepts only --quick, --deep, --full, --nits, --fix, --pr <n>, --only <agent>, and --help; it reviews the current branch against local main.",
     };
   }
+  if (hasHelp) return { kind: "help" };
   if (fixReview && (quickReview || deepReview || fullReview || nitsReview || onlyAgent !== undefined || prNumber !== undefined)) {
     return {
       kind: "error",
