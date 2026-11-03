@@ -120,7 +120,7 @@ export async function collectCommittedDiff(cwd: string, args: string[], options?
       ? stderrRaw
       : stderrRaw instanceof Uint8Array ? Buffer.from(stderrRaw).toString("utf8") : "").trim();
     const detail = stderr || (error instanceof Error ? error.message : String(error));
-    throw new Error(detail || `git ${args.join(" ")} failed`);
+    throw new Error(detail || `git ${args.join(" ")} failed`, { cause: error });
   }
   const committedDiffBytes = output.byteLength;
   if (committedDiffBytes > MAX_INLINE_REVIEW_DIFF_BYTES) {
@@ -242,7 +242,7 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     if (/refs\/heads\/main|unknown revision|bad revision|Needed a single revision/i.test(detail)) {
-      throw new Error(`Local main branch is missing (refs/heads/main not found); create local main before running /code-review. (${detail})`);
+      throw new Error(`Local main branch is missing (refs/heads/main not found); create local main before running /code-review. (${detail})`, { cause: error });
     }
     throw error;
   }

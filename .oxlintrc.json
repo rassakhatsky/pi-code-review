@@ -20,7 +20,7 @@
     "typescript/no-useless-default-assignment": "off",
     "typescript/unbound-method": "off",
     "typescript/require-array-sort-compare": "off",
-    "preserve-caught-error": "off",
+    "preserve-caught-error": "deny",
     "no-shadow": "off",
     "unicorn/consistent-function-scoping": "off",
     "unicorn/no-array-sort": "off",
