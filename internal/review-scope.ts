@@ -201,7 +201,7 @@ async function resolveStaleMainRef(repoRoot: string): Promise<string> {
       maxBuffer: 50 * 1024 * 1024,
     });
     const ref = stdout.trim();
-    if (/^refs\/remotes\//.test(ref)) return ref;
+    if (ref.startsWith("refs/remotes/")) return ref;
   } catch {
     // Fall through to the legacy origin/main check.
   }
