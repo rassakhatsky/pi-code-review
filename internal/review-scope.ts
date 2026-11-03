@@ -299,9 +299,9 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
     staleFailureReason = staleResult.reason;
     staleRef = "origin/main";
   }
-  let staleMainFailureReason: string | undefined;
+  let staleMainFailure: string | undefined;
   if (staleCount === undefined) {
-    staleMainFailureReason = staleFailureReason;
+    staleMainFailure = staleFailureReason;
   }
   if (staleCount !== undefined && staleCount > 0) {
     staleMainCommits = staleCount;
@@ -324,7 +324,7 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
     committedDiffBytes,
     staleMainCommits,
     staleMainRef,
-    ...(staleMainFailureReason !== undefined ? { staleMainFailureReason } : {}),
+    ...(staleMainFailure !== undefined ? { staleMainFailureReason: staleMainFailure } : {}),
     prNumber,
     prTitle: prContext?.title,
     prBody: prContext?.body,
