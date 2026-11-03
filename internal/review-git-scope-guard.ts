@@ -242,14 +242,14 @@ const REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS = 5_000_000;
 // at most ~30KB per file with a total-size note, like the inline cap.
 const REVIEW_DIFF_RETURN_MAX_CHARS = 30_000;
 
-function truncateReviewDiffText(text: string): string {
+function truncateReviewDiffText(text: string): { text: string; truncated: boolean } {
   // Fast path: UTF-16 units bound code points from above, so no truncation possible.
-  if (text.length <= REVIEW_DIFF_RETURN_MAX_CHARS) return text;
+  if (text.length <= REVIEW_DIFF_RETURN_MAX_CHARS) return { text, truncated: false };
   const chars = Array.from(text);
-  if (chars.length <= REVIEW_DIFF_RETURN_MAX_CHARS) return text;
-  return `${chars.slice(0, REVIEW_DIFF_RETURN_MAX_CHARS).join("")}\n…truncated, ${Buffer.byteLength(text, "utf8")} bytes total — partial coverage: remaining tail not reviewed`;
+  if (chars.length <= REVIEW_DIFF_RETURN_MAX_CHARS) return { text, truncated: false };
+  return { text: `${chars.slice(0, REVIEW_DIFF_RETURN_MAX_CHARS).join("")}\n…truncated, ${Buffer.byteLength(text, "utf8")} bytes total — partial coverage: remaining tail not reviewed`, truncated: true };
 }
-const reviewDiffCache = new Map<string, string>();
+const reviewDiffCache = new Map<string, { text: string; truncated: boolean }>();
 let reviewDiffCacheChars = 0;
 
 export function clearReviewDiffCache(): void {
@@ -606,7 +606,7 @@ function tokenizeShellCommand(command: string): TokenizedShellCommand {
 }
 
 function hasUnsupportedShellWrapperTokens(tokens: TokenizedShellCommand) {
-  return tokens.segments.some((segment, segmentIndex) => {
+  return tokens.segments.some((_segment, segmentIndex) => {
     const words = tokens.words[segmentIndex] ?? [];
     const wrapperIndex = shellCommandWrapperIndex(words);
     const wrapperName = words[wrapperIndex]?.split("/").pop()?.toLowerCase();
@@ -1036,8 +1036,8 @@ export function registerReviewGitScopeGuard(
         reviewDiffCache.delete(cacheKey);
         reviewDiffCache.set(cacheKey, cached);
         return {
-          content: [{ type: "text", text: cached }],
-          details: { baseline, path: scopedPath, truncated: cached.includes("…truncated,") },
+          content: [{ type: "text", text: cached.text }],
+          details: { baseline, path: scopedPath, truncated: cached.truncated },
         };
       }
       const diffRaw = await runReviewGit(
@@ -1049,19 +1049,18 @@ export function registerReviewGitScopeGuard(
       // Cap the returned per-file text: one generation fans out to 7 lenses
       // that each fetch every file, so an uncapped bundle bloats prompts.
       // A truncated file is partial coverage: the tail is not reviewed.
-      const text = truncateReviewDiffText(diffRaw || `(No committed diff for ${scopedPath}.)`);
-      const truncated = text.includes("…truncated,");
+      const { text, truncated } = truncateReviewDiffText(diffRaw || `(No committed diff for ${scopedPath}.)`);
       reviewDiffCache.delete(cacheKey);
-      reviewDiffCache.set(cacheKey, text);
+      reviewDiffCache.set(cacheKey, { text, truncated });
       reviewDiffCacheChars += text.length;
       // Bound total retained bytes, not just entries: 200 truncated
       // entries would otherwise hold ~6MB across consecutive reviews.
       while (reviewDiffCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffCacheChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS) {
         const oldest = reviewDiffCache.keys().next();
         if (oldest.done) break;
-        const oldestText = reviewDiffCache.get(oldest.value);
+        const oldestEntry = reviewDiffCache.get(oldest.value);
         reviewDiffCache.delete(oldest.value);
-        if (oldestText !== undefined) reviewDiffCacheChars -= oldestText.length;
+        if (oldestEntry !== undefined) reviewDiffCacheChars -= oldestEntry.text.length;
       }
       return {
         content: [{ type: "text", text }],
