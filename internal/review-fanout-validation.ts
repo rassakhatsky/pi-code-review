@@ -161,6 +161,15 @@ export function expectedReviewReviewerKeys(state: ReviewTodoState | undefined): 
   return REVIEW_AGENT_NAMES;
 }
 
+// Total order for fingerprint comparison: the match is order-insensitive
+// because both sides share this comparator, not because of default sort.
+// Keys stay explicit (never String()) so odd shapes sort deterministically.
+function compareUnknownForSort(a: unknown, b: unknown): number {
+  const keyA = typeof a === "string" ? a : JSON.stringify(a) ?? "";
+  const keyB = typeof b === "string" ? b : JSON.stringify(b) ?? "";
+  return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
+}
+
 export function reviewWorkflowScopeDiagnostic(
   input: Record<string, unknown>,
   scope: ReviewDiffScope | undefined,
@@ -177,7 +186,8 @@ export function reviewWorkflowScopeDiagnostic(
   const changedFiles = args.changedFiles;
   const changedFilesMatch = Array.isArray(changedFiles)
     && changedFiles.length === scope.changedFiles.length
-    && [...changedFiles].sort().every((file, index) => file === [...scope.changedFiles].sort()[index]);
+    && [...changedFiles].sort(compareUnknownForSort)
+      .every((file, index) => file === [...scope.changedFiles].sort(compareUnknownForSort)[index]);
   if (
     args.branch === scope.branch
     && args.mergeBase === scope.mergeBase
