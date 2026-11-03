@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
@@ -22,15 +22,6 @@ export async function resolveRepoRootAsync(cwd: string): Promise<string | undefi
     const stderr = typeof execError.stderr === "string" ? execError.stderr : "";
     if (/not a git repository/i.test(stderr)) return undefined;
     throw new Error("Could not verify git repository (timeout/permission); check git access and retry.", { cause: error });
-  }
-}
-
-export function ensureGitExclude(repoRoot: string) {
-  try {
-    const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 }).trim();
-    applyGitExclude(repoRoot, gitDir);
-  } catch {
-    // Best-effort only.
   }
 }
 
