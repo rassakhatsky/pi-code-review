@@ -366,9 +366,15 @@ export async function runReviewFixMode(
       // bound expires (dispatch never started; clear the stale block).
       const startedAt = Date.now();
       const pollDispatchSettlement = () => {
-        if (typeof ctx.isIdle === "function" && !ctx.isIdle()) return;
         if (Date.now() - startedAt >= REVIEW_FIX_DISPATCH_MAX_SETTLEMENT_MS) {
           onFixDispatch?.(false);
+          return;
+        }
+        // A busy agent may be a running fix turn (block stays; settlement
+        // clears it) or unrelated busyness: keep polling until the bound
+        // expires instead of abandoning the stale-block reaper.
+        if (typeof ctx.isIdle === "function" && !ctx.isIdle()) {
+          setTimeout(pollDispatchSettlement, REVIEW_FIX_DISPATCH_SETTLEMENT_POLL_MS);
           return;
         }
         setTimeout(pollDispatchSettlement, REVIEW_FIX_DISPATCH_SETTLEMENT_POLL_MS);
