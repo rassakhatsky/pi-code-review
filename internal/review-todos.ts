@@ -570,7 +570,7 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
   if (!isRecord(value) || value.version !== 1 || typeof value.active !== "boolean") return undefined;
   if (value.mode !== "full" && value.mode !== "single") return undefined;
   const hasAgent = Object.prototype.hasOwnProperty.call(value, "agent");
-  if (value.mode === "full" ? hasAgent : !hasAgent || !isReviewAgentName(value.agent)) return undefined;
+  if (value.mode === "full" ? hasAgent : (!hasAgent || !isReviewAgentName(value.agent))) return undefined;
   if (!Array.isArray(value.items) || typeof value.startedAt !== "number" || typeof value.updatedAt !== "number") {
     return undefined;
   }

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { REVIEW_AGENT_SPECS } from "../extensions/code-review/index.ts";
 import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 import { REVIEW_AGENT_NAMES } from "../internal/review-todos.ts";
-import { REVIEW_COMMAND_AGENT_NAMES } from "../internal/review-command-args.ts";
+import { parseReviewCommandArgs } from "../internal/review-command-args.ts";
 
 function workflowLenses(): Record<string, string> {
   const source = readFileSync(join(import.meta.dir, "..", "internal", "code-review-workflow.js"), "utf8");
@@ -24,9 +24,11 @@ describe("reviewer lens consistency", () => {
     expect([...REVIEW_AGENT_NAMES].sort()).toEqual(expected);
     expect(REVIEW_AGENT_SPECS.map((spec) => spec.name).sort()).toEqual(expected);
     expect(workflowLensKeys().sort()).toEqual(expected);
-    // The extracted arg parser keeps its own agent list; a new lens must
-    // reach it too, or --only would reject a valid agent.
-    expect([...REVIEW_COMMAND_AGENT_NAMES].sort()).toEqual(expected);
+    // The extracted arg parser shares the todo lens list; every lens must
+    // parse under --only, or it would reject a valid agent.
+    for (const lens of expected) {
+      expect(parseReviewCommandArgs(`--only ${lens}`).kind).toBe("run");
+    }
   });
 
   test("extension spec descriptions match the workflow lens wording", () => {

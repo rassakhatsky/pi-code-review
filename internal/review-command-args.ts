@@ -1,6 +1,5 @@
 import { isReviewAgentName, REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoMode } from "./review-todos.js";
 
-export const REVIEW_COMMAND_AGENT_NAMES = REVIEW_AGENT_NAMES;
 export type { ReviewAgentName };
 
 export type ParsedReviewCommand =
@@ -70,13 +69,13 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       if (value === undefined || value.startsWith("--")) {
         return {
           kind: "error",
-          message: `/code-review --only requires an agent name, e.g. /code-review --only code-reviewer. Available agents: ${REVIEW_COMMAND_AGENT_NAMES.join(", ")}`,
+          message: `/code-review --only requires an agent name, e.g. /code-review --only code-reviewer. Available agents: ${REVIEW_AGENT_NAMES.join(", ")}`,
         };
       }
       if (!isReviewAgentName(value.toLowerCase())) {
         return {
           kind: "error",
-          message: `Unknown agent "${value}" for --only. Available agents: ${REVIEW_COMMAND_AGENT_NAMES.join(", ")}`,
+          message: `Unknown agent "${value}" for --only. Available agents: ${REVIEW_AGENT_NAMES.join(", ")}`,
         };
       }
       onlyAgent = value.toLowerCase() as ReviewAgentName;
