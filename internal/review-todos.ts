@@ -171,7 +171,7 @@ export function createReviewTodoState(
 ): ReviewTodoState;
 export function createReviewTodoState(
   mode: ReviewTodoMode,
-  agent: string | undefined = undefined,
+  agent?: string,
   scopeOrNow: ReviewTodoScope | number = Date.now(),
   now = Date.now(),
 ): ReviewTodoState {

@@ -1,0 +1,25 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // Strict by default: `bun run lint` runs plain `oxlint`; strictness lives
+  // here (options.denyWarnings). Intentional violations take scoped disable
+  // comments instead; reportUnusedDisableDirectives keeps them from rotting.
+  // Suspicious is NOT enabled as a category: half of it (e.g. unicorn
+  // style rules, no-unsafe-type-assertion vs our `as`-cast test idiom)
+  // fights this codebase. Adopted suspicious rules are listed explicitly.
+  "plugins": ["unicorn", "typescript", "oxc", "import", "jsdoc", "promise", "node"],
+  "ignorePatterns": ["piolium/**"],
+  "options": {
+    "denyWarnings": true,
+    "typeAware": true,
+    "reportUnusedDisableDirectives": "deny"
+  },
+  "rules": {
+    // Adopted suspicious rules. The deferred unicorn trio stays off:
+    // mutation-semantics review and an ES2023 lib bump are still open.
+    "preserve-caught-error": "deny",
+    "no-shadow": "deny",
+    "unicorn/consistent-function-scoping": "off",
+    "unicorn/no-array-sort": "off",
+    "unicorn/no-array-reverse": "off"
+  }
+}

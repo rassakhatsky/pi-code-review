@@ -1,7 +1,7 @@
 import reviewerConfig from "./review-reviewer-config.json" with { type: "json" };
 import { classifyReviewerReceipt } from "./review-outcome.js";
 import { isRecord, REVIEW_AGENT_NAMES, type ReviewTodoState } from "./review-todos.js";
-import { truncateTextByCodePoints, truncateWithSeparatorBackup } from "./review-text.js";
+import { truncateWithSeparatorBackup } from "./review-text.js";
 import type { ReviewDiffScope } from "./review-git-scope-guard.js";
 
 export type ReviewSubagentResult = Record<string, unknown>;
@@ -10,6 +10,18 @@ export const REVIEW_SUBAGENT_FAILURE_STATES = new Set<string>(reviewerConfig.fai
 export const REVIEW_SUBAGENT_SUCCESS_STATES = new Set<string>(reviewerConfig.successStates);
 
 export const NO_REVIEW_FAILURE_REASON = "reason not exposed by subagent status/result";
+
+// Last-resort tag for values JSON cannot render (functions, symbols, bigint,
+// circular shapes). Never String(): an awkward object must not smuggle
+// "[object Object]" or function source into prompt diagnostics.
+function diagnosticValueTag(value: unknown): string {
+  if (typeof value === "function") return `[function ${value.name || "anonymous"}]`;
+  if (typeof value === "symbol") {
+    return value.description === undefined ? "Symbol()" : `Symbol(${value.description})`;
+  }
+  if (typeof value === "bigint") return `${value}`;
+  return "[unserializable value]";
+}
 
 export function diagnosticText(value: unknown): string | undefined {
   let text: string | undefined;
@@ -22,10 +34,9 @@ export function diagnosticText(value: unknown): string | undefined {
   else if (isRecord(value) && typeof value.reason === "string") text = value.reason;
   else if (value !== undefined && value !== null) {
     try {
-      const serialized = JSON.stringify(value);
-      text = serialized === undefined ? String(value) : serialized;
+      text = JSON.stringify(value) ?? diagnosticValueTag(value);
     } catch {
-      text = String(value);
+      text = diagnosticValueTag(value);
     }
   }
   const normalized = text?.replace(/\s+/g, " ").trim();
@@ -150,6 +161,25 @@ export function expectedReviewReviewerKeys(state: ReviewTodoState | undefined): 
   return REVIEW_AGENT_NAMES;
 }
 
+// Total order for fingerprint comparison: the match is order-insensitive
+// because both sides share this comparator, not because of default sort.
+// Keys stay explicit (never String()); JSON failures fall back to the
+// diagnostic tag so bigint/circular shapes still sort deterministically.
+function sortKeyForUnknown(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value) ?? diagnosticValueTag(value);
+  } catch {
+    return diagnosticValueTag(value);
+  }
+}
+
+function compareUnknownForSort(a: unknown, b: unknown): number {
+  const keyA = sortKeyForUnknown(a);
+  const keyB = sortKeyForUnknown(b);
+  return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
+}
+
 export function reviewWorkflowScopeDiagnostic(
   input: Record<string, unknown>,
   scope: ReviewDiffScope | undefined,
@@ -164,9 +194,13 @@ export function reviewWorkflowScopeDiagnostic(
   }
 
   const changedFiles = args.changedFiles;
-  const changedFilesMatch = Array.isArray(changedFiles)
-    && changedFiles.length === scope.changedFiles.length
-    && [...changedFiles].sort().every((file, index) => file === [...scope.changedFiles].sort()[index]);
+  const sortedReceived = Array.isArray(changedFiles)
+    ? [...changedFiles].sort(compareUnknownForSort)
+    : undefined;
+  const sortedExpected = [...scope.changedFiles].sort(compareUnknownForSort);
+  const changedFilesMatch = sortedReceived !== undefined
+    && sortedReceived.length === sortedExpected.length
+    && sortedReceived.every((file, index) => file === sortedExpected[index]);
   if (
     args.branch === scope.branch
     && args.mergeBase === scope.mergeBase
@@ -174,9 +208,7 @@ export function reviewWorkflowScopeDiagnostic(
     && changedFilesMatch
   ) return undefined;
 
-  const receivedChangedFiles = Array.isArray(changedFiles)
-    ? JSON.stringify(changedFiles)
-    : diagnosticText(changedFiles) ?? "(missing)";
+  const receivedChangedFiles = diagnosticText(changedFiles) ?? "(missing)";
   return [
     "Reviewer workflow arguments did not match the frozen review scope.",
     `Expected branch=${scope.branch}, mergeBase=${scope.mergeBase}, head=${scope.headSha}, changedFiles=${JSON.stringify(scope.changedFiles)};`,

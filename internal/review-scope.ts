@@ -113,11 +113,14 @@ export async function collectCommittedDiff(cwd: string, args: string[], options?
     if (error instanceof Error && (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
       return { committedDiff: undefined, committedDiffBytes: maxBuffer + 1 };
     }
-    const stderr = error instanceof Error && "stderr" in error
-      ? String((error as { stderr?: unknown }).stderr ?? "").trim()
-      : "";
+    const stderrRaw = error instanceof Error && "stderr" in error
+      ? (error as { stderr?: unknown }).stderr
+      : undefined;
+    const stderr = (typeof stderrRaw === "string"
+      ? stderrRaw
+      : stderrRaw instanceof Uint8Array ? Buffer.from(stderrRaw).toString("utf8") : "").trim();
     const detail = stderr || (error instanceof Error ? error.message : String(error));
-    throw new Error(detail || `git ${args.join(" ")} failed`);
+    throw new Error(detail || `git ${args.join(" ")} failed`, { cause: error });
   }
   const committedDiffBytes = output.byteLength;
   if (committedDiffBytes > MAX_INLINE_REVIEW_DIFF_BYTES) {
@@ -201,7 +204,7 @@ async function resolveStaleMainRef(repoRoot: string): Promise<string> {
       maxBuffer: 50 * 1024 * 1024,
     });
     const ref = stdout.trim();
-    if (/^refs\/remotes\//.test(ref)) return ref;
+    if (ref.startsWith("refs/remotes/")) return ref;
   } catch {
     // Fall through to the legacy origin/main check.
   }
@@ -239,7 +242,7 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     if (/refs\/heads\/main|unknown revision|bad revision|Needed a single revision/i.test(detail)) {
-      throw new Error(`Local main branch is missing (refs/heads/main not found); create local main before running /code-review. (${detail})`);
+      throw new Error(`Local main branch is missing (refs/heads/main not found); create local main before running /code-review. (${detail})`, { cause: error });
     }
     throw error;
   }
@@ -296,9 +299,9 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
     staleFailureReason = staleResult.reason;
     staleRef = "origin/main";
   }
-  let staleMainFailureReason: string | undefined;
+  let staleMainFailure: string | undefined;
   if (staleCount === undefined) {
-    staleMainFailureReason = staleFailureReason;
+    staleMainFailure = staleFailureReason;
   }
   if (staleCount !== undefined && staleCount > 0) {
     staleMainCommits = staleCount;
@@ -321,7 +324,7 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
     committedDiffBytes,
     staleMainCommits,
     staleMainRef,
-    ...(staleMainFailureReason !== undefined ? { staleMainFailureReason } : {}),
+    ...(staleMainFailure !== undefined ? { staleMainFailureReason: staleMainFailure } : {}),
     prNumber,
     prTitle: prContext?.title,
     prBody: prContext?.body,

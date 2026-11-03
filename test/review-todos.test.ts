@@ -149,6 +149,7 @@ describe("review todo persistence", () => {
   });
 
   test("enforces the checklist mode-agent relationship", () => {
+    // eslint-disable-next-line no-constant-condition -- type-level assertions only (the calls throw at runtime).
     if (false) {
       // @ts-expect-error single-agent mode requires an agent
       createReviewTodoState("single", undefined, scope, 123);

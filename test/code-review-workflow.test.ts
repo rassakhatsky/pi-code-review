@@ -166,7 +166,7 @@ describe("code review workflow delegation", () => {
     await runWorkflow({
       ...validScopeArgs,
       runtimeAgents: runtimeAgentNames,
-      reviewerLenses: { ...Object.fromEntries(reviewerConfig.reviewerKeys.map((key) => [key, `Lens for ${key}`])) },
+      reviewerLenses: Object.fromEntries(reviewerConfig.reviewerKeys.map((key) => [key, `Lens for ${key}`])),
       selectedChecklistId: "full",
       selectedRuntimeAgent: "full",
     }, runs);
