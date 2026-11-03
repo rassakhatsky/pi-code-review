@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import reviewerConfig from "./review-reviewer-config.json" with { type: "json" };
+import { publishedReviewFindingsCount } from "./review-report-parse.js";
 import { truncateTextByCodePoints } from "./review-text.js";
 
 export const REVIEW_TODO_TOOL_NAME = "review_todo";
@@ -655,6 +656,25 @@ export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): numb
   if (!match) return undefined;
   const count = Number(match[1]);
   return Number.isSafeInteger(count) ? count : undefined;
+}
+
+export function correctPublishedReportTodoCount(
+  state: ReviewTodoState,
+  reportText: string | undefined,
+  now = Date.now(),
+): { state: ReviewTodoState; corrected: boolean } {
+  const report = state.items.find((item) => item.id === "report");
+  if (!report || report.status === "blocked") return { state, corrected: false };
+  // Single source of truth is the report text: a model-completed row may
+  // carry a lying ("0") or unparsable ("3 findings (1 blocking)") detail,
+  // which would otherwise persist into the stored findings count and the
+  // next unchanged-diff skip message.
+  const textCount = reportText === undefined ? undefined : publishedReviewFindingsCount(reportText);
+  if (textCount === undefined) return { state, corrected: false };
+  if (report.status === "completed" && reviewFindingsCount(state) === textCount) return { state, corrected: false };
+  const completed = applyReviewTodoAction(state, { action: "complete", id: "report", detail: String(textCount) }, now);
+  if (completed.error) return { state, corrected: false };
+  return { state: completed.state, corrected: true };
 }
 
 export {

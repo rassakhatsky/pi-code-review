@@ -28,6 +28,7 @@ import { sanitizePromptSingleLine } from "../../internal/review-text.js";
 import {
   applyReviewTodoAction,
   completeSuccessfulReviewTodoState,
+  correctPublishedReportTodoCount,
   createReviewTodoState,
   finalizeReviewTodoState,
   recordReviewTodoFailure,
@@ -44,9 +45,6 @@ import {
   type ReviewTodoMode,
   type ReviewTodoState,
 } from "../../internal/review-todos.js";
-import {
-  publishedReviewFindingsCount,
-} from "../../internal/review-report-parse.js";
 import {
   boundReviewFailureDetail,
   diagnosticText,
@@ -1374,19 +1372,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   });
 
   const completePublishedReportTodo = (message: Record<string, unknown> | undefined) => {
-    const report = reviewTodoState?.active
-      ? reviewTodoState.items.find((item) => item.id === "report")
-      : undefined;
-    if (!report || report.status === "completed" || report.status === "blocked") return;
-    const text = assistantMessageText(message);
-    const findingsCount = text === undefined ? undefined : publishedReviewFindingsCount(text);
-    if (findingsCount === undefined) return;
-    const completed = applyReviewTodoAction(reviewTodoState!, {
-      action: "complete",
-      id: "report",
-      detail: String(findingsCount),
-    });
-    if (!completed.error) reviewTodoState = completed.state;
+    if (!reviewTodoState?.active) return;
+    reviewTodoState = correctPublishedReportTodoCount(reviewTodoState, assistantMessageText(message)).state;
   };
 
   pi.on("agent_settled", async (_event, ctx) => {

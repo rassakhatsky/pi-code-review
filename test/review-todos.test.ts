@@ -4,6 +4,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   applyReviewTodoAction,
   completeSuccessfulReviewTodoState,
+  correctPublishedReportTodoCount,
   createReviewTodoState,
   finalizeReviewTodoState,
   invalidateReviewTodoState,
@@ -102,6 +103,36 @@ describe("review todo persistence", () => {
     for (const bad of ["", "abc", "3.5", "-1", "none", "3  findings  extra"]) {
       expect(reviewFindingsCount(stateWith(bad))).toBeUndefined();
     }
+  });
+
+  test("corrects a model-completed report count from the report text", () => {
+    const reportWith = (detail: string | undefined) => {
+      const state = createReviewTodoState("full", undefined, scope, 123);
+      const completed = applyReviewTodoAction(state, { action: "complete", id: "report", ...(detail === undefined ? {} : { detail }) }, 124);
+      if (completed.error) throw new Error(completed.message);
+      return completed.state;
+    };
+    const text = "## Findings\n\n1. issue (blocking): a\n\n2. todo (non-blocking): b";
+    // Lying detail is corrected to the text count.
+    const lied = correctPublishedReportTodoCount(reportWith("0"), text, 125);
+    expect(lied.corrected).toBe(true);
+    expect(reviewFindingsCount(lied.state)).toBe(2);
+    // Unparsable honest detail is corrected too.
+    const prose = correctPublishedReportTodoCount(reportWith("2 findings (1 blocking)"), text, 125);
+    expect(prose.corrected).toBe(true);
+    expect(reviewFindingsCount(prose.state)).toBe(2);
+    // Matching machine detail is left alone.
+    const clean = correctPublishedReportTodoCount(reportWith("2"), text, 125);
+    expect(clean.corrected).toBe(false);
+    expect(clean.state.updatedAt).toBe(124);
+    // Pending rows still complete from text (existing settlement behavior).
+    const pending = correctPublishedReportTodoCount(createReviewTodoState("full", undefined, scope, 123), text, 125);
+    expect(pending.corrected).toBe(true);
+    expect(reviewFindingsCount(pending.state)).toBe(2);
+    // Unparsable text never overwrites the row.
+    const kept = correctPublishedReportTodoCount(reportWith("0"), "no structured report here", 125);
+    expect(kept.corrected).toBe(false);
+    expect(reviewFindingsCount(kept.state)).toBe(0);
   });
 
   test("reports malformed persisted scopes instead of treating them as missing", () => {

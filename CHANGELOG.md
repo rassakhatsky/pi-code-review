@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Settlement corrects the report row from the published report text: a model-completed `"0"` detail no longer persists a false zero count (and drops the next skip message to "unknown"), matching the `--fix` text-first rule.
+
 - `/code-review --only` matches lens names case-insensitively, consistent with `/code-review-feedback`.
 - Zero-findings detection accepts `No blocking issues.`, `No issues.`, `No findings.`, and `None.` — not only sentences ending in `found`.
 - `/code-review --pr` rejects numbers beyond the safe integer range instead of looking up the wrong PR.
