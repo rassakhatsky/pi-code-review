@@ -75,7 +75,9 @@ async function readWorkingTreeStatus(repoRoot: string, trackedOnly = false): Pro
 // halved middle: capped-out entries are counted, so the fixer reports them
 // as unapplied rather than silently dropping a blocking fix.
 function buildTruncatedFixReport(report: string): { text: string; keptEntries: number; omittedEntries: number; unparsed: boolean } {
-  const overview = extractFixReportOverview(report);
+  // Bound the overview scan: headings live at the head, so the first 64k
+  // chars are plenty and the lazy regex never scans a huge tail.
+  const overview = extractFixReportOverview(report.slice(0, 64 * 1024));
   const overviewText = overview ? `Code overview (from full report):\n${overview}\n\n` : "";
   const { findings, optional } = extractPublishedReviewSections(report);
   const blocks = [

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Truncated single-lens runs now report the skipped diff as `over 120000 bytes` instead of `0 bytes` in the per-file delivery line.
 - `/code-review --only`/`--quick` single-lens runs no longer refuse branches past the 50-file scope cap; they review the first 50 files with a coverage notice. Full reviews still refuse rather than publish with a blind spot.
 - Re-review skips on an unchanged diff now carry the stale-baseline warning when local main has moved on, instead of reporting a clean skip on a stale base.
 

@@ -83,7 +83,22 @@ async function runGitScopeCommand(cwd: string, args: string[], trimOutput = true
 // the files the new commits touch instead of only saying "prioritize".
 export async function collectChangedFileList(cwd: string, fromSha: string, toSha: string): Promise<readonly string[]> {
   const raw = await runGitScopeCommand(cwd, ["diff", "--name-only", "-z", `${fromSha}..${toSha}`], false);
-  return raw.split("\0").filter((file) => file.length > 0);
+  // Bound the re-review listing like the 50-file changedFiles scope cap:
+  // the prompt names 50 and counts the rest, so keep 51 (overflow signal)
+  // without materializing a full per-file array on huge ranges.
+  const files: string[] = [];
+  let start = 0;
+  while (files.length < MAX_REVIEW_CHANGED_FILES + 1) {
+    const end = raw.indexOf("\0", start);
+    if (end === -1) {
+      if (start < raw.length) files.push(raw.slice(start));
+      break;
+    }
+    if (end > start) files.push(raw.slice(start, end));
+    start = end + 1;
+    if (start >= raw.length) break;
+  }
+  return files;
 }
 
 export async function collectCommittedDiff(cwd: string, args: string[], options?: { maxBuffer?: number }) {
@@ -277,7 +292,9 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number, cu
   // full diff first; a huge branch would waste memory or throw maxBuffer
   // instead of reaching the clean reviewer-coverage refusal.
   const { committedDiff, committedDiffBytes } = changedFilesTruncated > 0
-    ? { committedDiff: undefined, committedDiffBytes: 0 }
+    // Degraded lower bound like collectCommittedDiff: the diff was never
+    // measured, so report over the inline limit instead of 0 bytes.
+    ? { committedDiff: undefined, committedDiffBytes: MAX_INLINE_REVIEW_DIFF_BYTES + 1 }
     : scopedChangedFiles.length > 0
       // Fail fast past the inline limit instead of buffering megabytes only to discard them.
       ? await collectCommittedDiff(repoRoot, ["diff", baseline], { maxBuffer: REVIEW_INLINE_DIFF_MAX_BUFFER })

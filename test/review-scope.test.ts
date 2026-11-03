@@ -191,6 +191,9 @@ describe("review scope stale-main failure", () => {
       expect(scope.changedFilesTruncated).toBe(5);
       expect(scope.diffStat).toBe("");
       expect(scope.committedDiff).toBeUndefined();
+      // Degraded lower bound, never a 0-byte total: the diff was skipped, not measured empty.
+      expect(scope.committedDiffBytes).toBeGreaterThan(120000);
+      expect(formatReviewDiffSize(scope.committedDiffBytes)).toBe("over 120000 bytes");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -262,6 +265,30 @@ describe("review scope changed files", () => {
       const to = git("rev-parse", "HEAD");
       expect(await collectChangedFileList(root, from, to)).toEqual(["a.txt"]);
       expect(await collectChangedFileList(root, to, to)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("caps a huge new-commits file list instead of collecting it all", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      git("config", "user.name", "Pi Code Review Test");
+      git("config", "user.email", "pi-code-review-test@example.com");
+      writeFileSync(join(root, "base.txt"), "base\n");
+      git("add", "base.txt");
+      git("commit", "-m", "base");
+      const from = git("rev-parse", "HEAD");
+      for (let i = 0; i < 60; i++) writeFileSync(join(root, `new-${i}.txt`), `content ${i}\n`);
+      git("add", "-A");
+      git("commit", "-m", "60 files");
+      const to = git("rev-parse", "HEAD");
+      const files = await collectChangedFileList(root, from, to);
+      // Prompt names 50 and counts the rest; the 51st entry signals overflow.
+      expect(files).toHaveLength(51);
+      expect(files[0]).toBe("new-0.txt");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
