@@ -5,7 +5,6 @@
   "rules": {
     "no-constant-condition": "off",
     "no-control-regex": "off",
-    "no-unused-vars": "off",
-    "unicorn/no-useless-spread": "off"
+    "no-unused-vars": "off"
   }
 }
