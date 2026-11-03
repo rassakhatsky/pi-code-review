@@ -980,6 +980,9 @@ export function registerReviewGitScopeGuard(
       const cacheKey = reviewDiffCacheKey(cwd, baseline, scopedPath);
       const cached = reviewDiffCache.get(cacheKey);
       if (cached !== undefined) {
+        // Refresh insertion order so hot paths survive eviction (LRU, not FIFO).
+        reviewDiffCache.delete(cacheKey);
+        reviewDiffCache.set(cacheKey, cached);
         return {
           content: [{ type: "text", text: cached }],
           details: { baseline, path: scopedPath },
