@@ -8,9 +8,11 @@ import {
   clearReviewDiffCache,
   normalizeReviewDiffPath,
   registerReviewGitScopeGuard,
+  reviewBashScopeViolation,
   reviewDiffCacheStats,
   reviewFixCommitViolation,
   reviewGitScopeViolation,
+  reviewShellInspectionViolation,
   reviewSubagentArtifactViolation,
   type ReviewDiffScope,
 } from "../internal/review-git-scope-guard.ts";
@@ -61,6 +63,22 @@ describe("review Git scope guard", () => {
       "env -S'git status'",
     ]) {
       expect(reviewGitScopeViolation(command)).toEqual(expect.stringContaining(OPAQUE_SHELL_REASON));
+    }
+  });
+
+  test("shares one tokenization for the combined Bash scope check", () => {
+    expect(reviewBashScopeViolation('sh -c "git status"')).toEqual(expect.stringContaining(OPAQUE_SHELL_REASON));
+    expect(reviewBashScopeViolation("G=git; $G diff main...HEAD")).toEqual(expect.stringContaining(DYNAMIC_EXECUTABLE_REASON));
+    expect(reviewBashScopeViolation("bun test && bun run typecheck")).toEqual(expect.stringContaining("multiple shell commands"));
+    expect(reviewBashScopeViolation("bun run typecheck")).toBeUndefined();
+    for (const command of [
+      'sh -c "git status"',
+      "G=git; $G diff main...HEAD",
+      "bun test && bun run typecheck",
+      "git log main..HEAD | head",
+      "bun run typecheck",
+    ]) {
+      expect(reviewBashScopeViolation(command)).toBe(reviewGitScopeViolation(command) ?? reviewShellInspectionViolation(command));
     }
   });
 
