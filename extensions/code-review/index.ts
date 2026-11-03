@@ -1547,10 +1547,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           // Async so slow local git never freezes the TUI event loop.
           const { stdout } = await execFileAsync("git", ["branch", "--show-current"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 });
           setupBranch = stdout.trim() || undefined;
-        } catch {
+        } catch (error) {
           setupBranch = undefined;
+          ctx.ui.notify(`Could not determine current branch (${error instanceof Error ? error.message : String(error)}); running model setup with defaults.`, "warning");
         }
-        if (setupBranch !== undefined && setupBranch !== "main") {
+        if (setupBranch === undefined || setupBranch !== "main") {
           const setupTiers: readonly ReviewAgentTier[] = mode === "single"
             ? [REVIEW_AGENT_SPECS.find((spec) => spec.name === agent)?.tier ?? "reviewer"]
             : ["reviewer", "light"];
