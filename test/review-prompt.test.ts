@@ -70,4 +70,18 @@ describe("review prompt truncated stat", () => {
     expect(out).toContain("(stat skipped: 10 files beyond first 50 out of scope)");
     expect(out).not.toContain("Committed diff stat:\n(empty)");
   });
+
+  test("a truncated per-file scope renders per-file delivery with total size", () => {
+    const truncatedPerFile: ReviewScope = {
+      ...scope,
+      diffStat: "",
+      changedFiles: Array.from({ length: 50 }, (_, i) => `src/${i}.ts`),
+      changedFilesTruncated: 10,
+      committedDiff: undefined,
+      committedDiffBytes: 120_001,
+    };
+    const out = formatReviewScope(truncatedPerFile, "0123456789abcdef");
+    expect(out).toContain("Diff delivery: per-file via review_diff (over 120000 bytes total)");
+    expect(out).toContain("(stat skipped: 10 files beyond first 50 out of scope)");
+  });
 });
