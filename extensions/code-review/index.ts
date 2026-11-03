@@ -507,8 +507,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           // inline, so list them separately; a missing list falls back to the
           // generic wording rather than failing the re-review.
           let incrementalFiles: readonly string[] | undefined;
+          let incrementalFilesTotal: number | undefined;
           try {
-            incrementalFiles = await collectChangedFileList(repoRoot, previousScope.headSha, scope.headSha);
+            const incrementalList = await collectChangedFileList(repoRoot, previousScope.headSha, scope.headSha);
+            incrementalFiles = incrementalList.files;
+            incrementalFilesTotal = incrementalList.total;
           } catch (error) {
             ctx.ui.notify(`Incremental file list failed (${error instanceof Error ? error.message : String(error)}); using generic wording.`, "warning");
             incrementalFiles = undefined;
@@ -519,7 +522,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             lastReviewedHead: previousScope.headSha,
             incrementalDiff: incremental.committedDiff,
             incrementalDiffBytes: incremental.committedDiffBytes,
-            ...(incrementalFiles !== undefined ? { incrementalFiles } : {}),
+            ...(incrementalFiles !== undefined ? { incrementalFiles, incrementalFilesTotal } : {}),
           };
         } catch (error) {
           ctx.ui.notify(`Incremental diff failed (${error instanceof Error ? error.message : String(error)}); falling back to full review.`, "warning");

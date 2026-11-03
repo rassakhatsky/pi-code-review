@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Incremental re-review file counts stay exact past 51 files: the collector counts the full new-commits range while storing the first 50, so 60 files render `+10 more` instead of `+1 more`.
+- Truncated single-lens runs render `(stat skipped: N files beyond first 50 out of scope)` instead of `(empty)` on the committed diff stat line.
+
 - Truncated single-lens runs now report the skipped diff as `over 120000 bytes` instead of `0 bytes` in the per-file delivery line.
 - `/code-review --only`/`--quick` single-lens runs no longer refuse branches past the 50-file scope cap; they review the first 50 files with a coverage notice. Full reviews still refuse rather than publish with a blind spot.
 - Re-review skips on an unchanged diff now carry the stale-baseline warning when local main has moved on, instead of reporting a clean skip on a stale base.

@@ -17,15 +17,16 @@ export function truncatePrBodyForPrompt(body: string): string {
   return `${truncateTextByCodePoints(clean, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${chars.length} chars)`;
 }
 
-export function formatIncrementalFiles(files: readonly string[] | undefined): string {
+export function formatIncrementalFiles(files: readonly string[] | undefined, total?: number): string {
   if (files === undefined) return "files changed by the new commits";
-  if (files.length === 0) return "files changed by the new commits (empty range)";
+  const count = total ?? files.length;
+  if (files.length === 0 && count === 0) return "files changed by the new commits (empty range)";
   // Bound the prompt like the 50-file changedFiles scope cap: one git spawn
   // per file per lens stalls very large branches, so name the first files
   // and count the rest instead of inlining hundreds of bullets.
   // security: hostile names are display-sanitized; tool paths stay raw.
   const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES).map((file) => sanitizeReviewPathForPrompt(file));
-  const rest = files.length - shown.length;
+  const rest = count - shown.length;
   const bullets = shown.map((file) => `- ${file}`).join("\n");
   return rest > 0
     ? `these new-commit files:\n${bullets}\n- ... (+${rest} more)`
@@ -55,6 +56,7 @@ export type ReviewScope = Omit<ReviewTodoScope, "repoRoot" | "branch" | "mergeBa
   incrementalDiff?: string;
   incrementalDiffBytes?: number;
   incrementalFiles?: readonly string[];
+  incrementalFilesTotal?: number;
   prNumber?: number;
   prTitle?: string;
   prBody?: string;
@@ -81,24 +83,23 @@ async function runGitScopeCommand(cwd: string, args: string[], trimOutput = true
 
 // File list for the new-commits range of a re-review, so the prompt can name
 // the files the new commits touch instead of only saying "prioritize".
-export async function collectChangedFileList(cwd: string, fromSha: string, toSha: string): Promise<readonly string[]> {
+export async function collectChangedFileList(cwd: string, fromSha: string, toSha: string): Promise<{ files: readonly string[]; total: number }> {
   const raw = await runGitScopeCommand(cwd, ["diff", "--name-only", "-z", `${fromSha}..${toSha}`], false);
   // Bound the re-review listing like the 50-file changedFiles scope cap:
-  // the prompt names 50 and counts the rest, so keep 51 (overflow signal)
-  // without materializing a full per-file array on huge ranges.
+  // the prompt names 50 and counts the rest, so keep 50 and count the
+  // total by scanning NUL separators without materializing the tail.
   const files: string[] = [];
+  let total = 0;
   let start = 0;
-  while (files.length < MAX_REVIEW_CHANGED_FILES + 1) {
+  while (start < raw.length) {
     const end = raw.indexOf("\0", start);
-    if (end === -1) {
-      if (start < raw.length) files.push(raw.slice(start));
-      break;
-    }
-    if (end > start) files.push(raw.slice(start, end));
-    start = end + 1;
-    if (start >= raw.length) break;
+    const entry = end === -1 ? raw.slice(start) : raw.slice(start, end);
+    start = end === -1 ? raw.length : end + 1;
+    if (entry.length === 0) continue;
+    total += 1;
+    if (files.length < MAX_REVIEW_CHANGED_FILES) files.push(entry);
   }
-  return files;
+  return { files, total };
 }
 
 export async function collectCommittedDiff(cwd: string, args: string[], options?: { maxBuffer?: number }) {

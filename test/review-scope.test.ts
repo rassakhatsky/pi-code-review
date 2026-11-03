@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectChangedFileList, collectCommittedDiff, formatReviewDiffSize, resolveReviewScope, REVIEW_INLINE_DIFF_MAX_BUFFER, staleMainFailureReason } from "../internal/review-scope.ts";
+import { collectChangedFileList, collectCommittedDiff, formatIncrementalFiles, formatReviewDiffSize, resolveReviewScope, REVIEW_INLINE_DIFF_MAX_BUFFER, staleMainFailureReason } from "../internal/review-scope.ts";
 
 function errorWith(props: Record<string, unknown>, message = "git failed"): Error {
   return Object.assign(new Error(message), props);
@@ -263,8 +263,9 @@ describe("review scope changed files", () => {
       git("commit", "-m", "a");
       const from = git("rev-parse", "main");
       const to = git("rev-parse", "HEAD");
-      expect(await collectChangedFileList(root, from, to)).toEqual(["a.txt"]);
-      expect(await collectChangedFileList(root, to, to)).toEqual([]);
+      expect((await collectChangedFileList(root, from, to)).files).toEqual(["a.txt"]);
+      expect((await collectChangedFileList(root, from, to)).total).toBe(1);
+      expect(await collectChangedFileList(root, to, to)).toEqual({ files: [], total: 0 });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -285,10 +286,13 @@ describe("review scope changed files", () => {
       git("add", "-A");
       git("commit", "-m", "60 files");
       const to = git("rev-parse", "HEAD");
-      const files = await collectChangedFileList(root, from, to);
-      // Prompt names 50 and counts the rest; the 51st entry signals overflow.
-      expect(files).toHaveLength(51);
+      const { files, total } = await collectChangedFileList(root, from, to);
+      // Prompt names 50 and counts the rest; the total keeps the true count.
+      expect(files).toHaveLength(50);
+      expect(total).toBe(60);
       expect(files[0]).toBe("new-0.txt");
+      // Wire-through: collect output into the prompt formatter keeps +10.
+      expect(formatIncrementalFiles(files, total)).toContain("(+10 more)");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

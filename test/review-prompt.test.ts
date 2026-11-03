@@ -57,3 +57,17 @@ describe("review prompt sanitizing", () => {
     expect(out).toContain("Title: title Body: forged");
   });
 });
+
+describe("review prompt truncated stat", () => {
+  test("a truncated single-lens scope names the skipped stat instead of (empty)", () => {
+    const truncated: ReviewScope = {
+      ...scope,
+      diffStat: "",
+      changedFiles: Array.from({ length: 50 }, (_, i) => `src/${i}.ts`),
+      changedFilesTruncated: 10,
+    };
+    const out = formatReviewScope(truncated, "0123456789abcdef");
+    expect(out).toContain("(stat skipped: 10 files beyond first 50 out of scope)");
+    expect(out).not.toContain("Committed diff stat:\n(empty)");
+  });
+});
