@@ -14,10 +14,8 @@
     "reportUnusedDisableDirectives": "deny"
   },
   "rules": {
-    // Each "off" below is removed by its fix group; only the deferred
-    // unicorn trio at the end has no group (mutation-semantics review and
-    // an ES2023 lib bump are still open).
-    "typescript/unbound-method": "off",
+    // Adopted suspicious rules. The deferred unicorn trio stays off:
+    // mutation-semantics review and an ES2023 lib bump are still open.
     "preserve-caught-error": "deny",
     "no-shadow": "deny",
     "unicorn/consistent-function-scoping": "off",

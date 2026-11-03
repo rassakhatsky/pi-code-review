@@ -2035,7 +2035,7 @@ describe("code review extension foreground lifecycle", () => {
     context.ui.select = async () => {
       return "Leave fixes unstaged";
     };
-    const origSelect = context.ui.select;
+    const origSelect = context.ui.select.bind(context.ui);
     context.ui.select = async (title: string, options?: string[]) => {
       if (title.startsWith("What should review fixes cover?")) scopeAsked = true;
       return origSelect(title, options as string[]);
