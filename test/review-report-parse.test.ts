@@ -80,10 +80,11 @@ describe("review report parse", () => {
     expect(publishedReviewOptionalCount("## Optional feedback\n\n1. note (non-blocking): context\n\n2. suggestion (non-blocking): act")).toBe(1);
     expect(publishedReviewOptionalCount("## Optional feedback\n\n**1. suggestion (non-blocking): a**\n\n**2. suggestion (non-blocking): b**")).toBe(2);
     expect(publishedReviewOptionalCount("## Optional feedback\n\nA suggestion was discussed here")).toBeUndefined();
+    // A misplaced blocking entry must not truncate the Optional section.
+    expect(publishedReviewOptionalCount("## Optional feedback\n\n**issue (blocking): misplaced**\n\n1. suggestion (non-blocking): act")).toBe(1);
   });
 
-  test("distinguishes absent Optional feedback from present-but-unparsable", () => {
-    // Incidental prose mention must not pose as an unparsable section.
+  test("distinguishes absent Optional feedback from present-but-unparsable", () => {    // Incidental prose mention must not pose as an unparsable section.
     expect(describePublishedReviewOptional("## Findings\n\n`No issues found.`\n\n## Code overview\nOptional feedback was great"))
       .toEqual({ kind: "absent" });
     expect(describePublishedReviewOptional("## Findings\n\n1. issue (blocking): a"))

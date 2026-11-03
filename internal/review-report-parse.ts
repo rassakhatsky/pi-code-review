@@ -68,8 +68,9 @@ export function extractPublishedReviewSections(text: string): { findings?: strin
   const optionalHeader = PUBLISHED_OPTIONAL_HEADER.exec(text);
   if (optionalHeader) {
     const rest = text.slice(optionalHeader.index + optionalHeader[0].length);
-    // A fully-bolded entry line must not serve as the section terminator.
-    const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\(non-blocking\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
+    // A fully-bolded entry line must not serve as the section terminator,
+    // whether blocking or non-blocking: a misplaced entry stays in-section.
+    const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\((?:blocking|non-blocking)\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
     result.optional = nextHeader ? rest.slice(0, nextHeader.index) : rest;
   }
   return result;

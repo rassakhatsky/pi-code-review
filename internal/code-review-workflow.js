@@ -45,7 +45,7 @@ if (reviewerKeys.length === 0) {
 const reviewerStates = args?.reviewerStates && typeof args.reviewerStates === "object" && !Array.isArray(args.reviewerStates)
   ? args.reviewerStates
   : {};
-function reviewerStateList(value, fallback) {
+function reviewerStateList(value, name) {
   if (
     Array.isArray(value)
     && value.length > 0
@@ -53,22 +53,10 @@ function reviewerStateList(value, fallback) {
   ) {
     return value.map((entry) => entry.toLowerCase());
   }
-  return fallback;
+  throw new Error(`Invalid reviewer states: reviewerStates.${name} must be a non-empty array of non-empty strings.`);
 }
-const reviewerFailureStates = new Set(reviewerStateList(reviewerStates.failure, [
-  "failed",
-  "partial",
-  "error",
-  "rejected",
-  "stopped",
-  "cancelled",
-]));
-const reviewerSuccessStates = new Set(reviewerStateList(reviewerStates.success, [
-  "completed",
-  "complete",
-  "succeeded",
-  "success",
-]));
+const reviewerFailureStates = new Set(reviewerStateList(reviewerStates.failure, "failure"));
+const reviewerSuccessStates = new Set(reviewerStateList(reviewerStates.success, "success"));
 const missingRuntimeAgents = reviewerKeys.filter((key) => {
   const agent = runtimeAgents[key];
   return typeof agent !== "string" || agent.trim().length === 0;

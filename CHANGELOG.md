@@ -4,6 +4,9 @@
 
 - `/code-review --only` matches lens names case-insensitively, consistent with `/code-review-feedback`.
 - Zero-findings detection accepts `No blocking issues.`, `No issues.`, `No findings.`, and `None.` — not only sentences ending in `found`.
+- `/code-review --pr` rejects numbers beyond the safe integer range instead of looking up the wrong PR.
+- Optional-feedback parsing no longer truncates the section at a misplaced blocking entry.
+- Reviewer workflow requires extension-resolved result states and fails fast when absent instead of silently using a stale hardcoded copy.
 
 - `/code-review` arg strictness: repeat `--only`/`--pr` now errors, and unknown flags error even with `--help` instead of hiding typos.
 - Fix P10-005 (High): pin committed and per-file diffs to `git diff --text --no-ext-diff --no-textconv` so repo-controlled `.gitattributes` (`-diff`, `diff=`, textconv) cannot hide reviewed content as `Binary files differ`.

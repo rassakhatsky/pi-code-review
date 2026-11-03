@@ -101,7 +101,14 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
           message: "/code-review --pr requires a positive PR number, e.g. /code-review --pr 123.",
         };
       }
-      prNumber = Number(value);
+      const parsed = Number(value);
+      if (!Number.isSafeInteger(parsed)) {
+        return {
+          kind: "error",
+          message: "/code-review --pr requires a positive PR number, e.g. /code-review --pr 123.",
+        };
+      }
+      prNumber = parsed;
       index++;
       continue;
     }

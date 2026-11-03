@@ -53,6 +53,10 @@ const validScopeArgs = {
   changedFiles: ["src/a.ts"],
   diffDelivery: "inline",
   summary: "test summary",
+  reviewerStates: {
+    failure: [...reviewerConfig.failureStates],
+    success: [...reviewerConfig.successStates],
+  },
 };
 
 function createWorkflowFunction(): WorkflowFunction {
@@ -199,6 +203,10 @@ describe("code review workflow delegation", () => {
       diffDelivery: "inline",
       summary: "test summary",
       runtimeAgents: runtimeAgentNames,
+      reviewerStates: {
+        failure: [...reviewerConfig.failureStates],
+        success: [...reviewerConfig.successStates],
+      },
       selectedChecklistId: "full",
       selectedRuntimeAgent: "full",
     }, runs);
@@ -274,7 +282,7 @@ describe("code review workflow delegation", () => {
     expect(calls[0]).toHaveLength(7);
     expect(calls[1]?.map(({ key }) => key)).toEqual([`${failedKey}-retry-1`]);
     expect(result).toHaveLength(7);
-    expect(result.find((receipt) => receipt.key === failedKey)).toMatchObject({
+    expect((result as WorkflowResult[]).find((receipt) => receipt.key === failedKey)).toMatchObject({
       key: failedKey,
       ok: true,
       state: "completed",
@@ -504,6 +512,10 @@ describe("code review workflow delegation", () => {
       diffDelivery: "inline",
       summary: "test summary",
       runtimeAgents: runtimeAgentNames,
+      reviewerStates: {
+        failure: [...reviewerConfig.failureStates],
+        success: [...reviewerConfig.successStates],
+      },
       selectedChecklistId: "code-reviewer",
       selectedRuntimeAgent: runtimeAgentNames["code-reviewer"],
     }, runs);
@@ -716,31 +728,21 @@ describe("code review workflow delegation", () => {
     expect(calls[0]?.[0]?.task).toContain("Checklist ID: silent-failure-hunter");
   });
 
-  test("workflow fallback reviewer states match the shared reviewer config", async () => {
-    // The workflow only uses its hardcoded state lists when reviewerStates args
-    // are absent; this pins those fallbacks to internal/review-reviewer-config.json
-    // so a config change without a workflow update fails fast instead of drifting.
+  test("workflow requires extension-resolved reviewer states", async () => {
+    // Reviewer states are single-sourced from internal/review-reviewer-config.json
+    // via extension args; a missing reviewerStates arg fails fast instead of
+    // silently using a stale hardcoded copy.
     const runWorkflow = createWorkflowFunction();
-    const runWithReceipt = (receipt: WorkflowResult) =>
-      runWorkflow({
-        ...validScopeArgs,
-        summary: "state probe",
-        runtimeAgents: runtimeAgentNames,
-        selectedChecklistId: "code-reviewer",
-        selectedRuntimeAgent: runtimeAgentNames["code-reviewer"],
-      }, {
-        all: async (tasks) => tasks.map(({ key }) => ({ ...receipt, key })),
-      }) as Promise<WorkflowResult[]>;
-    // Unknown states project as not-ok without ok, but ok with ok:true, so the
-    // pair below distinguishes real set membership from an unknown fallback.
-    for (const state of reviewerConfig.failureStates) {
-      expect((await runWithReceipt({ state }))[0]?.ok).toBe(false);
-      expect((await runWithReceipt({ state, ok: true }))[0]?.ok).toBe(false);
-    }
-    for (const state of reviewerConfig.successStates) {
-      expect((await runWithReceipt({ state }))[0]?.ok).toBe(true);
-      expect((await runWithReceipt({ state, ok: true }))[0]?.ok).toBe(true);
-    }
+    await expect(runWorkflow({
+      ...validScopeArgs,
+      reviewerStates: undefined,
+      summary: "state probe",
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "code-reviewer",
+      selectedRuntimeAgent: runtimeAgentNames["code-reviewer"],
+    }, {
+      all: async (tasks) => tasks.map(({ key }) => ({ key, state: "completed" })),
+    })).rejects.toThrow("reviewerStates");
   });
 
   test("reviewer outcome matches the canonical classifier", async () => {
