@@ -22,7 +22,9 @@ export function sweepReviewAgentTempFiles(agentDir: string): void {
   sweepStaleTempFiles(agentDir, "", STALE_ATOMIC_TEMP_AGE_MS);
 }
 
-export function ensureReviewAgentDirectory(repoRoot: string, agentDir: string): void {
+export function ensureReviewAgentDirectory(repoRoot: string, agentDir: string, deps?: { lstat?: typeof lstatSync; mkdir?: typeof mkdirSync }): void {
+  const lstatFn = deps?.lstat ?? lstatSync;
+  const mkdirFn = (deps?.mkdir ?? mkdirSync) as (path: string) => void;
   const relativePath = relative(repoRoot, agentDir);
   const segments = relativePath.split(sep);
   if (!relativePath || segments.some((segment) => !segment || segment === "." || segment === "..")) {
@@ -36,18 +38,18 @@ export function ensureReviewAgentDirectory(repoRoot: string, agentDir: string): 
     current = join(current, segment);
     let entry;
     try {
-      entry = lstatSync(current);
+      entry = lstatFn(current);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       // Two concurrent first-reviews share the parent dir: both can see
       // ENOENT then race mkdir, so the loser tolerates EEXIST and re-stats
       // instead of failing the review.
       try {
-        mkdirSync(current);
+        mkdirFn(current);
       } catch (mkdirError) {
         if ((mkdirError as NodeJS.ErrnoException).code !== "EEXIST") throw mkdirError;
       }
-      entry = lstatSync(current);
+      entry = lstatFn(current);
     }
     if (entry.isSymbolicLink() || !entry.isDirectory()) {
       throw new Error(`Refusing to use symlinked or non-directory review agent path: ${current}`);
