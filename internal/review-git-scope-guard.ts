@@ -236,7 +236,6 @@ const execFileAsync = promisify(execFile);
 // large reviews. Cache is keyed by repo+baseline+path and bounded; only
 // modest diffs are kept so a huge file cannot bloat memory.
 const REVIEW_DIFF_CACHE_MAX_ENTRIES = 200;
-const REVIEW_DIFF_CACHE_MAX_CHARS = 200_000;
 const REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS = 5_000_000;
 // One generation fans out to 7 lenses that each fetch every changed file,
 // so an uncapped per-file bundle multiplies in every lens prompt. Return
@@ -246,7 +245,7 @@ const REVIEW_DIFF_RETURN_MAX_CHARS = 30_000;
 function truncateReviewDiffText(text: string): string {
   const chars = Array.from(text);
   if (chars.length <= REVIEW_DIFF_RETURN_MAX_CHARS) return text;
-  return `${chars.slice(0, REVIEW_DIFF_RETURN_MAX_CHARS).join("")}\n…truncated, ${Buffer.byteLength(text, "utf8")} bytes total`;
+  return `${chars.slice(0, REVIEW_DIFF_RETURN_MAX_CHARS).join("")}\n…truncated, ${Buffer.byteLength(text, "utf8")} bytes total — partial coverage: remaining tail not reviewed`;
 }
 const reviewDiffCache = new Map<string, string>();
 let reviewDiffCacheChars = 0;
@@ -1032,7 +1031,7 @@ export function registerReviewGitScopeGuard(
         reviewDiffCache.set(cacheKey, cached);
         return {
           content: [{ type: "text", text: cached }],
-          details: { baseline, path: scopedPath },
+          details: { baseline, path: scopedPath, truncated: cached.includes("…truncated,") },
         };
       }
       const diffRaw = await runReviewGit(
@@ -1043,24 +1042,24 @@ export function registerReviewGitScopeGuard(
       );
       // Cap the returned per-file text: one generation fans out to 7 lenses
       // that each fetch every file, so an uncapped bundle bloats prompts.
+      // A truncated file is partial coverage: the tail is not reviewed.
       const text = truncateReviewDiffText(diffRaw || `(No committed diff for ${scopedPath}.)`);
-      if (text.length <= REVIEW_DIFF_CACHE_MAX_CHARS) {
-        reviewDiffCache.delete(cacheKey);
-        reviewDiffCache.set(cacheKey, text);
-        reviewDiffCacheChars += text.length;
-        // Bound total retained bytes, not just entries: 200 full-size
-        // entries would otherwise hold ~40MB across consecutive reviews.
-        while (reviewDiffCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffCacheChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS) {
-          const oldest = reviewDiffCache.keys().next();
-          if (oldest.done) break;
-          const oldestText = reviewDiffCache.get(oldest.value);
-          reviewDiffCache.delete(oldest.value);
-          if (oldestText !== undefined) reviewDiffCacheChars -= oldestText.length;
-        }
+      const truncated = text.includes("…truncated,");
+      reviewDiffCache.delete(cacheKey);
+      reviewDiffCache.set(cacheKey, text);
+      reviewDiffCacheChars += text.length;
+      // Bound total retained bytes, not just entries: 200 truncated
+      // entries would otherwise hold ~6MB across consecutive reviews.
+      while (reviewDiffCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffCacheChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS) {
+        const oldest = reviewDiffCache.keys().next();
+        if (oldest.done) break;
+        const oldestText = reviewDiffCache.get(oldest.value);
+        reviewDiffCache.delete(oldest.value);
+        if (oldestText !== undefined) reviewDiffCacheChars -= oldestText.length;
       }
       return {
         content: [{ type: "text", text }],
-        details: { baseline, path: scopedPath },
+        details: { baseline, path: scopedPath, truncated },
       };
     },
   });
