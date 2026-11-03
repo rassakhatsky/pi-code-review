@@ -590,8 +590,8 @@ function hasShellSubstitution(command: string) {
   return false;
 }
 
-// One shell parse per Bash call: segments and words are tokenized once
-// and shared by the wrapper, executable, inspection, and git checks below.
+// Wrapper, executable, inspection, and git-arg checks share one tokenization
+// per Bash call; substitution and separator scans still parse separately.
 type TokenizedShellCommand = { segments: string[]; words: string[][] };
 
 function tokenizeShellCommand(command: string): TokenizedShellCommand {
@@ -1086,8 +1086,8 @@ export function registerReviewGitScopeGuard(
         return { block: true, reason: artifactReason };
       }
 
-      // One shell parse per Bash call: the git and inspection checks
-      // share a single tokenization.
+      // Wrapper/executable/inspection/git-arg checks share one tokenization;
+      // substitution and separator scans still parse separately.
       const bashReason = reviewBashScopeViolation(event.input.command, getReviewScope());
       if (bashReason) {
         return { block: true, reason: bashReason };
