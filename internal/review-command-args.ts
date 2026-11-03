@@ -97,7 +97,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
         };
       }
       const parsed = Number(value);
-      if (!Number.isSafeInteger(parsed)) {
+      if (!Number.isSafeInteger(parsed) || String(parsed) !== value) {
         return {
           kind: "error",
           message: "/code-review --pr requires a positive PR number, e.g. /code-review --pr 123.",

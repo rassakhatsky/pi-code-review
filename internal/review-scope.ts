@@ -229,7 +229,7 @@ export function staleMainFailureReason(error: unknown): string | undefined {
   return prFailureReason(error, undefined, STALE_MAIN_TIMEOUT_MS);
 }
 
-export async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
+export async function resolveReviewScope(repoRoot: string, prNumber?: number, currentBranch?: string): Promise<ReviewScope> {
   // Independent reads run together so one slow git call never stacks behind the rest.
   // Main is read alone: only its failure may report a missing local main, so a
   // failing HEAD/branch read can never be misattributed to refs/heads/main.
@@ -243,10 +243,15 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
     }
     throw error;
   }
-  const [branch, headSha] = await Promise.all([
-    runGitScopeCommand(repoRoot, ["branch", "--show-current"]),
-    runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]),
-  ]);
+  // The handler already resolved the branch for model setup; reuse it so the
+  // hot path skips a duplicate `git branch --show-current` spawn. Undefined
+  // (setup git failed) falls back to resolving here, as before.
+  const [branch, headSha] = currentBranch !== undefined
+    ? [currentBranch, await runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"])]
+    : await Promise.all([
+      runGitScopeCommand(repoRoot, ["branch", "--show-current"]),
+      runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]),
+    ]);
   const baseline = `${mainSha}...${headSha}`;
   const [mergeBase, changedRaw] = await Promise.all([
     runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]),

@@ -733,16 +733,23 @@ describe("code review workflow delegation", () => {
     // via extension args; a missing reviewerStates arg fails fast instead of
     // silently using a stale hardcoded copy.
     const runWorkflow = createWorkflowFunction();
-    await expect(runWorkflow({
-      ...validScopeArgs,
-      reviewerStates: undefined,
-      summary: "state probe",
-      runtimeAgents: runtimeAgentNames,
-      selectedChecklistId: "code-reviewer",
-      selectedRuntimeAgent: runtimeAgentNames["code-reviewer"],
-    }, {
-      all: async (tasks) => tasks.map(({ key }) => ({ key, state: "completed" })),
-    })).rejects.toThrow("reviewerStates");
+    let error: unknown;
+    try {
+      await runWorkflow({
+        ...validScopeArgs,
+        reviewerStates: undefined,
+        summary: "state probe",
+        runtimeAgents: runtimeAgentNames,
+        selectedChecklistId: "code-reviewer",
+        selectedRuntimeAgent: runtimeAgentNames["code-reviewer"],
+      }, {
+        all: async (tasks) => tasks.map(({ key }) => ({ key, state: "completed" })),
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toContain("reviewerStates");
   });
 
   test("reviewer outcome matches the canonical classifier", async () => {

@@ -128,7 +128,13 @@ describe("review scope stale-main failure", () => {
     try {
       const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
       git("init", "-b", "main");
-      await expect(collectCommittedDiff(root, ["diff", "deadbeef..cafef00d"])).rejects.toThrow();
+      let error: unknown;
+      try {
+        await collectCommittedDiff(root, ["diff", "deadbeef..cafef00d"]);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(Error);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -223,7 +229,14 @@ describe("review scope stale-main failure", () => {
       git("commit", "-m", "base");
       git("switch", "-c", "review-b");
       git("update-ref", "-d", "refs/heads/main");
-      await expect(resolveReviewScope(root)).rejects.toThrow("Local main branch is missing");
+      let error: unknown;
+      try {
+        await resolveReviewScope(root);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).toContain("Local main branch is missing");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -25,6 +25,11 @@
 - Fix P10-008 (Medium): apply the same filename display sanitizer to the `--fix` prompt (`Changed files:`), so a hostile name cannot forge fix directives next to per-fix commit instructions.
 - Fix P10-002 (Medium): single-line PR titles/branch/base refs (newlines → spaces, controls → `�`) and control-stripped PR bodies, so `--pr` metadata cannot forge prompt structure; bodies stay truncated at 5k chars.
 - Fix P10-001 (Medium): bind inline diff blocks to a per-review 64-bit token (`BEGIN/END COMMITTED DIFF <token>`, fenced ` ```diff`) so a pre-committed forgery without the token stays inert data; `review_diff` already isolates per-file content.
+- Typecheck now covers `internal/` and `test/` (was `extensions/` only), with `bun-types` for Bun test globals; fixes the test type errors this exposed.
+- `/code-review --pr` also rejects safe-range lookalikes that round-trip wrong (e.g. `9007199254740993` → `9007199254740992`).
+- Single-lens runs (`--quick`/`--only`) write only the selected reviewer agent file instead of all seven.
+- `review_diff` cache now caps total retained bytes (~5MB, oldest-first) in addition to the entry count.
+- The routing notice prints only after the review scope prepares, so failed runs show just the error; scope resolution reuses the setup branch instead of spawning `git branch --show-current` twice.
 
 ## 0.1.0
 

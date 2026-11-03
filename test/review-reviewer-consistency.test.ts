@@ -21,8 +21,8 @@ function workflowLensKeys(): string[] {
 describe("reviewer lens consistency", () => {
   test("extension specs, todo names, config keys, and workflow lenses match", () => {
     const expected = [...reviewerConfig.reviewerKeys].sort();
-    expect([...REVIEW_AGENT_NAMES].sort()).toEqual(expected);
-    expect(REVIEW_AGENT_SPECS.map((spec) => spec.name).sort()).toEqual(expected);
+    expect<string[]>([...REVIEW_AGENT_NAMES].sort()).toEqual(expected);
+    expect<string[]>(REVIEW_AGENT_SPECS.map((spec) => spec.name).sort()).toEqual(expected);
     expect(workflowLensKeys().sort()).toEqual(expected);
     // The extracted arg parser shares the todo lens list; every lens must
     // parse under --only, or it would reject a valid agent.

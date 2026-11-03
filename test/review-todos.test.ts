@@ -27,7 +27,7 @@ const scope: ReviewTodoScope = {
 
 describe("review todo tool schema", () => {
   test("keeps reviewer keys in sync with the shared reviewer config", () => {
-    expect([...REVIEW_AGENT_NAMES]).toEqual(reviewerConfig.reviewerKeys);
+    expect<string[]>([...REVIEW_AGENT_NAMES]).toEqual(reviewerConfig.reviewerKeys);
   });
 
   test("requires fields based on the requested action", () => {
@@ -208,7 +208,7 @@ describe("review todo persistence", () => {
 
   test("requires a diagnostic detail when blocking a review pass", () => {
     const state = createReviewTodoState("single", "code-reviewer", scope, 123);
-    const missingDetail = applyReviewTodoAction(state, { action: "block", id: "code-reviewer" }, 456);
+    const missingDetail = applyReviewTodoAction(state, { action: "block", id: "code-reviewer" } as unknown as Parameters<typeof applyReviewTodoAction>[1], 456);
 
     expect(missingDetail.error).toBe("detail is required when blocking a review todo");
     expect(missingDetail.state).toEqual(state);

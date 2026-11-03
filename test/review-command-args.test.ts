@@ -29,6 +29,7 @@ describe("review command args", () => {
     expect(parseReviewCommandArgs("--only code-reviewer --only pr-test-analyzer").kind).toBe("error");
     expect(parseReviewCommandArgs("--pr 1 --pr 2").kind).toBe("error");
     expect(parseReviewCommandArgs("--pr 99999999999999999999").kind).toBe("error");
+    expect(parseReviewCommandArgs("--pr 9007199254740993").kind).toBe("error");
   });
 
   test("matches --only agent names case-insensitively", () => {

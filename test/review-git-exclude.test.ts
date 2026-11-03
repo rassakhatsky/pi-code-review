@@ -72,8 +72,8 @@ describe("review git exclude", () => {
 
   test("resolves the repo root without blocking", async () => {
     const repoRoot = initRepo();
-    await expect(resolveRepoRootAsync(repoRoot)).resolves.toBe(repoRoot);
+    expect(await resolveRepoRootAsync(repoRoot)).toBe(repoRoot);
     const outside = mkdtempSync(join(tmpdir(), "pi-code-review-no-repo-"));
-    await expect(resolveRepoRootAsync(outside)).resolves.toBeUndefined();
+    expect(await resolveRepoRootAsync(outside)).toBeUndefined();
   });
 });

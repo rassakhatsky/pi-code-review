@@ -234,7 +234,7 @@ function workflowDetails(
 }
 
 function reviewWorkflowInput(context: ExtensionContext) {
-  const state = context.sessionManager.getEntries().at(-1)?.data as ReviewTodoState | undefined;
+  const state = (context.sessionManager.getEntries().at(-1) as unknown as { data?: unknown })?.data as ReviewTodoState | undefined;
   if (!state?.scope || !state.generation) throw new Error("No active review scope is available for the workflow fixture.");
   const generationKey = createHash("sha256").update(state.generation).digest("hex");
   const runtimeAgents = Object.fromEntries(REVIEWER_CHECKLIST_IDS.map((key, index) => [
@@ -422,7 +422,7 @@ describe("code review extension reviewer specs", () => {
   test("keeps agent specs in sync with the shared reviewer config", () => {
     // A reviewer key missing from SPECS breaks single-agent lookup and
     // foreground fan-out validation; an extra spec breaks the same checks.
-    expect(REVIEW_AGENT_SPECS.map(({ name }) => name)).toEqual(reviewerConfig.reviewerKeys);
+    expect<string[]>(REVIEW_AGENT_SPECS.map(({ name }) => name)).toEqual(reviewerConfig.reviewerKeys);
   });
 });
 
@@ -2979,7 +2979,7 @@ describe("code review extension foreground lifecycle", () => {
     ) as { content: Array<{ text: string }>; details: ReviewTodoState };
 
     expect(result.content[0]?.text).toContain("Code review progress");
-    expect(result.details).toEqual(harness.appendedStates.at(-1));
+    expect(result.details).toEqual(harness.appendedStates.at(-1) as ReviewTodoState);
     expect(harness.appendedStates).toHaveLength(1);
     expect(harness.notifications.some(({ message }) => message.includes("todo 'list'"))).toBe(false);
 

@@ -237,10 +237,13 @@ const execFileAsync = promisify(execFile);
 // modest diffs are kept so a huge file cannot bloat memory.
 const REVIEW_DIFF_CACHE_MAX_ENTRIES = 200;
 const REVIEW_DIFF_CACHE_MAX_CHARS = 200_000;
+const REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS = 5_000_000;
 const reviewDiffCache = new Map<string, string>();
+let reviewDiffCacheChars = 0;
 
 export function clearReviewDiffCache(): void {
   reviewDiffCache.clear();
+  reviewDiffCacheChars = 0;
 }
 
 function reviewDiffCacheKey(repoRoot: string, baseline: string, path: string): string {
@@ -996,11 +999,18 @@ export function registerReviewGitScopeGuard(
       );
       const text = diff || `(No committed diff for ${scopedPath}.)`;
       if (text.length <= REVIEW_DIFF_CACHE_MAX_CHARS) {
-        if (reviewDiffCache.size >= REVIEW_DIFF_CACHE_MAX_ENTRIES) {
-          const oldest = reviewDiffCache.keys().next();
-          if (!oldest.done) reviewDiffCache.delete(oldest.value);
-        }
+        reviewDiffCache.delete(cacheKey);
         reviewDiffCache.set(cacheKey, text);
+        reviewDiffCacheChars += text.length;
+        // Bound total retained bytes, not just entries: 200 full-size
+        // entries would otherwise hold ~40MB across consecutive reviews.
+        while (reviewDiffCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffCacheChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS) {
+          const oldest = reviewDiffCache.keys().next();
+          if (oldest.done) break;
+          const oldestText = reviewDiffCache.get(oldest.value);
+          reviewDiffCache.delete(oldest.value);
+          if (oldestText !== undefined) reviewDiffCacheChars -= oldestText.length;
+        }
       }
       return {
         content: [{ type: "text", text }],
