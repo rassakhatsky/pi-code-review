@@ -238,6 +238,16 @@ const execFileAsync = promisify(execFile);
 const REVIEW_DIFF_CACHE_MAX_ENTRIES = 200;
 const REVIEW_DIFF_CACHE_MAX_CHARS = 200_000;
 const REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS = 5_000_000;
+// One generation fans out to 7 lenses that each fetch every changed file,
+// so an uncapped per-file bundle multiplies in every lens prompt. Return
+// at most ~30KB per file with a total-size note, like the inline cap.
+const REVIEW_DIFF_RETURN_MAX_CHARS = 30_000;
+
+function truncateReviewDiffText(text: string): string {
+  const chars = Array.from(text);
+  if (chars.length <= REVIEW_DIFF_RETURN_MAX_CHARS) return text;
+  return `${chars.slice(0, REVIEW_DIFF_RETURN_MAX_CHARS).join("")}\n…truncated, ${Buffer.byteLength(text, "utf8")} bytes total`;
+}
 const reviewDiffCache = new Map<string, string>();
 let reviewDiffCacheChars = 0;
 
@@ -578,9 +588,18 @@ function hasShellSubstitution(command: string) {
   return false;
 }
 
-function hasUnsupportedShellWrapper(command: string) {
-  return shellSegments(command).some((segment) => {
-    const words = shellWords(segment);
+// One shell parse per Bash call: segments and words are tokenized once
+// and shared by the wrapper, executable, inspection, and git checks below.
+type TokenizedShellCommand = { segments: string[]; words: string[][] };
+
+function tokenizeShellCommand(command: string): TokenizedShellCommand {
+  const segments = shellSegments(command);
+  return { segments, words: segments.map((segment) => shellWords(segment)) };
+}
+
+function hasUnsupportedShellWrapperTokens(tokens: TokenizedShellCommand) {
+  return tokens.segments.some((segment, segmentIndex) => {
+    const words = tokens.words[segmentIndex] ?? [];
     const wrapperIndex = shellCommandWrapperIndex(words);
     const wrapperName = words[wrapperIndex]?.split("/").pop()?.toLowerCase();
     const commandIndex = shellCommandIndex(words);
@@ -612,8 +631,8 @@ function hasUnsupportedShellWrapper(command: string) {
   });
 }
 
-function hasUnresolvedShellExecutable(command: string) {
-  return shellSegments(command).some((segment) => shellCommandToken(shellWords(segment))?.includes("$") ?? false);
+function hasUnresolvedShellExecutableTokens(tokens: TokenizedShellCommand) {
+  return tokens.words.some((words) => shellCommandToken(words)?.includes("$") ?? false);
 }
 
 /**
@@ -622,15 +641,19 @@ function hasUnresolvedShellExecutable(command: string) {
  * complete Bash gate.
  */
 export function reviewShellInspectionViolation(command: string): string | undefined {
-  for (const segment of shellSegments(command)) {
-    const commandName = shellCommandName(shellWords(segment));
+  return reviewShellInspectionViolationTokens(tokenizeShellCommand(command));
+}
+
+function reviewShellInspectionViolationTokens(tokens: TokenizedShellCommand): string | undefined {
+  for (const words of tokens.words) {
+    const commandName = shellCommandName(words);
     if (commandName && REVIEW_SHELL_INSPECTION_COMMANDS.has(commandName)) return REVIEW_SHELL_INSPECTION_REASON;
   }
 
   return undefined;
 }
 
-function findGitArgumentLists(command: string) {
+function findGitArgumentListsTokens(tokens: TokenizedShellCommand) {
   const invocations: Array<{
     prefix: string[];
     args: string[];
@@ -638,8 +661,7 @@ function findGitArgumentLists(command: string) {
   }> = [];
   let inheritedRepositoryEnvironment = false;
 
-  for (const segment of shellSegments(command)) {
-    const words = shellWords(segment);
+  for (const words of tokens.words) {
     const commandIndex = shellCommandIndex(words);
     const commandName = words[commandIndex]?.split("/").pop()?.toLowerCase();
     if (commandName === "git" || commandName === "git.exe") {
@@ -870,11 +892,30 @@ export function reviewGitScopeViolation(
   command: string,
   reviewScope?: Pick<ReviewDiffScope, "changedFiles">,
 ): string | undefined {
-  if (hasShellSubstitution(command) || hasUnsupportedShellWrapper(command)) return REVIEW_OPAQUE_SHELL_REASON;
-  if (hasUnresolvedShellExecutable(command)) return REVIEW_DYNAMIC_EXECUTABLE_REASON;
+  return reviewGitScopeViolationTokens(tokenizeShellCommand(command), command, reviewScope);
+}
+
+// Single-parse entry for a Bash call: the shell shape checks and both
+// violation checks share one tokenization.
+export function reviewBashScopeViolation(
+  command: string,
+  reviewScope?: Pick<ReviewDiffScope, "changedFiles">,
+): string | undefined {
+  const tokens = tokenizeShellCommand(command);
+  return reviewGitScopeViolationTokens(tokens, command, reviewScope)
+    ?? reviewShellInspectionViolationTokens(tokens);
+}
+
+function reviewGitScopeViolationTokens(
+  tokens: TokenizedShellCommand,
+  command: string,
+  reviewScope?: Pick<ReviewDiffScope, "changedFiles">,
+): string | undefined {
+  if (hasShellSubstitution(command) || hasUnsupportedShellWrapperTokens(tokens)) return REVIEW_OPAQUE_SHELL_REASON;
+  if (hasUnresolvedShellExecutableTokens(tokens)) return REVIEW_DYNAMIC_EXECUTABLE_REASON;
   if (hasUnquotedShellSeparator(command)) return REVIEW_MULTIPLE_COMMANDS_REASON;
 
-  for (const { prefix, args: invocation, inheritedRepositoryEnvironment } of findGitArgumentLists(command)) {
+  for (const { prefix, args: invocation, inheritedRepositoryEnvironment } of findGitArgumentListsTokens(tokens)) {
     const { subcommand, subcommandIndex, args } = getGitSubcommand(invocation);
 
     if (
@@ -938,7 +979,7 @@ export function reviewGitScopeViolation(
  * `git diff`, `git log`, and `git status` to verify its work.
  */
 export function reviewFixCommitViolation(command: string): string | undefined {
-  for (const { args: invocation } of findGitArgumentLists(command)) {
+  for (const { args: invocation } of findGitArgumentListsTokens(tokenizeShellCommand(command))) {
     const { subcommand } = getGitSubcommand(invocation);
     if (subcommand === "commit") {
       return "Blocked git commit during unstaged review fixes. Keep fixes unstaged; rerun --fix with per-fix commits to commit each fix.";
@@ -991,13 +1032,15 @@ export function registerReviewGitScopeGuard(
           details: { baseline, path: scopedPath },
         };
       }
-      const diff = await runReviewGit(
+      const diffRaw = await runReviewGit(
         cwd,
         // Pin text rendering like the inline diff: repo `.gitattributes`
         // (`-diff`, `diff=`, textconv) must not hide per-file content.
         ["--literal-pathspecs", "diff", "--text", "--no-ext-diff", "--no-textconv", baseline, "--", scopedPath],
       );
-      const text = diff || `(No committed diff for ${scopedPath}.)`;
+      // Cap the returned per-file text: one generation fans out to 7 lenses
+      // that each fetch every file, so an uncapped bundle bloats prompts.
+      const text = truncateReviewDiffText(diffRaw || `(No committed diff for ${scopedPath}.)`);
       if (text.length <= REVIEW_DIFF_CACHE_MAX_CHARS) {
         reviewDiffCache.delete(cacheKey);
         reviewDiffCache.set(cacheKey, text);
@@ -1041,13 +1084,12 @@ export function registerReviewGitScopeGuard(
         return { block: true, reason: artifactReason };
       }
 
-      const gitReason = reviewGitScopeViolation(event.input.command, getReviewScope());
-      if (gitReason) {
-        return { block: true, reason: gitReason };
+      // One shell parse per Bash call: the git and inspection checks
+      // share a single tokenization.
+      const bashReason = reviewBashScopeViolation(event.input.command, getReviewScope());
+      if (bashReason) {
+        return { block: true, reason: bashReason };
       }
-
-      const shellInspectionReason = reviewShellInspectionViolation(event.input.command);
-      if (shellInspectionReason) return { block: true, reason: shellInspectionReason };
 
       return undefined;
     }

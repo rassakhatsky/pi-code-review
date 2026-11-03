@@ -607,6 +607,35 @@ describe("code review extension foreground lifecycle", () => {
     });
   });
 
+  test("a skip still warns when local main went stale since the last review", async () => {
+    const { repoRoot } = createReviewRepository();
+    // Local main moves on after the review: the diff is unchanged, but the
+    // baseline is stale. The skip return bypasses the prompt, so it must
+    // carry the stale warning.
+    runGit(repoRoot, "switch", "main");
+    runGit(repoRoot, "switch", "-c", "remote-tip");
+    writeFileSync(join(repoRoot, "stale-1.txt"), "stale one\n");
+    runGit(repoRoot, "add", "stale-1.txt");
+    runGit(repoRoot, "commit", "-m", "stale one");
+    runGit(repoRoot, "update-ref", "refs/remotes/origin/main", runGit(repoRoot, "rev-parse", "HEAD"));
+    runGit(repoRoot, "switch", "review-b");
+    const { headSha } = branchScopeFiles(repoRoot);
+    const completed = completedScopeState(repoRoot, 3);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.at(-1)).toEqual({
+      message: `No changes since last review at ${headSha}; 3 findings stand. WARNING: local main is 1 commits behind origin/main; the baseline may be stale — refresh local main and re-run.`,
+      level: "info",
+    });
+  });
+
   test("reviews only new commits when the head advanced past the last review", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");
@@ -1497,6 +1526,25 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).toContain("truncated from 9066 chars");
     expect(harness.sentMessages[0]).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
+
+  test("/code-review --fix keeps an unparsed truncated report near the size cap", async () => {
+    // Unparsed reports keep head plus tail: sizing both halves against the
+    // remaining budget after the overview keeps the prompt near the 8KB
+    // cap instead of ~10KB over it.
+    const { repoRoot } = createReviewRepository();
+    branchScopeFiles(repoRoot);
+    const completed = completedScopeState(repoRoot, 2);
+    const longReport = `## Code overview\n${"o".repeat(1500)}\n\n## Findings\nUnparseable prose without entries ${"z".repeat(9000)}`;
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    await runFixCommand(harness, context);
+
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("truncated from");
+    expect(harness.sentMessages[0].length).toBeLessThan(9500);
   });
 
   test("/code-review --fix keeps whole entries and reports the omitted count when truncating", async () => {
@@ -2953,6 +3001,31 @@ describe("code review extension foreground lifecycle", () => {
     }, context)).toBeUndefined();
 
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+    expect(await toolCall({
+      type: "tool_call",
+      toolName: "bash",
+      input: { command: "git commit -m fix" },
+    }, context)).toBeUndefined();
+  });
+
+  test("releases the unstaged fix commit block when fix dispatch fails", async () => {
+    // A rejected dispatch starts no fix turn, so no settlement clears the
+    // block; the catch must release it instead of leaking it into later turns.
+    const { repoRoot } = createReviewRepository();
+    const completed = completedScopeState(repoRoot, 1);
+    const harness = createExtensionHarness(completed, ["bash"], { rejectSendUserMessage: "dispatch blew up" });
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "**Findings** (1 blocking)\n1. issue (blocking): fix the leak\n",
+    ]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    await runFixCommand(harness, context);
+    expect(harness.sentMessages).toHaveLength(0);
+    // Flush the async dispatch rejection handler that releases the block.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const toolCall = harness.lifecycle.get("tool_call");
+    if (!toolCall) throw new Error("The review scope guard was not registered.");
     expect(await toolCall({
       type: "tool_call",
       toolName: "bash",
@@ -4566,6 +4639,29 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages).toHaveLength(0);
     expect(harness.appendedStates).toHaveLength(0);
     expect(harness.notifications.at(-1)?.message).toContain("no reviewer coverage");
+  });
+
+  test("a single-lens review proceeds on the first files past the full-mode cap", async () => {
+    // The 50-file refusal is a full-mode coverage rule; a single lens is
+    // already explicitly partial, so it reviews the first files with a
+    // coverage notice instead of refusing.
+    const { repoRoot } = createReviewRepository();
+    runGit(repoRoot, "switch", "review-b");
+    for (let index = 0; index < 55; index += 1) {
+      writeFileSync(join(repoRoot, `bulk-${index}.txt`), `bulk ${index}\n`);
+    }
+    runGit(repoRoot, "add", ".");
+    runGit(repoRoot, "commit", "-m", "bulk change");
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "--only code-reviewer", context, false);
+    expect(prompt).toContain("Single-agent:");
+    expect(prompt).toContain("only the first 50 are in scope for this single-lens review");
+    expect(harness.appendedStates.at(-1)?.scope?.changedFiles).toHaveLength(50);
+
+    await finishReviewTurn(harness, context);
   });
 
   test("resolves committed scope when local main advanced independently", async () => {

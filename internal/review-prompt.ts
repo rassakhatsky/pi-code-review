@@ -5,7 +5,7 @@ import {
   truncatePrBodyForPrompt,
   type ReviewScope,
 } from "./review-scope.js";
-import { sanitizePromptSingleLine, sanitizeReviewPathForPrompt } from "./review-text.js";
+import { sanitizeDiffStatForPrompt, sanitizePromptSingleLine, sanitizeReviewPathForPrompt } from "./review-text.js";
 
 export const COMMAND_MARKER = "[pi-code-review]";
 export const REVIEW_WORKFLOW_VERSION = "2026-09-24T16:11:10Z";
@@ -47,7 +47,7 @@ export function formatReviewScope(scope: ReviewScope, token: string) {
       ]
       : []),
     "Committed diff stat:",
-    scope.diffStat || "(empty)",
+    scope.diffStat ? sanitizeDiffStatForPrompt(scope.diffStat) : "(empty)",
     "Changed files:",
     changedFiles,
     `Diff delivery: ${scope.committedDiff === undefined ? `per-file via review_diff (${formatReviewDiffSize(scope.committedDiffBytes)} total)` : `inline (${formatReviewDiffSize(scope.committedDiffBytes)})`}`,

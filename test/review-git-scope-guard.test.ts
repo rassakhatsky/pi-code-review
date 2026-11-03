@@ -509,6 +509,68 @@ describe("review Git scope guard", () => {
     }
   });
 
+  test("caps returned review_diff text with a truncation note", async () => {
+    // One generation fans out to 7 lenses that each fetch every file, so an
+    // uncapped per-file bundle multiplies in every lens prompt.
+    const repository = mkdtempSync(join(tmpdir(), "pi-code-review-diffcap-"));
+    const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+    const changedPath = "big.txt";
+
+    try {
+      runGit(["init", "-b", "main"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test User"]);
+      writeFileSync(join(repository, changedPath), "main\n");
+      runGit(["add", changedPath]);
+      runGit(["commit", "-m", "main"]);
+      const mainSha = runGit(["rev-parse", "HEAD"]);
+      runGit(["checkout", "-b", "feature"]);
+      writeFileSync(join(repository, changedPath), `${"x".repeat(72)}\n`.repeat(1000));
+      runGit(["commit", "-am", "feature"]);
+      const headSha = runGit(["rev-parse", "HEAD"]);
+
+      clearReviewDiffCache();
+      let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+      const pi = {
+        registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+          if (tool.name === "review_diff") reviewDiff = tool;
+        },
+        on() {},
+      } as unknown as ExtensionAPI;
+      const scope: ReviewDiffScope = {
+        repoRoot: repository,
+        mainSha,
+        headSha,
+        changedFiles: [changedPath],
+      };
+      registerReviewGitScopeGuard(pi, () => true, () => scope);
+      if (!reviewDiff) throw new Error("review_diff was not registered");
+
+      const first = await reviewDiff.execute(
+        "tool-call",
+        { path: changedPath },
+        undefined,
+        undefined,
+        { cwd: repository },
+      ) as { content: Array<{ text: string }> };
+      const text = first.content[0]?.text ?? "";
+      expect(text).toContain("…truncated,");
+      expect(text).toContain("bytes total");
+      expect(Array.from(text).length).toBeLessThanOrEqual(31_000);
+
+      const second = await reviewDiff.execute(
+        "tool-call",
+        { path: changedPath },
+        undefined,
+        undefined,
+        { cwd: repository },
+      ) as { content: Array<{ text: string }> };
+      expect(second.content[0]?.text).toBe(text);
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
   test("blocks only git commit for unstaged fix runs", () => {
     for (const command of [
       "git commit -m fix",

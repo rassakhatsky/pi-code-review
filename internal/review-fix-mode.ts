@@ -16,6 +16,11 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+// Fix dispatch is fire-and-forget with no turn lease: a dropped promise or
+// idle-interrupt start never settles, so no settlement clears the unstaged
+// commit block. Bound the wait; an idle session means no fix turn started.
+const REVIEW_FIX_DISPATCH_SETTLEMENT_TIMEOUT_MS = 6_000;
+
 // Fix mode embeds the last published report so a fresh or compacted session
 // does not guess fixes from the checklist alone.
 const MAX_FIX_REPORT_CHARS = 8_000;
@@ -80,8 +85,12 @@ function buildTruncatedFixReport(report: string): { text: string; keptEntries: n
   const totalChars = Array.from(report).length;
   if (blocks.length === 0) {
     const chars = Array.from(report);
+    // Unparsed reports keep head plus tail against the remaining budget
+    // after the overview, so the prompt stays near the cap instead of ~10KB over it.
+    const remaining = Math.max(0, MAX_FIX_REPORT_CHARS - Array.from(overviewText).length);
+    const half = Math.ceil(remaining / 2);
     return {
-      text: `${overviewText}…(middle omitted, truncated from ${chars.length} chars)\n${chars.slice(0, MAX_FIX_REPORT_CHARS / 2).join("")}…\n${chars.slice(chars.length - MAX_FIX_REPORT_CHARS / 2).join("")}`,
+      text: `${overviewText}…(middle omitted, truncated from ${chars.length} chars)\n${chars.slice(0, half).join("")}…\n${chars.slice(chars.length - (remaining - half)).join("")}`,
       keptEntries: 0,
       omittedEntries: 0,
       unparsed: true,
@@ -312,7 +321,7 @@ export async function runReviewFixMode(
     : "Keep fixes unstaged; do not commit.";
   const fixMessage = [
     "[pi-code-review] Apply review fixes.",
-    `Branch ${fixScope.branch ?? "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
+    `Branch ${fixScope.branch || "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
     // security: same display sanitizer as review prompts; fixer still edits raw paths.
     `Changed files: ${fixScope.changedFiles.map((file) => sanitizeReviewPathForPrompt(file)).join(", ")}.`,
     "Last published review report (authoritative; apply only fixes validated here):",
@@ -328,11 +337,25 @@ export async function runReviewFixMode(
   try {
     const dispatch = pi.sendUserMessage(fixMessage) as unknown as Promise<void> | undefined;
     if (typeof dispatch?.then === "function") {
-      dispatch.catch((error) => ctx.ui.notify(`Review fix dispatch failed: ${error instanceof Error ? error.message : String(error)}`, "error"));
+      dispatch.catch((error) => {
+        // A rejected dispatch starts no fix turn, so no settlement clears
+        // the block; release it here instead of leaking it into later turns.
+        onFixDispatch?.(false);
+        ctx.ui.notify(`Review fix dispatch failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+      });
     }
     // Tell the caller whether this dispatch needs the unstaged commit block.
     // Per-fix-commit runs commit as their workflow; unstaged runs must not.
     onFixDispatch?.(!fixCommitPerFinding);
+    if (!fixCommitPerFinding) {
+      // Dropped-promise starts never settle and have no rejection to catch:
+      // if no turn is running after a bounded wait, the dispatch never
+      // started one. A running fix turn keeps the block until it settles.
+      setTimeout(() => {
+        if (typeof ctx.isIdle === "function" && !ctx.isIdle()) return;
+        onFixDispatch?.(false);
+      }, REVIEW_FIX_DISPATCH_SETTLEMENT_TIMEOUT_MS);
+    }
   } catch (error) {
     ctx.ui.notify(`Unable to start review fixes: ${error instanceof Error ? error.message : String(error)}`, "error");
   }

@@ -53,6 +53,7 @@ const validScopeArgs = {
   changedFiles: ["src/a.ts"],
   diffDelivery: "inline",
   summary: "test summary",
+  reviewerLenses: Object.fromEntries(reviewerConfig.reviewerKeys.map((key) => [`${key}`, `Lens for ${key}`])),
   reviewerStates: {
     failure: [...reviewerConfig.failureStates],
     success: [...reviewerConfig.successStates],
@@ -149,16 +150,15 @@ describe("code review workflow delegation", () => {
   });
 
   test("covers every configured reviewer with a dedicated lens", () => {
-    // A new reviewer key without a lens entry silently falls back to a
-    // generic lens; keep the workflow lens map in sync with the config.
-    for (const key of reviewerConfig.reviewerKeys) {
-      expect(workflowScript).toContain(`"${key}":`);
-    }
+    // Every reviewer key needs an extension-owned lens in args; the script
+    // fails fast instead of silently falling back to a generic lens.
+    expect(workflowScript).toContain("missing non-empty lens");
   });
 
-  test("prefers parent-provided reviewer lenses over the fallback copy", async () => {
-    // The extension owns lens wording (REVIEW_AGENT_SPECS) and passes it in
-    // args; the script fallback only serves older callers.
+  test("uses parent-provided reviewer lenses and fails fast when absent", async () => {
+    // The extension owns lens wording (REVIEW_AGENT_SPECS) and always passes
+    // it in args; the script has no fallback copy for older callers.
+    expect(workflowScript).not.toContain("reviewerLensesFallback");
     const calls: WorkflowTask[][] = [];
     const runs: WorkflowRuns = {
       all: async (tasks) => {
@@ -175,6 +175,41 @@ describe("code review workflow delegation", () => {
       selectedRuntimeAgent: "full",
     }, runs);
     expect(calls[0]?.[0]?.task).toContain("Lens for code-reviewer");
+  });
+
+  test("rejects reviewer runs without parent-provided lenses", async () => {
+    const runs: WorkflowRuns = {
+      all: async (tasks) => tasks.map(({ key }) => ({ key, ok: true, state: "completed" })),
+    };
+    const runWorkflow = createWorkflowFunction();
+    const { reviewerLenses: _, ...argsWithoutLenses } = validScopeArgs;
+    let missingError: unknown;
+    try {
+      await runWorkflow({
+        ...argsWithoutLenses,
+        runtimeAgents: runtimeAgentNames,
+        selectedChecklistId: "full",
+        selectedRuntimeAgent: "full",
+      }, runs);
+    } catch (error) {
+      missingError = error;
+    }
+    expect(String(missingError)).toContain("reviewerLenses");
+    let partialError: unknown;
+    try {
+      await runWorkflow({
+        ...validScopeArgs,
+        runtimeAgents: runtimeAgentNames,
+        reviewerLenses: Object.fromEntries(
+          reviewerConfig.reviewerKeys.filter((key) => key !== "code-reviewer").map((key) => [key, `Lens for ${key}`]),
+        ),
+        selectedChecklistId: "full",
+        selectedRuntimeAgent: "full",
+      }, runs);
+    } catch (error) {
+      partialError = error;
+    }
+    expect(String(partialError)).toContain("code-reviewer");
   });
 
   test("executes the full reviewer fan-out and projects results", async () => {
@@ -203,6 +238,7 @@ describe("code review workflow delegation", () => {
       diffDelivery: "inline",
       summary: "test summary",
       runtimeAgents: runtimeAgentNames,
+      reviewerLenses: Object.fromEntries(reviewerConfig.reviewerKeys.map((key) => [key, `Lens for ${key}`])),
       reviewerStates: {
         failure: [...reviewerConfig.failureStates],
         success: [...reviewerConfig.successStates],
@@ -512,6 +548,7 @@ describe("code review workflow delegation", () => {
       diffDelivery: "inline",
       summary: "test summary",
       runtimeAgents: runtimeAgentNames,
+      reviewerLenses: Object.fromEntries(reviewerConfig.reviewerKeys.map((key) => [key, `Lens for ${key}`])),
       reviewerStates: {
         failure: [...reviewerConfig.failureStates],
         success: [...reviewerConfig.successStates],

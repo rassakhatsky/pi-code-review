@@ -314,6 +314,33 @@ describe("review fix mode baseline guard", () => {
     }
   });
 
+  test("names a blank branch as detached in the fix prompt", async () => {
+    // Detached reviews store `""`, which `??` misses; only `||` falls back.
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
+      const state = completedState({
+        repoRoot: root, branch: "", mainSha, headSha, changedFiles: ["topic.txt"],
+      });
+      const { pi, ctx, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: state },
+        ],
+      };
+      await runReviewFixMode(pi as never, ctx as never, state, () => {});
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("Branch (detached) at");
+      expect(sent[0]).not.toContain("Branch  at");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("stays silent through the callback when refusing", async () => {
     const { root, git } = initRepo();
     try {
