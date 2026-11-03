@@ -37,3 +37,12 @@ export function sanitizePromptSingleLine(text: string, maxChars = 300): string {
   const collapsed = single.replace(/ {2,}/g, " ").trim();
   return truncateTextByCodePoints(collapsed, maxChars);
 }
+
+/**
+ * Multi-line untrusted prose (PR bodies). Preserves newlines for readability
+ * but strips carriage returns and other C0 controls that enable terminal or
+ * structure smuggling. Pair with data-only framing at the sink.
+ */
+export function sanitizePromptMultiline(text: string): string {
+  return text.replace(/\r/g, "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+/g, "\uFFFD");
+}

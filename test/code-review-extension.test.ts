@@ -1049,6 +1049,9 @@ describe("code review extension foreground lifecycle", () => {
     const short = "x".repeat(100);
     expect(truncatePrBodyForPrompt(short)).toBe(short);
 
+    // shortcut: control smuggling stripped, newlines preserved.
+    expect(truncatePrBodyForPrompt("a\rb\x00c\nd")).toBe("abc\nd");
+
     const long = "y".repeat(MAX_INLINE_PR_BODY_CHARS + 1000);
     const truncated = truncatePrBodyForPrompt(long);
     expect(truncated.length).toBeLessThan(long.length);

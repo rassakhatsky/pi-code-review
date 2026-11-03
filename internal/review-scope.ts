@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isRecord, type ReviewTodoScope } from "./review-todos.js";
-import { sanitizeReviewPathForPrompt, truncateTextByCodePoints } from "./review-text.js";
+import { sanitizePromptMultiline, sanitizeReviewPathForPrompt, truncateTextByCodePoints } from "./review-text.js";
 
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 // New-commit file lists are capped like the 50-file changedFiles scope cap so
@@ -10,9 +10,11 @@ export const MAX_INLINE_PR_BODY_CHARS = 5_000;
 export const MAX_REVIEW_CHANGED_FILES_SHOWN = 50;
 
 export function truncatePrBodyForPrompt(body: string): string {
-  const chars = Array.from(body);
-  if (chars.length <= MAX_INLINE_PR_BODY_CHARS) return body;
-  return `${truncateTextByCodePoints(body, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${chars.length} chars)`;
+  // shortcut: strip control smuggling before length-capping; newlines stay.
+  const clean = sanitizePromptMultiline(body);
+  const chars = Array.from(clean);
+  if (chars.length <= MAX_INLINE_PR_BODY_CHARS) return clean;
+  return `${truncateTextByCodePoints(clean, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${chars.length} chars)`;
 }
 
 export function formatIncrementalFiles(files: readonly string[] | undefined): string {

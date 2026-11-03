@@ -119,7 +119,7 @@ pi install git:github.com/rassakhatsky/pi-code-review
 
 `--only <agent>` runs a single named lens (for example `--only silent-failure-hunter`) instead of the full set. `--quick` is shorthand for `--only code-reviewer`. `--deep` runs the full seven-lens set and, for each candidate finding, requires a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it. `--quick`, `--deep`, and `--only` are mutually exclusive.
 
-`--pr <n>` fetches the pull request's title, body, and base ref with `gh pr view` and injects them as author-intent context (not ground truth). If `gh` is missing, unauthenticated, or the PR is not found, the command warns and continues with the local diff only. The PR base ref is cross-checked against local `main`, and a mismatch is flagged in the review scope.
+`--pr <n>` fetches the pull request's title, body, and base ref with `gh pr view` and injects them as author-intent context (not ground truth). Titles/refs are single-lined and bodies control-stripped for prompt display (raw `gh` output never reaches the model). If `gh` is missing, unauthenticated, or the PR is not found, the command warns and continues with the local diff only. The PR base ref is cross-checked against local `main`, and a mismatch is flagged in the review scope.
 
 `--nits` re-enables the `nitpick` feedback lane, which is dropped from reports by default (nitpicks on an agent-authored commit mostly cost the author a round). `--full` and `--nits` can be combined in either order.
 
