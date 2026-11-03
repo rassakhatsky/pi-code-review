@@ -268,7 +268,7 @@ describe("review fix mode baseline guard", () => {
       const state = completedState({
         repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: [hostile],
       });
-      const { pi, ctx, notifications, sent } = harness();
+      const { pi, ctx, sent } = harness();
       ctx.cwd = root;
       (ctx as unknown as { sessionManager: unknown }).sessionManager = {
         getBranch: () => [

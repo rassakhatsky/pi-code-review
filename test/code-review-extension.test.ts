@@ -569,7 +569,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("skips an unchanged completed review and reports how many findings stand", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    const { headSha } = branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 3);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed);
@@ -737,7 +737,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("--full forces a whole-diff re-review even when the scope is unchanged", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 3);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed);
@@ -750,11 +750,6 @@ describe("code review extension foreground lifecycle", () => {
   test("re-runs an unchanged scope when --nits or --deep requests new intent", async () => {
     for (const args of ["--nits", "--deep"]) {
       const { repoRoot } = createReviewRepository();
-      const mainSha = runGit(repoRoot, "rev-parse", "main");
-      const headSha = runGit(repoRoot, "rev-parse", "HEAD");
-      const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
-        .split("\0")
-        .filter((file) => file.length > 0);
       const completed = completedScopeState(repoRoot, 2);
       const harness = createExtensionHarness(completed);
       const context = createReviewContext(repoRoot, harness, completed);
@@ -767,7 +762,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("re-runs an unchanged scope when --pr requests new intent", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 2);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed);
@@ -1187,7 +1182,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix applies validated fixes from the last completed review", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 2);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
@@ -1264,7 +1259,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix refuses per-fix commits with a dirty tree", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 1);
     writeFileSync(join(repoRoot, "unrelated.txt"), "unrelated\n");
     const harness = createExtensionHarness(completed);
@@ -1331,7 +1326,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix refuses per-fix commits when working tree cannot be verified", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 1);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
@@ -1364,7 +1359,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix selector commits each finding as it is fixed", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 2);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
@@ -1396,7 +1391,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix selector can leave fixes unstaged", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 2);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
@@ -1417,7 +1412,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix selector cancel dispatches nothing", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 2);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
@@ -1456,7 +1451,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix refuses when no published report is in the session", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 2);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed);
@@ -1470,7 +1465,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix warns when the published report is truncated", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 2);
     const longReport = `## Code overview\nAdds auth middleware with new token pattern.\n\n## Findings\n${"1. issue (blocking): fix the leak in module\n".repeat(300)}`;
     const harness = createExtensionHarness(completed);
@@ -1491,7 +1486,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix truncates long reports without splitting astral characters", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 2);
     // Odd UTF-16 cut offset inside an emoji run: a unit-based head cut would
     // start on a lone low surrogate.
@@ -1509,7 +1504,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix keeps whole entries and reports the omitted count when truncating", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 2);
     // Whole first entries survive: an entry-based cut never keeps half a
     // finding. The capped-out tail entry is counted and reported as
@@ -1531,7 +1526,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix omits the overview excerpt when the truncated report has none", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 2);
     const longReport = `## Findings\n${"1. issue (blocking): fix the leak in module\n".repeat(300)}`;
     const harness = createExtensionHarness(completed);
@@ -1623,7 +1618,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix offers Optional feedback when Findings is zero", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 0);
     const report = "## Findings\n\n`No issues found. Checked for bugs and AGENTS.md compliance.`\n\n## Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test\n\n2. suggestion (non-blocking): match the choice exactly";
     const harness = createExtensionHarness(completed);
@@ -1648,7 +1643,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix recognizes a decorated Optional feedback heading", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 0);
     const report = "## Findings\n\n`No issues found.`\n\n## Optional feedback (2 suggestions)\n\n1. suggestion (non-blocking): restore the boundary test\n\n2. suggestion (non-blocking): match the choice exactly";
     const harness = createExtensionHarness(completed);
@@ -1666,7 +1661,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix applies Optional feedback under a numbered heading", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 0);
     const report = "## Findings\n\n`No issues found.`\n\n## 3. Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test\n\n2. suggestion (non-blocking): match the choice exactly";
     const harness = createExtensionHarness(completed);
@@ -1691,7 +1686,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix distinguishes present Optional feedback with no actionable entries", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 0);
     const report = "## Findings\n\n`No issues found.`\n\n## Optional feedback\n\nNo actionable suggestions.";
     const harness = createExtensionHarness(completed);
@@ -1714,7 +1709,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix reports present-but-unparsable Optional feedback", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 0);
     const report = "## Findings\n\n`No issues found.`\n\n## Optional feedback\n\nA suggestion was discussed here";
     const harness = createExtensionHarness(completed);
@@ -1736,7 +1731,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix does not offer notes as actionable Optional suggestions", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 0);
     const report = "## Findings\n\n`No issues found.`\n\n## Optional feedback\n\n1. note (non-blocking): context that needs no action";
     const harness = createExtensionHarness(completed);
@@ -1758,14 +1753,14 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix commits Optional suggestions per suggestion", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 0);
     const report = "## Findings\n\n`No issues found. Checked for bugs and AGENTS.md compliance.`\n\n## Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test\n\n2. suggestion (non-blocking): match the choice exactly";
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
     (context as unknown as { hasUI: boolean }).hasUI = true;
     const titles: string[] = [];
-    context.ui.select = async (title: string, options: string[]) => {
+    context.ui.select = async (title: string, _options: string[]) => {
       titles.push(title);
       if (title.startsWith("No Findings")) return "Apply suggestions";
       return "Commit each fix as you go (one commit per fix)";
@@ -1788,7 +1783,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix stops when the Optional offer is declined", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 0);
     const report = "## Findings\n\n`No issues found.`\n\n## Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test";
     const harness = createExtensionHarness(completed);
@@ -1804,7 +1799,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix headless with zero Findings but Optional suggestions reruns with UI", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 0);
     const report = "## Findings\n\n`No issues found.`\n\n## Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test\n\n2. suggestion (non-blocking): match the choice exactly";
     const harness = createExtensionHarness(completed);
@@ -1819,7 +1814,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix keeps blocking zero Findings without suggestions", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 0);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
@@ -1871,7 +1866,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix asks what fixes should cover when Findings and Optional coexist", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 1);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
@@ -1898,7 +1893,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix commits Findings + optional per item", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 1);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
@@ -1924,7 +1919,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix scope menu can keep Findings only", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 1);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
@@ -1946,7 +1941,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix scope menu cancel dispatches nothing", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 1);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
@@ -1967,11 +1962,6 @@ describe("code review extension foreground lifecycle", () => {
       "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt\n\n## Optional feedback\n\n1. suggestion (non-blocking): rename for clarity",
     ]) {
       const { repoRoot } = createReviewRepository();
-      const mainSha = runGit(repoRoot, "rev-parse", "main");
-      const headSha = runGit(repoRoot, "rev-parse", "HEAD");
-      const changedFiles = runGit(repoRoot, "diff", "--name-only", "-z", "main...HEAD")
-        .split("\0")
-        .filter((file) => file.length > 0);
       const completed = completedScopeState(repoRoot, report.startsWith("## Findings\n\n`No") ? 0 : 1);
       const harness = createExtensionHarness(completed);
       const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
@@ -1993,7 +1983,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix headless with Findings and Optional stays Findings only", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 1);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
@@ -2010,7 +2000,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix warns and stays Findings only when Optional is unparsable with Findings", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 1);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
@@ -2034,7 +2024,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("/code-review --fix skips scope menu when Optional is empty with Findings", async () => {
     const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 1);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
