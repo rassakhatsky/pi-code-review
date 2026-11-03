@@ -3,7 +3,6 @@
   // Each rule below is off only until its fix group lands; the goal is a
   // strict `--deny-warnings` run with an empty rules block.
   "rules": {
-    "no-constant-condition": "off",
     "no-control-regex": "off",
     "no-unused-vars": "off"
   }
