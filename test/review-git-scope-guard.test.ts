@@ -440,9 +440,10 @@ describe("review Git scope guard", () => {
         undefined,
         undefined,
         { cwd: repository },
-      ) as { content: Array<{ text: string }>; details: { path: string } };
+      ) as { content: Array<{ text: string }>; details: { path: string; truncated: boolean } };
       expect(first.content[0]?.text).toContain("+feature");
       expect(first.details.path).toBe(changedPath);
+      expect(first.details.truncated).toBe(false);
 
       // Second fetch for the same file is served without failing.
       const second = await reviewDiff.execute(
@@ -451,8 +452,9 @@ describe("review Git scope guard", () => {
         undefined,
         undefined,
         { cwd: repository },
-      ) as { content: Array<{ text: string }> };
+      ) as { content: Array<{ text: string }>; details: { truncated: boolean } };
       expect(second.content[0]?.text).toBe(first.content[0]?.text);
+      expect(second.details.truncated).toBe(false);
 
       let error: unknown;
       try {
@@ -572,11 +574,12 @@ describe("review Git scope guard", () => {
         undefined,
         undefined,
         { cwd: repository },
-      ) as { content: Array<{ text: string }> };
+      ) as { content: Array<{ text: string }>; details: { truncated: boolean } };
       const text = first.content[0]?.text ?? "";
       expect(text).toContain("…truncated,");
       expect(text).toContain("bytes total");
       expect(Array.from(text).length).toBeLessThanOrEqual(31_000);
+      expect(first.details.truncated).toBe(true);
 
       const second = await reviewDiff.execute(
         "tool-call",
@@ -584,8 +587,9 @@ describe("review Git scope guard", () => {
         undefined,
         undefined,
         { cwd: repository },
-      ) as { content: Array<{ text: string }> };
+      ) as { content: Array<{ text: string }>; details: { truncated: boolean } };
       expect(second.content[0]?.text).toBe(text);
+      expect(second.details.truncated).toBe(true);
     } finally {
       rmSync(repository, { recursive: true, force: true });
     }
