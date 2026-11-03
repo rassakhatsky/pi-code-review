@@ -18,8 +18,8 @@ const execFileAsync = promisify(execFile);
 
 // Fix dispatch is fire-and-forget with no turn lease: a dropped promise or
 // idle-interrupt start never settles, so no settlement clears the unstaged
-// commit block. Poll briefly; a running fix turn keeps the block until it
-// settles, and only sustained idle clears a dispatch that never started.
+// commit block. Poll briefly; while busy the block stays until settlement
+// clears it, and only an idle bound expiry clears a dispatch that never started.
 const REVIEW_FIX_DISPATCH_SETTLEMENT_TIMEOUT_MS = 6_000;
 const REVIEW_FIX_DISPATCH_MAX_SETTLEMENT_MS = 30_000;
 const REVIEW_FIX_DISPATCH_SETTLEMENT_POLL_MS = 1_000;
@@ -361,13 +361,19 @@ export async function runReviewFixMode(
     onFixDispatch?.(!fixCommitPerFinding);
     if (!fixCommitPerFinding) {
       // Dropped-promise starts never settle and have no rejection to catch:
-      // a slow start may still be idle at the first check, so re-poll until
-      // a fix turn is observed (block stays; settlement clears it) or the
-      // bound expires (dispatch never started; clear the stale block).
+      // a slow start may still be idle at the first check, so re-poll while
+      // busy (fix turn may be running; settlement clears the block) until
+      // the bound expires idle (dispatch never started; clear the stale block).
       const startedAt = Date.now();
       const pollDispatchSettlement = () => {
         if (Date.now() - startedAt >= REVIEW_FIX_DISPATCH_MAX_SETTLEMENT_MS) {
-          onFixDispatch?.(false);
+          // Bound expiry only clears a stale idle block. A busy agent may
+          // be a running fix turn, so keep polling until settlement clears it.
+          if (typeof ctx.isIdle !== "function" || ctx.isIdle()) {
+            onFixDispatch?.(false);
+            return;
+          }
+          setTimeout(pollDispatchSettlement, REVIEW_FIX_DISPATCH_SETTLEMENT_POLL_MS);
           return;
         }
         // A busy agent may be a running fix turn (block stays; settlement
