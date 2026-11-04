@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, type Stats } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { STALE_ATOMIC_TEMP_AGE_MS, sweepStaleTempFiles, writeAtomicFile } from "./review-atomic-file.js";
 
@@ -22,9 +22,9 @@ export function sweepReviewAgentTempFiles(agentDir: string): void {
   sweepStaleTempFiles(agentDir, "", STALE_ATOMIC_TEMP_AGE_MS);
 }
 
-export function ensureReviewAgentDirectory(repoRoot: string, agentDir: string, deps?: { lstat?: typeof lstatSync; mkdir?: typeof mkdirSync }): void {
+export function ensureReviewAgentDirectory(repoRoot: string, agentDir: string, deps?: { lstat?: (path: string) => Stats; mkdir?: (path: string) => void }): void {
   const lstatFn = deps?.lstat ?? lstatSync;
-  const mkdirFn = (deps?.mkdir ?? mkdirSync) as (path: string) => void;
+  const mkdirFn = deps?.mkdir ?? mkdirSync;
   const relativePath = relative(repoRoot, agentDir);
   const segments = relativePath.split(sep);
   if (!relativePath || segments.some((segment) => !segment || segment === "." || segment === "..")) {

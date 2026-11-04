@@ -24,7 +24,7 @@ describe("review agent assets", () => {
       const agentDir = join(repoRoot, ".pi", "agents", "pi-code-review", "race");
       let mkdirCalls = 0;
       ensureReviewAgentDirectory(repoRoot, agentDir, {
-        lstat: ((path: string) => {
+        lstat: (path: string) => {
           // First segment check sees ENOENT, then the loser races mkdir.
           if (path === join(repoRoot, ".pi") && mkdirCalls === 0) {
             const error = new Error("ENOENT") as NodeJS.ErrnoException;
@@ -32,8 +32,8 @@ describe("review agent assets", () => {
             throw error;
           }
           return lstatSync(path);
-        }) as typeof lstatSync,
-        mkdir: ((path: string) => {
+        },
+        mkdir: (path: string) => {
           mkdirCalls += 1;
           if (mkdirCalls === 1) {
             // Simulate the winner creating the dir first: loser sees EEXIST.
@@ -43,7 +43,7 @@ describe("review agent assets", () => {
             throw error;
           }
           return mkdirSync(path);
-        }) as typeof mkdirSync,
+        },
       });
       expect(lstatSync(agentDir).isDirectory()).toBe(true);
       expect(mkdirCalls).toBeGreaterThan(0);
