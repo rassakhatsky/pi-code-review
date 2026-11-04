@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- Address audit review findings: correctness fixes across scope truncation, settlement counting, arg validation, `--fix` gating, and `review_diff` caching (no feature changes).
 - Fix P10-005 (High): pin committed and per-file diffs to `git diff --text --no-ext-diff --no-textconv` so repo-controlled `.gitattributes` (`-diff`, `diff=`, textconv) cannot hide reviewed content as `Binary files differ`.
 - Fix P10-006 (Medium): allowlist feedback `lens` on read against known lenses/`finding-N` (case-normalized) and mark the summary data-only, so crafted `.pi/code-review-feedback.jsonl` cannot inject prompt lines.
 - Fix P10-004 (Medium): never honor repo `.pi/code-review-settings.json` `model:` (untrusted routing); model resolves from `PI_REVIEW_*` env or session `inherit`, repo file supplies `thinking:` only.
