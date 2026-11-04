@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runReviewFixMode, shouldClearStaleFixBlock } from "../internal/review-fix-mode.ts";
+import { runReviewFixMode } from "../internal/review-fix-mode.ts";
 import type { ReviewTodoState } from "../internal/review-todos.ts";
 
 function initRepo() {
@@ -420,84 +420,6 @@ describe("review fix mode baseline guard", () => {
       expect(sent).toHaveLength(1);
       expect(calls).toEqual([false]);
     } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("stale fix-block reaper", () => {
-  test("only clears an idle dispatch at the bound; busy keeps polling", () => {
-    expect(shouldClearStaleFixBlock(0, true)).toBe(false);
-    expect(shouldClearStaleFixBlock(29_999, true)).toBe(false);
-    expect(shouldClearStaleFixBlock(30_000, true)).toBe(true);
-    expect(shouldClearStaleFixBlock(30_000, false)).toBe(false);
-    expect(shouldClearStaleFixBlock(60_000, false)).toBe(false);
-  });
-
-  test("reaps an idle dispatch with a warning and keeps polling while busy", async () => {
-    const { root, git } = initRepo();
-    const originalSetTimeout = globalThis.setTimeout;
-    const originalDateNow = Date.now;
-    try {
-      const headSha = git("rev-parse", "HEAD");
-      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\n1. issue (blocking): fix the leak\n";
-      const state = completedState({
-        repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
-      });
-      const { pi, ctx, notifications, sent } = harness();
-      ctx.cwd = root;
-      (ctx as unknown as { sessionManager: unknown }).sessionManager = {
-        getBranch: () => [
-          { type: "message", message: { role: "assistant", content: report } },
-          { type: "custom", customType: "pi-code-review/todos", data: state },
-        ],
-      };
-      let idle = true;
-      (ctx as unknown as { isIdle: () => boolean }).isIdle = () => idle;
-      const calls: boolean[] = [];
-      const timeouts: Array<{ cb: () => void; ms: number }> = [];
-      let now = originalDateNow();
-      (Date as unknown as { now: () => number }).now = () => now;
-      (globalThis as unknown as { setTimeout: unknown }).setTimeout = (cb: (...args: unknown[]) => void, ms: number) => {
-        if (ms === 6_000 || ms === 1_000) {
-          timeouts.push({ cb: cb as () => void, ms });
-          return 0 as unknown as never;
-        }
-        return originalSetTimeout(cb, ms);
-      };
-      await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => {
-        calls.push(unstaged);
-      });
-      expect(sent).toHaveLength(1);
-      expect(calls).toEqual([true]);
-      expect(timeouts).toHaveLength(1);
-      // Before the bound an idle start re-polls without clearing or warning.
-      const pollBeforeBound = timeouts.pop()!.cb;
-      now += 10_000;
-      idle = true;
-      pollBeforeBound();
-      expect(calls).toEqual([true]);
-      expect(notifications.some((n) => n.message.includes("did not start"))).toBe(false);
-      expect(timeouts).toHaveLength(1);
-      // At the bound a busy agent may be a running fix turn, so keep polling.
-      const pollBusyAtBound = timeouts.pop()!.cb;
-      now += 20_000;
-      idle = false;
-      pollBusyAtBound();
-      expect(calls).toEqual([true]);
-      expect(notifications.some((n) => n.message.includes("did not start"))).toBe(false);
-      expect(timeouts).toHaveLength(1);
-      // At the bound an idle dispatch never started: warn and release the block.
-      const pollIdleAtBound = timeouts.pop()!.cb;
-      idle = true;
-      pollIdleAtBound();
-      expect(calls).toEqual([true, false]);
-      expect(notifications.some((n) => n.message.includes("did not start"))).toBe(true);
-      expect(timeouts).toHaveLength(0);
-    } finally {
-      (globalThis as unknown as { setTimeout: unknown }).setTimeout = originalSetTimeout;
-      (Date as unknown as { now: () => number }).now = originalDateNow;
       rmSync(root, { recursive: true, force: true });
     }
   });

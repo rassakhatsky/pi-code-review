@@ -16,13 +16,12 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-// Fix dispatch is fire-and-forget with no turn lease: a dropped promise or
-// idle-interrupt start never settles, so no settlement clears the unstaged
-// commit block. Poll briefly; while busy the block stays until settlement
-// clears it, and only an idle bound expiry clears a dispatch that never started.
-const REVIEW_FIX_DISPATCH_SETTLEMENT_TIMEOUT_MS = 6_000;
-const REVIEW_FIX_DISPATCH_MAX_SETTLEMENT_MS = 30_000;
-const REVIEW_FIX_DISPATCH_SETTLEMENT_POLL_MS = 1_000;
+// Fix dispatch is fire-and-forget with no turn lease. The unstaged commit
+// block clears on turn settlement, session events, or the next /code-review
+// run (reset while idle before dispatching); a rejected dispatch releases
+// it below. No timers here: a wall-clock bound cannot tell a slow fix turn
+// from a dispatch that never started, and global timer mocks race under
+// parallel test files.
 
 // Fix mode embeds the last published report so a fresh or compacted session
 // does not guess fixes from the checklist alone.
@@ -121,11 +120,6 @@ function buildTruncatedFixReport(report: string): { text: string; keptEntries: n
     omittedEntries: omitted,
     unparsed: false,
   };
-}
-
-export function shouldClearStaleFixBlock(elapsedMs: number, isIdle: boolean): boolean {
-  if (elapsedMs < REVIEW_FIX_DISPATCH_MAX_SETTLEMENT_MS) return false;
-  return isIdle;
 }
 
 export function assistantMessageText(message: Record<string, unknown> | undefined): string | undefined {
@@ -366,37 +360,9 @@ export async function runReviewFixMode(
     }
     // Tell the caller whether this dispatch needs the unstaged commit block.
     // Per-fix-commit runs commit as their workflow; unstaged runs must not.
+    // A dropped void dispatch starts no turn and never settles: its block
+    // clears on turn settlement, session events, or the next /code-review run.
     onFixDispatch?.(!fixCommitPerFinding);
-    if (!fixCommitPerFinding) {
-      // Dropped-promise starts never settle and have no rejection to catch:
-      // a slow start may still be idle at the first check, so re-poll while
-      // busy (fix turn may be running; settlement clears the block) until
-      // the bound expires idle (dispatch never started; clear the stale block).
-      const startedAt = Date.now();
-      const pollDispatchSettlement = () => {
-        if (Date.now() - startedAt >= REVIEW_FIX_DISPATCH_MAX_SETTLEMENT_MS) {
-          // Bound expiry only clears a stale idle block. A busy agent may
-          // be a running fix turn, so keep polling until settlement clears it.
-          const isIdle = typeof ctx.isIdle !== "function" || ctx.isIdle();
-          if (shouldClearStaleFixBlock(Date.now() - startedAt, isIdle)) {
-            ctx.ui.notify("Review fix dispatch did not start; rerun --fix.", "warning");
-            onFixDispatch?.(false);
-            return;
-          }
-          setTimeout(pollDispatchSettlement, REVIEW_FIX_DISPATCH_SETTLEMENT_POLL_MS);
-          return;
-        }
-        // A busy agent may be a running fix turn (block stays; settlement
-        // clears it) or unrelated busyness: keep polling until the bound
-        // expires instead of abandoning the stale-block reaper.
-        if (typeof ctx.isIdle === "function" && !ctx.isIdle()) {
-          setTimeout(pollDispatchSettlement, REVIEW_FIX_DISPATCH_SETTLEMENT_POLL_MS);
-          return;
-        }
-        setTimeout(pollDispatchSettlement, REVIEW_FIX_DISPATCH_SETTLEMENT_POLL_MS);
-      };
-      setTimeout(pollDispatchSettlement, REVIEW_FIX_DISPATCH_SETTLEMENT_TIMEOUT_MS);
-    }
   } catch (error) {
     ctx.ui.notify(`Unable to start review fixes: ${error instanceof Error ? error.message : String(error)}`, "error");
   }
