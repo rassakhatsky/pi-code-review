@@ -188,7 +188,7 @@ function compareUnknownForSort(a: unknown, b: unknown): number {
 // digit (41 chars) must not fail the whole review. The actual diff still
 // comes from the frozen scope via review_diff; the args label only needs
 // to bind to the same commit. Only exact, short-hash prefix, and
-// single-insertion forms bind; anything else is drift and fails closed.
+// single-insertion/deletion (indel) forms bind; anything else is drift and fails closed.
 function normalizeScopeSha(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const normalized = value.trim().toLowerCase();
