@@ -55,6 +55,12 @@ describe("review fanout diagnostics", () => {
     };
     expect(reviewWorkflowScopeDiagnostic(shortHash, scope)).toBeUndefined();
 
+    // Surrounding whitespace and uppercase hex bind to the same commit.
+    const paddedCase = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "  0BD17483A9724A2D229FA5AA92352B9B9FDAF48C\n", head: "  CC6358CBFFA214BD971062484897E5E6A6EE015A\n", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(paddedCase, scope)).toBeUndefined();
+
     const drift = {
       args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "ffffffffffffffffffffffffffffffffffffffff", changedFiles: ["a.ts"] },
     };
