@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix reviewer scope check: tolerate model transcription typos in `head`/`mergeBase` SHAs (short hashes and single-digit duplications with a long common prefix) when branch and changed files match, so a 41-char `head` typo no longer marks the review incomplete; real baseline drift still fails closed.
+
 - Fix reviewer fan-out: allow duplicate runtime agent names in the file-backed workflow instead of failing the whole fan-out with `runtime agent names must be unique`; the parent extension still validates the mapping against the active generation and retries on mismatch.
 
 - Fix P10-005 (High): pin committed and per-file diffs to `git diff --text --no-ext-diff --no-textconv` so repo-controlled `.gitattributes` (`-diff`, `diff=`, textconv) cannot hide reviewed content as `Binary files differ`.

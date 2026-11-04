@@ -33,4 +33,25 @@ describe("review fanout diagnostics", () => {
     expect(() => reviewWorkflowScopeDiagnostic(hostile, scope)).not.toThrow();
     expect(reviewWorkflowScopeDiagnostic(hostile, scope)).toContain("did not match");
   });
+
+  test("tolerates a single duplicated SHA digit from model-copied args", () => {
+    const scope = {
+      repoRoot: "/repo",
+      branch: "feat/multi-turn-path",
+      mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c",
+      mainSha: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c",
+      headSha: "cc6358cbffa214bd971062484897e5e6a6ee015a",
+      changedFiles: ["a.ts"],
+    };
+    const typo = {
+      // Duplicated "6": 41 chars sharing a 34-char prefix with the frozen head.
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa214bd971062484897e5e6a66ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(typo, scope)).toBeUndefined();
+
+    const drift = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "ffffffffffffffffffffffffffffffffffffffff", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(drift, scope)).toContain("did not match");
+  });
 });

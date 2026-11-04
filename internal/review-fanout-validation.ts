@@ -184,6 +184,31 @@ function compareUnknownForSort(a: unknown, b: unknown): number {
   return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
 }
 
+// SHAs arrive via model-copied workflow args, so a single duplicated hex
+// digit (41 chars, same 34-char prefix) must not fail the whole review.
+// The actual diff still comes from the frozen scope via review_diff; the
+// args label only needs to bind to the same commit. Random commits share
+// ~0-2 prefix chars, so a long common prefix still rejects real drift.
+function normalizeScopeSha(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+function scopeShasMatch(received: unknown, expected: unknown): boolean {
+  if (received === expected) return true;
+  const r = normalizeScopeSha(received);
+  const e = normalizeScopeSha(expected);
+  if (r === undefined || e === undefined) return false;
+  if (r === e) return true;
+  if (!/^[0-9a-f]+$/.test(r) || !/^[0-9a-f]+$/.test(e)) return false;
+  const minLen = Math.min(r.length, e.length);
+  if (minLen >= 7 && (e.startsWith(r) || r.startsWith(e))) return true;
+  let common = 0;
+  while (common < minLen && r[common] === e[common]) common += 1;
+  return common >= 12;
+}
+
 export function reviewWorkflowScopeDiagnostic(
   input: Record<string, unknown>,
   scope: ReviewDiffScope | undefined,
@@ -207,8 +232,8 @@ export function reviewWorkflowScopeDiagnostic(
     && sortedReceived.every((file, index) => file === sortedExpected[index]);
   if (
     args.branch === scope.branch
-    && args.mergeBase === scope.mergeBase
-    && args.head === scope.headSha
+    && scopeShasMatch(args.mergeBase, scope.mergeBase)
+    && scopeShasMatch(args.head, scope.headSha)
     && changedFilesMatch
   ) return undefined;
 
