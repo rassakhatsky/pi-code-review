@@ -49,6 +49,18 @@ describe("review fanout diagnostics", () => {
     };
     expect(reviewWorkflowScopeDiagnostic(typo, scope)).toBeUndefined();
 
+    // Deleted-digit (39-char) typo binds to the same commit.
+    const deletion = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa14bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(deletion, scope)).toBeUndefined();
+
+    // Over-long extension is drift, not a typo, and must fail closed.
+    const extension = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa214bd971062484897e5e6a6ee015aabcde", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(extension, scope)).toContain("did not match");
+
     // Short-hash prefix of the frozen head binds to the same commit.
     const shortHash = {
       args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358c", changedFiles: ["a.ts"] },
@@ -83,6 +95,10 @@ describe("review fanout diagnostics", () => {
       args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48cc", head: "cc6358cbffa214bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
     };
     expect(reviewWorkflowScopeDiagnostic(mergeTypo, scope)).toBeUndefined();
+    const mergeDeletion = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd1483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa214bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(mergeDeletion, scope)).toBeUndefined();
     const mergeShort = {
       args: { branch: "feat/multi-turn-path", mergeBase: "0bd1748", head: "cc6358cbffa214bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
     };
