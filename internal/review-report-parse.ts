@@ -58,13 +58,23 @@ export const PUBLISHED_OPTIONAL_ENTRY_PATTERN = /^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|
  * Raw section bodies of the published report (between the section header and
  * the next header). Shared by counting and `--fix` entry extraction so both
  * slice the report identically.
+ * `### Blocking` / `### Non-blocking` grouping subheaders stay in-section:
+ * the workflow tells the model to put blocking comments first, which the
+ * model renders as subheaders; treating them as terminators truncates
+ * Findings to empty and blocks the report plus `--fix`.
  */
 export function extractPublishedReviewSections(text: string): { findings?: string; optional?: string } {
+  // Blocking-group subheaders are in-section, not terminators; bold
+  // Blocking headers get the same guard as bolded entry lines.
+  // Hash headings may wrap the word in emphasis (`### **Blocking**`);
+  // the lookahead itself tolerates the marks so the optional match cannot
+  // backtrack to zero width and terminate on a grouping subheader.
+  const nextHeaderPattern = /^(?:#{1,6}[ \t]+(?!(?:\*{1,3}|_{1,3})?[ \t]*(?:non-)?blocking\b)|\*\*(?!(?:non-)?blocking\b)(?![^*\n]*\((?:blocking|non-blocking)\))[^*\n]+\*\*[ \t]*$)/im;
   const result: { findings?: string; optional?: string } = {};
   const findingsHeader = findPublishedReviewFindingsHeader(text);
   if (findingsHeader) {
     const rest = text.slice(findingsHeader.index + findingsHeader[0].length);
-    const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\((?:blocking|non-blocking)\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
+    const nextHeader = nextHeaderPattern.exec(rest);
     result.findings = nextHeader ? rest.slice(0, nextHeader.index) : rest;
   }
   const optionalHeader = PUBLISHED_OPTIONAL_HEADER.exec(text);
@@ -72,7 +82,7 @@ export function extractPublishedReviewSections(text: string): { findings?: strin
     const rest = text.slice(optionalHeader.index + optionalHeader[0].length);
     // A fully-bolded entry line must not serve as the section terminator,
     // whether blocking or non-blocking: a misplaced entry stays in-section.
-    const nextHeader = /^(?:#{1,6}[ \t]+|\*\*(?![^*\n]*\((?:blocking|non-blocking)\))[^*\n]+\*\*[ \t]*$)/m.exec(rest);
+    const nextHeader = nextHeaderPattern.exec(rest);
     result.optional = nextHeader ? rest.slice(0, nextHeader.index) : rest;
   }
   return result;
