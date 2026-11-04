@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import reviewerConfig from "./review-reviewer-config.json" with { type: "json" };
+import { findPublishedReviewFindingsHeader, publishedReviewFindingsCount } from "./review-report-parse.js";
 import { truncateTextByCodePoints } from "./review-text.js";
 
 export const REVIEW_TODO_TOOL_NAME = "review_todo";
@@ -96,6 +97,7 @@ type ReviewAgentNameTuple = readonly [
   "scale-lean-reviewer",
 ];
 
+// SAFETY: reviewerKeys is package-owned config; its shape is pinned by the reviewer-consistency test.
 export const REVIEW_AGENT_NAMES = reviewerConfig.reviewerKeys as unknown as ReviewAgentNameTuple;
 
 export type ReviewAgentName = (typeof REVIEW_AGENT_NAMES)[number];
@@ -126,8 +128,6 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export { truncateTextByCodePoints, truncateWithSeparatorBackup } from "./review-text.js";
-
 function cloneItems(items: readonly ReviewTodoItem[]): ReviewTodoItem[] {
   return items.map((item) => ({ ...item }));
 }
@@ -143,7 +143,7 @@ function cloneReviewTodoScope(scope: ReviewTodoScope): ReviewTodoScope {
   };
 }
 
-function isReviewAgentName(value: unknown): value is ReviewAgentName {
+export function isReviewAgentName(value: unknown): value is ReviewAgentName {
   return typeof value === "string" && (REVIEW_AGENT_NAMES as readonly string[]).includes(value);
 }
 
@@ -277,18 +277,18 @@ export function invalidateReviewTodoState(state: ReviewTodoState, now = Date.now
 
 /**
  * Treat a cleanly finished review turn as completion of the extension-provided
- * setup work the model did not explicitly update. Only scope and diff are
- * implicit: the extension already froze the scope, so re-marking them is safe.
- * Guidance stays explicit: the model must show it read AGENTS.md, otherwise the
- * terminal state reports incomplete coverage. Reviewer, validate, checks, and
- * report rows are never auto-completed: a lens the model did not explicitly
- * finish stays pending so the terminal state reports incomplete coverage.
+ * setup work the model did not explicitly update. Only scope is implicit:
+ * the extension already froze the scope, so re-marking it is safe. Diff and
+ * guidance stay explicit: the model must show it inspected the committed
+ * diff and read AGENTS.md, otherwise the terminal state reports incomplete
+ * coverage. Reviewer, validate, checks, and report rows are never
+ * auto-completed: a lens the model did not explicitly finish stays pending so
+ * the terminal state reports incomplete coverage.
  * Preserve blocked and skipped rows as before.
  */
 export function completeSuccessfulReviewTodoState(state: ReviewTodoState, now = Date.now()): ReviewTodoState {
-  // shortcut: only scope/diff auto-complete; guidance needs explicit model action,
-  // upgrade to full explicit setup when reviewers must prove every step.
-  const IMPLICIT_SETUP_IDS = new Set(["scope", "diff"]);
+  // shortcut: scope alone auto-completes, upgrade to full explicit setup when reviewers must prove every step.
+  const IMPLICIT_SETUP_IDS = new Set(["scope"]);
   const hasUnresolvedImplicitRows = state.items.some((item) =>
     IMPLICIT_SETUP_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress"),
   );
@@ -480,6 +480,7 @@ export function restoreReviewTodoStateResult(ctx: ExtensionContext): ReviewTodoR
   let latestMatchingIndex = -1;
 
   for (let index = entries.length - 1; index >= 0; index -= 1) {
+    // SAFETY: session entries are untyped at the boundary; narrowed by the type/customType checks below.
     const entry = entries[index] as unknown as { type?: string; customType?: string; data?: unknown };
     if (entry.type === "custom" && entry.customType === REVIEW_TODO_ENTRY) {
       latestMatchingIndex = index;
@@ -489,6 +490,7 @@ export function restoreReviewTodoStateResult(ctx: ExtensionContext): ReviewTodoR
 
   if (latestMatchingIndex < 0) return { kind: "missing" };
 
+  // SAFETY: untyped session entry; data is validated by parseReviewTodoState before use.
   const latestEntry = entries[latestMatchingIndex] as unknown as { data?: unknown };
   const latestState = parseReviewTodoState(latestEntry.data);
   if (latestState && reviewTodoItemsAreCanonical(latestState)) {
@@ -516,6 +518,7 @@ export function restoreReviewTodoStateResult(ctx: ExtensionContext): ReviewTodoR
   // branch point. Never revive an older active review with a stale pinned
   // scope; use an older state only to record a terminal invalidation.
   for (let index = latestMatchingIndex - 1; index >= 0; index -= 1) {
+    // SAFETY: session entries are untyped at the boundary; narrowed by the type/customType checks below.
     const entry = entries[index] as unknown as { type?: string; customType?: string; data?: unknown };
     if (entry.type !== "custom" || entry.customType !== REVIEW_TODO_ENTRY) continue;
 
@@ -572,7 +575,7 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
   if (!isRecord(value) || value.version !== 1 || typeof value.active !== "boolean") return undefined;
   if (value.mode !== "full" && value.mode !== "single") return undefined;
   const hasAgent = Object.prototype.hasOwnProperty.call(value, "agent");
-  if (value.mode === "full" ? hasAgent : !hasAgent || !isReviewAgentName(value.agent)) return undefined;
+  if (value.mode === "full" ? hasAgent : (!hasAgent || !isReviewAgentName(value.agent))) return undefined;
   if (!Array.isArray(value.items) || typeof value.startedAt !== "number" || typeof value.updatedAt !== "number") {
     return undefined;
   }
@@ -616,7 +619,7 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
       return undefined;
     }
     const hasDetail = Object.prototype.hasOwnProperty.call(item, "detail");
-    if (hasDetail && (typeof item.detail !== "string" || item.detail.length > MAX_TUI_DETAIL_CHARS)) return undefined;
+    if (hasDetail && (typeof item.detail !== "string" || Array.from(item.detail).length > MAX_TUI_DETAIL_CHARS)) return undefined;
     items.push({
       id: item.id,
       label: item.label,
@@ -656,6 +659,41 @@ export function reviewFindingsCount(state: Pick<ReviewTodoState, "items">): numb
   if (!match) return undefined;
   const count = Number(match[1]);
   return Number.isSafeInteger(count) ? count : undefined;
+}
+
+export function correctPublishedReportTodoCount(
+  state: ReviewTodoState,
+  reportText: string | undefined,
+  now = Date.now(),
+): { state: ReviewTodoState; corrected: boolean } {
+  const report = state.items.find((item) => item.id === "report");
+  if (!report || report.status === "blocked") return { state, corrected: false };
+  // Single source of truth is the report text: a model-completed row may
+  // carry a lying ("0") or unparsable ("3 findings (1 blocking)") detail,
+  // which would otherwise persist into the stored findings count and the
+  // next unchanged-diff skip message.
+  const textCount = reportText === undefined ? undefined : publishedReviewFindingsCount(reportText);
+  if (textCount === undefined) {
+    // Fail-closed like fix mode: a Findings header with an unparsable count
+    // leaves a claimed checklist count unconfirmed, so block rather than
+    // persist a possibly-lying zero into the next skip message. Text with
+    // no Findings header still keeps the row (nothing to confirm against).
+    if (
+      reportText !== undefined
+      && findPublishedReviewFindingsHeader(reportText) !== null
+      && report.status === "completed"
+      && reviewFindingsCount(state) !== undefined
+    ) {
+      const blocked = applyReviewTodoAction(state, { action: "block", id: "report", detail: "Report Findings count could not be parsed; rerun /code-review." }, now);
+      if (blocked.error) return { state, corrected: false };
+      return { state: blocked.state, corrected: true };
+    }
+    return { state, corrected: false };
+  }
+  if (report.status === "completed" && reviewFindingsCount(state) === textCount) return { state, corrected: false };
+  const completed = applyReviewTodoAction(state, { action: "complete", id: "report", detail: String(textCount) }, now);
+  if (completed.error) return { state, corrected: false };
+  return { state: completed.state, corrected: true };
 }
 
 export {

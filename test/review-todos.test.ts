@@ -4,6 +4,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   applyReviewTodoAction,
   completeSuccessfulReviewTodoState,
+  correctPublishedReportTodoCount,
   createReviewTodoState,
   finalizeReviewTodoState,
   invalidateReviewTodoState,
@@ -26,7 +27,7 @@ const scope: ReviewTodoScope = {
 
 describe("review todo tool schema", () => {
   test("keeps reviewer keys in sync with the shared reviewer config", () => {
-    expect([...REVIEW_AGENT_NAMES]).toEqual(reviewerConfig.reviewerKeys);
+    expect<string[]>([...REVIEW_AGENT_NAMES]).toEqual(reviewerConfig.reviewerKeys);
   });
 
   test("requires fields based on the requested action", () => {
@@ -104,6 +105,45 @@ describe("review todo persistence", () => {
     }
   });
 
+  test("corrects a model-completed report count from the report text", () => {
+    const reportWith = (detail: string | undefined) => {
+      const state = createReviewTodoState("full", undefined, scope, 123);
+      const completed = applyReviewTodoAction(state, { action: "complete", id: "report", ...(detail === undefined ? {} : { detail }) }, 124);
+      if (completed.error) throw new Error(completed.message);
+      return completed.state;
+    };
+    const text = "## Findings\n\n1. issue (blocking): a\n\n2. todo (non-blocking): b";
+    // Lying detail is corrected to the text count.
+    const lied = correctPublishedReportTodoCount(reportWith("0"), text, 125);
+    expect(lied.corrected).toBe(true);
+    expect(reviewFindingsCount(lied.state)).toBe(2);
+    // Unparsable honest detail is corrected too.
+    const prose = correctPublishedReportTodoCount(reportWith("2 findings (1 blocking)"), text, 125);
+    expect(prose.corrected).toBe(true);
+    expect(reviewFindingsCount(prose.state)).toBe(2);
+    // Matching machine detail is left alone.
+    const clean = correctPublishedReportTodoCount(reportWith("2"), text, 125);
+    expect(clean.corrected).toBe(false);
+    expect(clean.state.updatedAt).toBe(124);
+    // Pending rows still complete from text (existing settlement behavior).
+    const pending = correctPublishedReportTodoCount(createReviewTodoState("full", undefined, scope, 123), text, 125);
+    expect(pending.corrected).toBe(true);
+    expect(reviewFindingsCount(pending.state)).toBe(2);
+    // Unparsable text never overwrites the row.
+    const kept = correctPublishedReportTodoCount(reportWith("0"), "no structured report here", 125);
+    expect(kept.corrected).toBe(false);
+    expect(reviewFindingsCount(kept.state)).toBe(0);
+  });
+
+  test("blocks a claimed count when the Findings header is unparsable", () => {
+    const state = createReviewTodoState("full", undefined, scope, 123);
+    const completed = applyReviewTodoAction(state, { action: "complete", id: "report", detail: "0" }, 124);
+    if (completed.error) throw new Error(completed.message);
+    const blocked = correctPublishedReportTodoCount(completed.state, "## Findings\n\n3 findings (1 blocking)", 125);
+    expect(blocked.corrected).toBe(true);
+    expect(blocked.state.items.find((item) => item.id === "report")?.status).toBe("blocked");
+  });
+
   test("reports malformed persisted scopes instead of treating them as missing", () => {
     const state = createReviewTodoState("full", undefined, scope, 123);
     for (const changedFiles of [[], [""], ["  "]]) {
@@ -133,6 +173,18 @@ describe("review todo persistence", () => {
       const result = restoreReviewTodoStateResult(contextWithState(malformed));
       expect(result.kind).toBe("corrupt");
     }
+  });
+
+  test("round-trips emoji-heavy details through truncate and restore", () => {
+    const state = createReviewTodoState("full", undefined, scope, 123);
+    // 300 emoji are 300 code points but 600 UTF-16 units: truncate keeps the
+    // detail, so restore must accept it too.
+    const blocked = recordReviewTodoFailure(state, "code-reviewer", "\uD83D\uDE42".repeat(300), 124);
+    expect(blocked.changed).toBe(true);
+    const stored = blocked.state.items.find((item) => item.id === "code-reviewer")?.detail ?? "";
+    expect(Array.from(stored).length).toBeLessThanOrEqual(500);
+    expect(stored.length).toBeGreaterThan(500);
+    expect(restoreReviewTodoState(contextWithState(blocked.state))).toEqual(blocked.state);
   });
 
   test("treats an explicitly invalid outcome as checklist corruption", () => {
@@ -177,7 +229,7 @@ describe("review todo persistence", () => {
 
   test("requires a diagnostic detail when blocking a review pass", () => {
     const state = createReviewTodoState("single", "code-reviewer", scope, 123);
-    const missingDetail = applyReviewTodoAction(state, { action: "block", id: "code-reviewer" }, 456);
+    const missingDetail = applyReviewTodoAction(state, { action: "block", id: "code-reviewer" } as unknown as Parameters<typeof applyReviewTodoAction>[1], 456);
 
     expect(missingDetail.error).toBe("detail is required when blocking a review todo");
     expect(missingDetail.state).toEqual(state);
@@ -249,7 +301,7 @@ describe("review todo persistence", () => {
     expect(result.kind === "restored" && result.state.items.find((item) => item.id === "report")?.status).toBe("pending");
   });
 
-  test("completes only setup rows after a successful review without hiding skipped coverage", () => {
+  test("completes only the frozen scope row after a successful review", () => {
     const state = createReviewTodoState("full", undefined, scope, 123);
     const partiallyBlocked = {
       ...state,
@@ -269,15 +321,15 @@ describe("review todo persistence", () => {
     });
     expect(completed.items.find((item) => item.id === "checks")?.status).toBe("skipped");
     expect(completed.items.find((item) => item.id === "scope")?.status).toBe("completed");
-    expect(completed.items.find((item) => item.id === "diff")?.status).toBe("completed");
-    // Guidance stays explicit: the model must show it read AGENTS.md, otherwise
-    // the terminal state reports incomplete coverage. Reviewer, validate, and
-    // report rows stay pending so the terminal state reports incomplete coverage
-    // for lenses the model never finished.
-    for (const id of ["guidance", "code-simplifier", "comment-analyzer", "pr-test-analyzer", "silent-failure-hunter", "type-design-analyzer", "scale-lean-reviewer", "validate", "report"]) {
+    // Diff and guidance stay explicit: the model must show it inspected the
+    // committed diff and read AGENTS.md, otherwise the terminal state reports
+    // incomplete coverage. Reviewer, validate, and report rows stay pending so
+    // the terminal state reports incomplete coverage for lenses the model
+    // never finished.
+    for (const id of ["diff", "guidance", "code-simplifier", "comment-analyzer", "pr-test-analyzer", "silent-failure-hunter", "type-design-analyzer", "scale-lean-reviewer", "validate", "report"]) {
       expect(completed.items.find((item) => item.id === id)?.status).toBe("pending");
     }
-    expect(completed.items.filter((item) => item.status === "completed")).toHaveLength(2);
+    expect(completed.items.filter((item) => item.status === "completed")).toHaveLength(1);
   });
 
   test("records a late failure on an already finalized checklist", () => {

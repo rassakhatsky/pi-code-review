@@ -98,7 +98,7 @@ export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_
       skipped += 1;
       continue;
     }
-    // shortcut: read path must allowlist like the write path — untrusted
+    // security: read path must allowlist like the write path — untrusted
     // checkouts can carry arbitrary lens strings (including newlines) that
     // would otherwise render verbatim into review prompts.
     const normalizedLens = parsed.lens.toLowerCase();

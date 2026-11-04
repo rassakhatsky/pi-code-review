@@ -53,6 +53,11 @@ const validScopeArgs = {
   changedFiles: ["src/a.ts"],
   diffDelivery: "inline",
   summary: "test summary",
+  reviewerLenses: Object.fromEntries(reviewerConfig.reviewerKeys.map((key) => [`${key}`, `Lens for ${key}`])),
+  reviewerStates: {
+    failure: [...reviewerConfig.failureStates],
+    success: [...reviewerConfig.successStates],
+  },
 };
 
 function createWorkflowFunction(): WorkflowFunction {
@@ -145,16 +150,15 @@ describe("code review workflow delegation", () => {
   });
 
   test("covers every configured reviewer with a dedicated lens", () => {
-    // A new reviewer key without a lens entry silently falls back to a
-    // generic lens; keep the workflow lens map in sync with the config.
-    for (const key of reviewerConfig.reviewerKeys) {
-      expect(workflowScript).toContain(`"${key}":`);
-    }
+    // Every reviewer key needs an extension-owned lens in args; the script
+    // fails fast instead of silently falling back to a generic lens.
+    expect(workflowScript).toContain("missing non-empty lens");
   });
 
-  test("prefers parent-provided reviewer lenses over the fallback copy", async () => {
-    // The extension owns lens wording (REVIEW_AGENT_SPECS) and passes it in
-    // args; the script fallback only serves older callers.
+  test("uses parent-provided reviewer lenses and fails fast when absent", async () => {
+    // The extension owns lens wording (REVIEW_AGENT_SPECS) and always passes
+    // it in args; the script has no fallback copy for older callers.
+    expect(workflowScript).not.toContain("reviewerLensesFallback");
     const calls: WorkflowTask[][] = [];
     const runs: WorkflowRuns = {
       all: async (tasks) => {
@@ -171,6 +175,41 @@ describe("code review workflow delegation", () => {
       selectedRuntimeAgent: "full",
     }, runs);
     expect(calls[0]?.[0]?.task).toContain("Lens for code-reviewer");
+  });
+
+  test("rejects reviewer runs without parent-provided lenses", async () => {
+    const runs: WorkflowRuns = {
+      all: async (tasks) => tasks.map(({ key }) => ({ key, ok: true, state: "completed" })),
+    };
+    const runWorkflow = createWorkflowFunction();
+    const { reviewerLenses: _, ...argsWithoutLenses } = validScopeArgs;
+    let missingError: unknown;
+    try {
+      await runWorkflow({
+        ...argsWithoutLenses,
+        runtimeAgents: runtimeAgentNames,
+        selectedChecklistId: "full",
+        selectedRuntimeAgent: "full",
+      }, runs);
+    } catch (error) {
+      missingError = error;
+    }
+    expect(String(missingError)).toContain("reviewerLenses");
+    let partialError: unknown;
+    try {
+      await runWorkflow({
+        ...validScopeArgs,
+        runtimeAgents: runtimeAgentNames,
+        reviewerLenses: Object.fromEntries(
+          reviewerConfig.reviewerKeys.filter((key) => key !== "code-reviewer").map((key) => [key, `Lens for ${key}`]),
+        ),
+        selectedChecklistId: "full",
+        selectedRuntimeAgent: "full",
+      }, runs);
+    } catch (error) {
+      partialError = error;
+    }
+    expect(String(partialError)).toContain("code-reviewer");
   });
 
   test("executes the full reviewer fan-out and projects results", async () => {
@@ -199,6 +238,11 @@ describe("code review workflow delegation", () => {
       diffDelivery: "inline",
       summary: "test summary",
       runtimeAgents: runtimeAgentNames,
+      reviewerLenses: Object.fromEntries(reviewerConfig.reviewerKeys.map((key) => [key, `Lens for ${key}`])),
+      reviewerStates: {
+        failure: [...reviewerConfig.failureStates],
+        success: [...reviewerConfig.successStates],
+      },
       selectedChecklistId: "full",
       selectedRuntimeAgent: "full",
     }, runs);
@@ -274,7 +318,7 @@ describe("code review workflow delegation", () => {
     expect(calls[0]).toHaveLength(7);
     expect(calls[1]?.map(({ key }) => key)).toEqual([`${failedKey}-retry-1`]);
     expect(result).toHaveLength(7);
-    expect(result.find((receipt) => receipt.key === failedKey)).toMatchObject({
+    expect((result as WorkflowResult[]).find((receipt) => receipt.key === failedKey)).toMatchObject({
       key: failedKey,
       ok: true,
       state: "completed",
@@ -504,6 +548,11 @@ describe("code review workflow delegation", () => {
       diffDelivery: "inline",
       summary: "test summary",
       runtimeAgents: runtimeAgentNames,
+      reviewerLenses: Object.fromEntries(reviewerConfig.reviewerKeys.map((key) => [key, `Lens for ${key}`])),
+      reviewerStates: {
+        failure: [...reviewerConfig.failureStates],
+        success: [...reviewerConfig.successStates],
+      },
       selectedChecklistId: "code-reviewer",
       selectedRuntimeAgent: runtimeAgentNames["code-reviewer"],
     }, runs);
@@ -716,31 +765,28 @@ describe("code review workflow delegation", () => {
     expect(calls[0]?.[0]?.task).toContain("Checklist ID: silent-failure-hunter");
   });
 
-  test("workflow fallback reviewer states match the shared reviewer config", async () => {
-    // The workflow only uses its hardcoded state lists when reviewerStates args
-    // are absent; this pins those fallbacks to internal/review-reviewer-config.json
-    // so a config change without a workflow update fails fast instead of drifting.
+  test("workflow requires extension-resolved reviewer states", async () => {
+    // Reviewer states are single-sourced from internal/review-reviewer-config.json
+    // via extension args; a missing reviewerStates arg fails fast instead of
+    // silently using a stale hardcoded copy.
     const runWorkflow = createWorkflowFunction();
-    const runWithReceipt = (receipt: WorkflowResult) =>
-      runWorkflow({
+    let error: unknown;
+    try {
+      await runWorkflow({
         ...validScopeArgs,
+        reviewerStates: undefined,
         summary: "state probe",
         runtimeAgents: runtimeAgentNames,
         selectedChecklistId: "code-reviewer",
         selectedRuntimeAgent: runtimeAgentNames["code-reviewer"],
       }, {
-        all: async (tasks) => tasks.map(({ key }) => ({ ...receipt, key })),
-      }) as Promise<WorkflowResult[]>;
-    // Unknown states project as not-ok without ok, but ok with ok:true, so the
-    // pair below distinguishes real set membership from an unknown fallback.
-    for (const state of reviewerConfig.failureStates) {
-      expect((await runWithReceipt({ state }))[0]?.ok).toBe(false);
-      expect((await runWithReceipt({ state, ok: true }))[0]?.ok).toBe(false);
+        all: async (tasks) => tasks.map(({ key }) => ({ key, state: "completed" })),
+      });
+    } catch (caught) {
+      error = caught;
     }
-    for (const state of reviewerConfig.successStates) {
-      expect((await runWithReceipt({ state }))[0]?.ok).toBe(true);
-      expect((await runWithReceipt({ state, ok: true }))[0]?.ok).toBe(true);
-    }
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toContain("reviewerStates");
   });
 
   test("reviewer outcome matches the canonical classifier", async () => {

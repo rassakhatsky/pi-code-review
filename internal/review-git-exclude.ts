@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
@@ -25,9 +25,16 @@ export async function resolveRepoRootAsync(cwd: string): Promise<string | undefi
   }
 }
 
-export function ensureGitExclude(repoRoot: string) {
+export async function ensureGitExcludeAsync(repoRoot: string): Promise<void> {
   try {
-    const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 }).trim();
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
+    applyGitExclude(repoRoot, stdout.trim());
+  } catch {
+    // Best-effort only.
+  }
+}
+
+function applyGitExclude(repoRoot: string, gitDir: string) {
     const excludePath = isAbsolute(gitDir) ? join(gitDir, "info", "exclude") : join(repoRoot, gitDir, "info", "exclude");
     mkdirSync(dirname(excludePath), { recursive: true });
     try {
@@ -50,7 +57,4 @@ export function ensureGitExclude(repoRoot: string) {
       sweepStaleTempFiles(dirname(excludePath), `${basename(excludePath)}.tmp-`);
       writeAtomicFile(excludePath, next);
     }
-  } catch {
-    // Best-effort only.
-  }
 }
