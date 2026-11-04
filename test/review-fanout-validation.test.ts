@@ -66,6 +66,32 @@ describe("review fanout diagnostics", () => {
     };
     expect(reviewWorkflowScopeDiagnostic(nearMiss, scope)).toContain("did not match");
 
+    // Exactly 12 common prefix chars is the acceptance boundary.
+    const boundary = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa200000000000000000000000000000", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(boundary, scope)).toBeUndefined();
+
+    // mergeBase tolerates the same typo forms; drift still fails.
+    const mergeTypo = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48cc", head: "cc6358cbffa214bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(mergeTypo, scope)).toBeUndefined();
+    const mergeShort = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd1748", head: "cc6358cbffa214bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(mergeShort, scope)).toBeUndefined();
+    const mergeDrift = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "ffffffffffffffffffffffffffffffffffffffff", head: "cc6358cbffa214bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(mergeDrift, scope)).toContain("did not match");
+
+    // Sub-7-char prefix is too short to bind, even when it matches.
+    const tooShort = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(tooShort, scope)).toContain("did not match");
+
     const nonHex = {
       args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", changedFiles: ["a.ts"] },
     };
