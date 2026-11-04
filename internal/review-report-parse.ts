@@ -66,7 +66,10 @@ export const PUBLISHED_OPTIONAL_ENTRY_PATTERN = /^\s*(?:\*\*)?(?:(?:\d+\.[ \t]+|
 export function extractPublishedReviewSections(text: string): { findings?: string; optional?: string } {
   // Blocking-group subheaders are in-section, not terminators; bold
   // Blocking headers get the same guard as bolded entry lines.
-  const nextHeaderPattern = /^(?:#{1,6}[ \t]+(?!(?:non-)?blocking\b)|\*\*(?!(?:non-)?blocking\b)(?![^*\n]*\((?:blocking|non-blocking)\))[^*\n]+\*\*[ \t]*$)/im;
+  // Hash headings may wrap the word in emphasis (`### **Blocking**`);
+  // the lookahead itself tolerates the marks so the optional match cannot
+  // backtrack to zero width and terminate on a grouping subheader.
+  const nextHeaderPattern = /^(?:#{1,6}[ \t]+(?!(?:\*{1,3}|_{1,3})?[ \t]*(?:non-)?blocking\b)|\*\*(?!(?:non-)?blocking\b)(?![^*\n]*\((?:blocking|non-blocking)\))[^*\n]+\*\*[ \t]*$)/im;
   const result: { findings?: string; optional?: string } = {};
   const findingsHeader = findPublishedReviewFindingsHeader(text);
   if (findingsHeader) {

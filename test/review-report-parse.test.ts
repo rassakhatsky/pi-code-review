@@ -58,6 +58,12 @@ describe("review report parse", () => {
     // Blocking-group subheaders stay in-section; the workflow asks for blocking first.
     expect(publishedReviewFindingsCount("## Findings\n\n### Blocking\n\n1. issue (blocking): a\n\n2. issue (blocking): b\n\n## Optional feedback\n\n1. suggestion (non-blocking): c")).toBe(2);
     expect(publishedReviewFindingsCount("## Findings\n\n### Blocking\n\n1. issue (blocking): a\n\n### Non-blocking\n\n1. todo (non-blocking): b")).toBe(2);
+    // Decorated grouping subheaders stay in-section; genuine headers still terminate.
+    expect(publishedReviewFindingsCount("## Findings\n\n### **Blocking**\n\n1. issue (blocking): a\n\n2. issue (blocking): b\n\n## Optional feedback\n\n1. suggestion (non-blocking): c")).toBe(2);
+    expect(publishedReviewFindingsCount("## Findings\n\n### *Blocking*\n\n1. issue (blocking): a\n\n### **Non-blocking**\n\n1. todo (non-blocking): b")).toBe(2);
+    expect(publishedReviewFindingsCount("## Findings\n\n**Blocking**\n\n1. issue (blocking): a\n\n1. todo (non-blocking): b")).toBe(2);
+    expect(publishedReviewFindingsCount("## Findings\n\n1. issue (blocking): a\n\n### Next steps\n\n1. issue (blocking): b")).toBe(1);
+    expect(publishedReviewFindingsCount("## Findings\n\n1. issue (blocking): a\n\n**Next steps**\n\n1. issue (blocking): b")).toBe(1);
   });
 
   test("counts Optional feedback suggestions separately from Findings", () => {
