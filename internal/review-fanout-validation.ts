@@ -203,7 +203,11 @@ function scopeShasMatch(received: unknown, expected: unknown): boolean {
   if (r === e) return true;
   if (!/^[0-9a-f]+$/.test(r) || !/^[0-9a-f]+$/.test(e)) return false;
   const minLen = Math.min(r.length, e.length);
-  if (minLen >= 7 && (e.startsWith(r) || r.startsWith(e))) return true;
+  // Short-hash prefix only: the received arg binds when it is a prefix
+  // of the frozen SHA. The reverse (frozen prefix of a longer received
+  // value) must fall through to the single-insertion check below so a
+  // 45-char extension fails closed instead of binding.
+  if (minLen >= 7 && e.startsWith(r)) return true;
   // Single duplicated/deleted digit only: one side is a full-length SHA
   // with exactly one extra char (e.g. 40 vs 41). A shared 12-char prefix
   // with a diverged suffix is drift, not a typo.
