@@ -141,6 +141,7 @@ export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): str
   const entries = ctx.sessionManager.getBranch();
   let todoIndex = -1;
   for (let index = entries.length - 1; index >= 0; index -= 1) {
+    // SAFETY: session entries are untyped at the boundary; narrow to custom type shape before use.
     const entry = entries[index] as unknown as { type?: string; customType?: string };
     if (entry.type === "custom" && entry.customType === REVIEW_TODO_ENTRY) {
       todoIndex = index;
@@ -148,6 +149,7 @@ export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): str
     }
   }
   for (let index = todoIndex - 1; index >= 0; index -= 1) {
+    // SAFETY: session entries are untyped at the boundary; narrow to message shape before use.
     const entry = entries[index] as unknown as { type?: string; message?: unknown };
     if (entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "assistant") continue;
     const text = assistantMessageText(entry.message);
@@ -352,6 +354,7 @@ export async function runReviewFixMode(
       : "Review the unstaged result with plain `git diff` before finishing.",
   ].join("\n");
   try {
+    // SAFETY: the cast only probes for a thenable (`typeof dispatch?.then`) and never assumes one; a void return stays undefined.
     const dispatch = pi.sendUserMessage(fixMessage) as unknown as Promise<void> | undefined;
     if (typeof dispatch?.then === "function") {
       dispatch.catch((error) => {
