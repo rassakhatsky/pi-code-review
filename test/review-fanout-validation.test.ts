@@ -33,4 +33,106 @@ describe("review fanout diagnostics", () => {
     expect(() => reviewWorkflowScopeDiagnostic(hostile, scope)).not.toThrow();
     expect(reviewWorkflowScopeDiagnostic(hostile, scope)).toContain("did not match");
   });
+
+  test("tolerates a single duplicated SHA digit from model-copied args", () => {
+    const scope = {
+      repoRoot: "/repo",
+      branch: "feat/multi-turn-path",
+      mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c",
+      mainSha: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c",
+      headSha: "cc6358cbffa214bd971062484897e5e6a6ee015a",
+      changedFiles: ["a.ts"],
+    };
+    const typo = {
+      // Duplicated "6": 41 chars sharing a 34-char prefix with the frozen head.
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa214bd971062484897e5e6a66ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(typo, scope)).toBeUndefined();
+
+    // Deleted-digit (39-char) typo binds to the same commit.
+    const deletion = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa14bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(deletion, scope)).toBeUndefined();
+
+    // Over-long extension is drift, not a typo, and must fail closed.
+    const extension = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa214bd971062484897e5e6a6ee015aabcde", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(extension, scope)).toContain("did not match");
+
+    // Short-hash prefix of the frozen head binds to the same commit.
+    const shortHash = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358c", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(shortHash, scope)).toBeUndefined();
+
+    // Short non-prefix hash must fail closed, even with valid hex length.
+    const shortNonPrefix = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "deadbee", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(shortNonPrefix, scope)).toContain("did not match");
+
+    // Surrounding whitespace and uppercase hex bind to the same commit.
+    const paddedCase = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "  0BD17483A9724A2D229FA5AA92352B9B9FDAF48C\n", head: "  CC6358CBFFA214BD971062484897E5E6A6EE015A\n", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(paddedCase, scope)).toBeUndefined();
+
+    const drift = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "ffffffffffffffffffffffffffffffffffffffff", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(drift, scope)).toContain("did not match");
+
+    // Near-miss sharing only 11 prefix chars is still drift, not a typo.
+    const nearMiss = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa314bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(nearMiss, scope)).toContain("did not match");
+
+    // Twelve shared prefix chars with a diverged suffix is drift, not a typo.
+    const boundary = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa200000000000000000000000000000", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(boundary, scope)).toContain("did not match");
+
+    // mergeBase tolerates the same typo forms; drift still fails.
+    const mergeTypo = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48cc", head: "cc6358cbffa214bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(mergeTypo, scope)).toBeUndefined();
+    const mergeDeletion = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd1483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa214bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(mergeDeletion, scope)).toBeUndefined();
+    const mergeShort = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd1748", head: "cc6358cbffa214bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(mergeShort, scope)).toBeUndefined();
+    const mergeDrift = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "ffffffffffffffffffffffffffffffffffffffff", head: "cc6358cbffa214bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(mergeDrift, scope)).toContain("did not match");
+
+    // Sub-7-char prefix is too short to bind, even when it matches.
+    const tooShort = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(tooShort, scope)).toContain("did not match");
+
+    const nonHex = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(nonHex, scope)).toContain("did not match");
+
+    // Binding SHA typo must not bypass branch / changedFiles checks.
+    const typoWrongBranch = {
+      args: { branch: "other-branch", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa214bd971062484897e5e6a66ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(typoWrongBranch, scope)).toContain("did not match");
+    const typoWrongFiles = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa214bd971062484897e5e6a66ee015a", changedFiles: ["b.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(typoWrongFiles, scope)).toContain("did not match");
+  });
 });

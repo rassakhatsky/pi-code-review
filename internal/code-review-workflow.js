@@ -64,10 +64,9 @@ const missingRuntimeAgents = reviewerKeys.filter((key) => {
 if (missingRuntimeAgents.length > 0) {
   throw new Error(`Invalid reviewer runtime mapping: missing non-empty runtime agent for ${missingRuntimeAgents.join(", ")}.`);
 }
-const runtimeAgentValues = reviewerKeys.map((key) => runtimeAgent(key));
-if (new Set(runtimeAgentValues).size !== runtimeAgentValues.length) {
-  throw new Error("Invalid reviewer runtime mapping: runtime agent names must be unique.");
-}
+// Duplicate runtime names are allowed: the same generated agent may serve
+// different lenses (task text carries the lens). The parent extension still
+// validates the mapping against the active generation and retries on mismatch.
 const sharedContext = [
   "Branch: " + branch,
   "Merge-base: " + mergeBase,

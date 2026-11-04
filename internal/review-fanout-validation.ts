@@ -184,6 +184,43 @@ function compareUnknownForSort(a: unknown, b: unknown): number {
   return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
 }
 
+// SHAs arrive via model-copied workflow args, so a single duplicated hex
+// digit (41 chars) must not fail the whole review. The actual diff still
+// comes from the frozen scope via review_diff; the args label only needs
+// to bind to the same commit. Only exact, short-hash prefix, and
+// single-insertion/deletion (indel) forms bind; anything else is drift and fails closed.
+function normalizeScopeSha(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+function scopeShasMatch(received: unknown, expected: unknown): boolean {
+  if (received === expected) return true;
+  const r = normalizeScopeSha(received);
+  const e = normalizeScopeSha(expected);
+  if (r === undefined || e === undefined) return false;
+  if (r === e) return true;
+  if (!/^[0-9a-f]+$/.test(r) || !/^[0-9a-f]+$/.test(e)) return false;
+  const minLen = Math.min(r.length, e.length);
+  // Short-hash prefix only: the received arg binds when it is a prefix
+  // of the frozen SHA. The reverse (frozen prefix of a longer received
+  // value) must fall through to the single-insertion check below so a
+  // 45-char extension fails closed instead of binding.
+  if (minLen >= 7 && e.startsWith(r)) return true;
+  // Single duplicated/deleted digit only: one side is a full-length SHA
+  // with exactly one extra char (e.g. 40 vs 41). A shared 12-char prefix
+  // with a diverged suffix is drift, not a typo.
+  if (Math.abs(r.length - e.length) !== 1) return false;
+  if (minLen < 39) return false;
+  const longer = r.length > e.length ? r : e;
+  const shorter = r.length > e.length ? e : r;
+  for (let i = 0; i < longer.length; i += 1) {
+    if (longer.slice(0, i) + longer.slice(i + 1) === shorter) return true;
+  }
+  return false;
+}
+
 export function reviewWorkflowScopeDiagnostic(
   input: Record<string, unknown>,
   scope: ReviewDiffScope | undefined,
@@ -207,8 +244,8 @@ export function reviewWorkflowScopeDiagnostic(
     && sortedReceived.every((file, index) => file === sortedExpected[index]);
   if (
     args.branch === scope.branch
-    && args.mergeBase === scope.mergeBase
-    && args.head === scope.headSha
+    && scopeShasMatch(args.mergeBase, scope.mergeBase)
+    && scopeShasMatch(args.head, scope.headSha)
     && changedFilesMatch
   ) return undefined;
 

@@ -672,6 +672,121 @@ describe("code review workflow delegation", () => {
     expect(calls).toHaveLength(0);
   });
 
+  test("allows duplicate runtime agent names and fans out", async () => {
+    const calls: WorkflowTask[][] = [];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+    const duplicateRuntimeAgents = {
+      ...runtimeAgentNames,
+      "code-simplifier": runtimeAgentNames["code-reviewer"],
+    };
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: duplicateRuntimeAgents,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as WorkflowResult[];
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toHaveLength(7);
+    // Same agent serves two lenses, tasks stay distinct by key/lens text.
+    const sharedAgent = runtimeAgentNames["code-reviewer"];
+    const sharedTasks = calls[0]?.filter((task) => task.agent === sharedAgent) ?? [];
+    expect(sharedTasks).toHaveLength(2);
+    expect(sharedTasks.map((task) => task.key).sort()).toEqual(["code-reviewer", "code-simplifier"]);
+    expect(sharedTasks.find((task) => task.key === "code-reviewer")?.task).toContain("Checklist ID: code-reviewer");
+    expect(sharedTasks.find((task) => task.key === "code-simplifier")?.task).toContain("Checklist ID: code-simplifier");
+    expect(sharedTasks[0]?.task).not.toEqual(sharedTasks[1]?.task);
+    expect(result).toHaveLength(7);
+    expect(result.every((receipt) => receipt.ok === true)).toBe(true);
+    expect(result.find((receipt) => receipt.key === "code-reviewer")?.output).toBe("output:code-reviewer");
+    expect(result.find((receipt) => receipt.key === "code-simplifier")?.output).toBe("output:code-simplifier");
+  });
+
+  test("retries only the failed duplicate-agent pass by key", async () => {
+    const failedKey = "code-simplifier";
+    const calls: WorkflowTask[][] = [];
+    let initialFanout = true;
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (initialFanout) {
+          initialFanout = false;
+          return tasks.map(({ key }) => key === failedKey
+            ? { key, ok: false, state: "failed", error: "transient failure" }
+            : { key, ok: true, state: "completed", output: `output:${key}` });
+        }
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+    const duplicateRuntimeAgents = {
+      ...runtimeAgentNames,
+      "code-simplifier": runtimeAgentNames["code-reviewer"],
+    };
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: duplicateRuntimeAgents,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as WorkflowResult[];
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.map(({ key }) => key)).toEqual([`${failedKey}-retry-1`]);
+    expect(calls[1]?.[0]?.agent).toBe(duplicateRuntimeAgents[failedKey]);
+    expect(result).toHaveLength(7);
+    expect(result.find((receipt) => receipt.key === failedKey)).toMatchObject({
+      key: failedKey,
+      ok: true,
+      state: "completed",
+    });
+    expect(result.find((receipt) => receipt.key === failedKey)?.output).toBe(`output:${failedKey}-retry-1`);
+    expect(result.find((receipt) => receipt.key === "code-reviewer")?.ok).toBe(true);
+    expect(result.find((receipt) => receipt.key === "code-reviewer")?.output).toBe("output:code-reviewer");
+  });
+
+  test("retries both failed duplicate-agent passes by key", async () => {
+    const failedKeys = ["code-reviewer", "code-simplifier"];
+    const calls: WorkflowTask[][] = [];
+    let initialFanout = true;
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (initialFanout) {
+          initialFanout = false;
+          return tasks.map(({ key }) => failedKeys.includes(key)
+            ? { key, ok: false, state: "failed", error: "transient failure" }
+            : { key, ok: true, state: "completed", output: `output:${key}` });
+        }
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+    const duplicateRuntimeAgents = {
+      ...runtimeAgentNames,
+      "code-simplifier": runtimeAgentNames["code-reviewer"],
+    };
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: duplicateRuntimeAgents,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as WorkflowResult[];
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.map(({ key }) => key).sort()).toEqual(["code-reviewer-retry-1", "code-simplifier-retry-1"]);
+    for (const retryTask of calls[1] ?? []) {
+      expect(retryTask.agent).toBe(duplicateRuntimeAgents["code-reviewer"]);
+    }
+    expect(result).toHaveLength(7);
+    for (const key of failedKeys) {
+      expect(result.find((receipt) => receipt.key === key)).toMatchObject({ key, ok: true, state: "completed" });
+      expect(result.find((receipt) => receipt.key === key)?.output).toBe(`output:${key}-retry-1`);
+    }
+  });
+
   test("rejects missing or mismatched reviewer selections before fan-out", async () => {
     const selections = [
       { selectedChecklistId: "", selectedRuntimeAgent: "" },
