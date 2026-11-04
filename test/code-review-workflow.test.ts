@@ -703,6 +703,8 @@ describe("code review workflow delegation", () => {
     expect(sharedTasks[0]?.task).not.toEqual(sharedTasks[1]?.task);
     expect(result).toHaveLength(7);
     expect(result.every((receipt) => receipt.ok === true)).toBe(true);
+    expect(result.find((receipt) => receipt.key === "code-reviewer")?.output).toBe("output:code-reviewer");
+    expect(result.find((receipt) => receipt.key === "code-simplifier")?.output).toBe("output:code-simplifier");
   });
 
   test("retries only the failed duplicate-agent pass by key", async () => {
