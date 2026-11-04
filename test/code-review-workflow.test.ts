@@ -748,6 +748,45 @@ describe("code review workflow delegation", () => {
     expect(result.find((receipt) => receipt.key === "code-reviewer")?.output).toBe("output:code-reviewer");
   });
 
+  test("retries both failed duplicate-agent passes by key", async () => {
+    const failedKeys = ["code-reviewer", "code-simplifier"];
+    const calls: WorkflowTask[][] = [];
+    let initialFanout = true;
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (initialFanout) {
+          initialFanout = false;
+          return tasks.map(({ key }) => failedKeys.includes(key)
+            ? { key, ok: false, state: "failed", error: "transient failure" }
+            : { key, ok: true, state: "completed", output: `output:${key}` });
+        }
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+    const duplicateRuntimeAgents = {
+      ...runtimeAgentNames,
+      "code-simplifier": runtimeAgentNames["code-reviewer"],
+    };
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: duplicateRuntimeAgents,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as WorkflowResult[];
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.map(({ key }) => key).sort()).toEqual(["code-reviewer-retry-1", "code-simplifier-retry-1"]);
+    for (const retryTask of calls[1] ?? []) {
+      expect(retryTask.agent).toBe(duplicateRuntimeAgents["code-reviewer"]);
+    }
+    expect(result).toHaveLength(7);
+    for (const key of failedKeys) {
+      expect(result.find((receipt) => receipt.key === key)).toMatchObject({ key, ok: true, state: "completed" });
+      expect(result.find((receipt) => receipt.key === key)?.output).toBe(`output:${key}-retry-1`);
+    }
+  });
+
   test("rejects missing or mismatched reviewer selections before fan-out", async () => {
     const selections = [
       { selectedChecklistId: "", selectedRuntimeAgent: "" },
