@@ -672,6 +672,31 @@ describe("code review workflow delegation", () => {
     expect(calls).toHaveLength(0);
   });
 
+  test("allows duplicate runtime agent names and fans out", async () => {
+    const calls: WorkflowTask[][] = [];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+    const duplicateRuntimeAgents = {
+      ...runtimeAgentNames,
+      "code-simplifier": runtimeAgentNames["code-reviewer"],
+    };
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: duplicateRuntimeAgents,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as WorkflowResult[];
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toHaveLength(7);
+    expect(result).toHaveLength(7);
+    expect(result.every((receipt) => receipt.ok === true)).toBe(true);
+  });
+
   test("rejects missing or mismatched reviewer selections before fan-out", async () => {
     const selections = [
       { selectedChecklistId: "", selectedRuntimeAgent: "" },
