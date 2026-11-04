@@ -736,13 +736,16 @@ describe("code review workflow delegation", () => {
     }, runs) as WorkflowResult[];
     expect(calls).toHaveLength(2);
     expect(calls[1]?.map(({ key }) => key)).toEqual([`${failedKey}-retry-1`]);
+    expect(calls[1]?.[0]?.agent).toBe(duplicateRuntimeAgents[failedKey]);
     expect(result).toHaveLength(7);
     expect(result.find((receipt) => receipt.key === failedKey)).toMatchObject({
       key: failedKey,
       ok: true,
       state: "completed",
     });
+    expect(result.find((receipt) => receipt.key === failedKey)?.output).toBe(`output:${failedKey}-retry-1`);
     expect(result.find((receipt) => receipt.key === "code-reviewer")?.ok).toBe(true);
+    expect(result.find((receipt) => receipt.key === "code-reviewer")?.output).toBe("output:code-reviewer");
   });
 
   test("rejects missing or mismatched reviewer selections before fan-out", async () => {
