@@ -49,9 +49,26 @@ describe("review fanout diagnostics", () => {
     };
     expect(reviewWorkflowScopeDiagnostic(typo, scope)).toBeUndefined();
 
+    // Short-hash prefix of the frozen head binds to the same commit.
+    const shortHash = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358c", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(shortHash, scope)).toBeUndefined();
+
     const drift = {
       args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "ffffffffffffffffffffffffffffffffffffffff", changedFiles: ["a.ts"] },
     };
     expect(reviewWorkflowScopeDiagnostic(drift, scope)).toContain("did not match");
+
+    // Near-miss sharing only 11 prefix chars is still drift, not a typo.
+    const nearMiss = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa314bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(nearMiss, scope)).toContain("did not match");
+
+    const nonHex = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(nonHex, scope)).toContain("did not match");
   });
 });
