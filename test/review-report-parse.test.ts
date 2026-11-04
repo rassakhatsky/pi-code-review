@@ -55,6 +55,9 @@ describe("review report parse", () => {
     expect(publishedReviewFindingsCount(report("None of the candidates were reviewed"))).toBeUndefined();
     expect(publishedReviewFindingsCount("## Findings\n\nOnly prose.")).toBeUndefined();
     expect(publishedReviewFindingsCount("## Code overview\nnothing")).toBeUndefined();
+    // Blocking-group subheaders stay in-section; the workflow asks for blocking first.
+    expect(publishedReviewFindingsCount("## Findings\n\n### Blocking\n\n1. issue (blocking): a\n\n2. issue (blocking): b\n\n## Optional feedback\n\n1. suggestion (non-blocking): c")).toBe(2);
+    expect(publishedReviewFindingsCount("## Findings\n\n### Blocking\n\n1. issue (blocking): a\n\n### Non-blocking\n\n1. todo (non-blocking): b")).toBe(2);
   });
 
   test("counts Optional feedback suggestions separately from Findings", () => {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix report parsing and `--fix`: keep `### Blocking` / `### Non-blocking` grouping subheaders inside Findings instead of treating them as section terminators, so a report with blocking-first grouping counts correctly instead of blocking with "Report Findings count could not be parsed" and refusing `--fix`.
+
 - Fix reviewer scope check: tolerate model transcription typos in `head`/`mergeBase` SHAs (short hashes and single-digit duplications with a long common prefix) when branch and changed files match, so a 41-char `head` typo no longer marks the review incomplete; real baseline drift still fails closed.
 
 - Fix reviewer fan-out: allow duplicate runtime agent names in the file-backed workflow instead of failing the whole fan-out with `runtime agent names must be unique`; the parent extension still validates the mapping against the active generation and retries on mismatch.
