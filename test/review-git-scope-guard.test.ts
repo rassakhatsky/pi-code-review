@@ -602,6 +602,8 @@ describe("review Git scope guard", () => {
     const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
     const fileCount = 205;
     const changedFiles = Array.from({ length: fileCount }, (_, index) => `file-${index}.txt`);
+    const hotFile = "file-5.txt";
+    const largeContent = `${"x".repeat(72)}\n`.repeat(1000);
 
     try {
       runGit(["init", "-b", "main"]);
@@ -612,7 +614,9 @@ describe("review Git scope guard", () => {
       runGit(["commit", "-m", "main"]);
       const mainSha = runGit(["rev-parse", "HEAD"]);
       runGit(["checkout", "-b", "feature"]);
-      for (const file of changedFiles) writeFileSync(join(repository, file), "feature\n");
+      for (const file of changedFiles) {
+        writeFileSync(join(repository, file), file === hotFile ? largeContent : "feature\n");
+      }
       runGit(["commit", "-am", "feature"]);
       const headSha = runGit(["rev-parse", "HEAD"]);
 
@@ -634,11 +638,77 @@ describe("review Git scope guard", () => {
       const stats = reviewDiffCacheStats();
       expect(stats.entries).toBeLessThanOrEqual(200);
       expect(stats.chars).toBeLessThanOrEqual(5_000_000);
+      // Hot file is the oldest surviving entry (0-4 evicted) with a truncated
+      // 30KB body; the rest are tiny, so evicting it drops chars visibly.
+      expect(stats.chars).toBeGreaterThan(25_000);
 
-      // A repeat hit refreshes LRU order without growing retained bytes.
+      // A repeat hit on the oldest (not MRU) refreshes LRU order without
+      // growing retained bytes; FIFO would also pass here, so the next step
+      // proves the refresh stuck.
       const before = reviewDiffCacheStats();
-      await reviewDiff.execute("tool-call", { path: changedFiles[changedFiles.length - 1]! }, undefined, undefined, { cwd: repository });
+      await reviewDiff.execute("tool-call", { path: hotFile }, undefined, undefined, { cwd: repository });
       expect(reviewDiffCacheStats()).toEqual(before);
+
+      // Fetch an evicted tiny file to force one eviction. LRU evicts file-6
+      // (tiny-for-tiny, chars unchanged); FIFO without refresh evicts the hot
+      // large entry and chars drops by ~30KB.
+      await reviewDiff.execute("tool-call", { path: changedFiles[0]! }, undefined, undefined, { cwd: repository });
+      const afterEvict = reviewDiffCacheStats();
+      expect(afterEvict.entries).toBeLessThanOrEqual(200);
+      expect(afterEvict.chars).toBe(before.chars);
+
+      // Hot entry survived the eviction: re-hitting it is a hit with no growth.
+      // If FIFO had evicted it above, this re-fetch would be a miss that swaps
+      // a tiny for a 30KB body and chars would jump.
+      await reviewDiff.execute("tool-call", { path: hotFile }, undefined, undefined, { cwd: repository });
+      expect(reviewDiffCacheStats()).toEqual(afterEvict);
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
+  test("evicts oldest-first when total bytes exceed the cap", async () => {
+    // 170 truncated 30KB bodies exceed the 5MB total cap; the cache must shed
+    // oldest-first and keep chars bounded, not just entries.
+    const repository = mkdtempSync(join(tmpdir(), "pi-code-review-cachebytes-"));
+    const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+    const fileCount = 170;
+    const changedFiles = Array.from({ length: fileCount }, (_, index) => `big-${index}.txt`);
+    const largeContent = `${"x".repeat(72)}\n`.repeat(800);
+
+    try {
+      runGit(["init", "-b", "main"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test User"]);
+      for (const file of changedFiles) writeFileSync(join(repository, file), "main\n");
+      runGit(["add", "."]);
+      runGit(["commit", "-m", "main"]);
+      const mainSha = runGit(["rev-parse", "HEAD"]);
+      runGit(["checkout", "-b", "feature"]);
+      for (const file of changedFiles) writeFileSync(join(repository, file), largeContent);
+      runGit(["commit", "-am", "feature"]);
+      const headSha = runGit(["rev-parse", "HEAD"]);
+
+      clearReviewDiffCache();
+      let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+      const pi = {
+        registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+          if (tool.name === "review_diff") reviewDiff = tool;
+        },
+        on() {},
+      } as unknown as ExtensionAPI;
+      const scope: ReviewDiffScope = { repoRoot: repository, mainSha, headSha, changedFiles };
+      registerReviewGitScopeGuard(pi, () => true, () => scope);
+      if (!reviewDiff) throw new Error("review_diff was not registered");
+
+      for (const file of changedFiles) {
+        await reviewDiff.execute("tool-call", { path: file }, undefined, undefined, { cwd: repository });
+      }
+      const stats = reviewDiffCacheStats();
+      expect(stats.chars).toBeLessThanOrEqual(5_000_000);
+      // Byte cap binds before the entry cap with 30KB bodies: 170 bodies
+      // cannot all fit in 5MB, so some oldest entries must have been shed.
+      expect(stats.entries).toBeLessThan(fileCount);
     } finally {
       rmSync(repository, { recursive: true, force: true });
     }
