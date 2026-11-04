@@ -124,5 +124,15 @@ describe("review fanout diagnostics", () => {
       args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", changedFiles: ["a.ts"] },
     };
     expect(reviewWorkflowScopeDiagnostic(nonHex, scope)).toContain("did not match");
+
+    // Binding SHA typo must not bypass branch / changedFiles checks.
+    const typoWrongBranch = {
+      args: { branch: "other-branch", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa214bd971062484897e5e6a66ee015a", changedFiles: ["a.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(typoWrongBranch, scope)).toContain("did not match");
+    const typoWrongFiles = {
+      args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa214bd971062484897e5e6a66ee015a", changedFiles: ["b.ts"] },
+    };
+    expect(reviewWorkflowScopeDiagnostic(typoWrongFiles, scope)).toContain("did not match");
   });
 });
