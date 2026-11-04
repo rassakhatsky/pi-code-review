@@ -376,6 +376,7 @@ export async function runReviewFixMode(
           // be a running fix turn, so keep polling until settlement clears it.
           const isIdle = typeof ctx.isIdle !== "function" || ctx.isIdle();
           if (shouldClearStaleFixBlock(Date.now() - startedAt, isIdle)) {
+            ctx.ui.notify("Review fix dispatch did not start; rerun --fix.", "warning");
             onFixDispatch?.(false);
             return;
           }
