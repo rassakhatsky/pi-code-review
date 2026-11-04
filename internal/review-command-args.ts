@@ -1,6 +1,5 @@
-import { REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoMode } from "./review-todos.js";
+import { isReviewAgentName, REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoMode } from "./review-todos.js";
 
-export const REVIEW_COMMAND_AGENT_NAMES = REVIEW_AGENT_NAMES;
 export type { ReviewAgentName };
 
 export type ParsedReviewCommand =
@@ -14,20 +13,15 @@ export type ParsedReviewCommand =
     deepReview: boolean;
     fixReview: boolean;
     prNumber?: number;
-    onlyAgent?: ReviewAgentName;
     mode: ReviewTodoMode;
     agent?: ReviewAgentName;
   };
 
-function isReviewAgentName(value: string): value is ReviewAgentName {
-  return (REVIEW_COMMAND_AGENT_NAMES as readonly string[]).includes(value);
-}
-
 // Pure command-line parsing for /code-review, extracted from the extension
 // handler so arg rules can be unit-tested without a Pi harness.
 export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
-  if (args.trim().split(/\s+/).includes("--help")) return { kind: "help" };
-
+  const tokens = args.trim().split(/\s+/).filter((token) => token.length > 0);
+  let hasHelp = false;
   let fullReview = false;
   let nitsReview = false;
   let quickReview = false;
@@ -36,10 +30,13 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   let prNumber: number | undefined;
   let onlyAgent: ReviewAgentName | undefined;
 
-  const tokens = args.trim().split(/\s+/).filter((token) => token.length > 0);
   const unknownTokens: string[] = [];
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index]!;
+    if (token === "--help") {
+      hasHelp = true;
+      continue;
+    }
     if (token === "--full") {
       fullReview = true;
       continue;
@@ -61,24 +58,36 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       continue;
     }
     if (token === "--only") {
+      if (onlyAgent !== undefined) {
+        return {
+          kind: "error",
+          message: "/code-review --only can be used only once with a single agent name.",
+        };
+      }
       const value = tokens[index + 1];
       if (value === undefined || value.startsWith("--")) {
         return {
           kind: "error",
-          message: `/code-review --only requires an agent name, e.g. /code-review --only code-reviewer. Available agents: ${REVIEW_COMMAND_AGENT_NAMES.join(", ")}`,
+          message: `/code-review --only requires an agent name, e.g. /code-review --only code-reviewer. Available agents: ${REVIEW_AGENT_NAMES.join(", ")}`,
         };
       }
-      if (!isReviewAgentName(value)) {
+      if (!isReviewAgentName(value.toLowerCase())) {
         return {
           kind: "error",
-          message: `Unknown agent "${value}" for --only. Available agents: ${REVIEW_COMMAND_AGENT_NAMES.join(", ")}`,
+          message: `Unknown agent "${value}" for --only. Available agents: ${REVIEW_AGENT_NAMES.join(", ")}`,
         };
       }
-      onlyAgent = value;
+      onlyAgent = value.toLowerCase() as ReviewAgentName;
       index++;
       continue;
     }
     if (token === "--pr") {
+      if (prNumber !== undefined) {
+        return {
+          kind: "error",
+          message: "/code-review --pr can be used only once with a single PR number.",
+        };
+      }
       const value = tokens[index + 1];
       if (value === undefined || !/^[1-9]\d*$/.test(value)) {
         return {
@@ -86,7 +95,14 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
           message: "/code-review --pr requires a positive PR number, e.g. /code-review --pr 123.",
         };
       }
-      prNumber = Number(value);
+      const parsed = Number(value);
+      if (!Number.isSafeInteger(parsed) || String(parsed) !== value) {
+        return {
+          kind: "error",
+          message: "/code-review --pr requires a positive PR number, e.g. /code-review --pr 123.",
+        };
+      }
+      prNumber = parsed;
       index++;
       continue;
     }
@@ -98,6 +114,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       message: "/code-review accepts only --quick, --deep, --full, --nits, --fix, --pr <n>, --only <agent>, and --help; it reviews the current branch against local main.",
     };
   }
+  if (hasHelp) return { kind: "help" };
   if (fixReview && (quickReview || deepReview || fullReview || nitsReview || onlyAgent !== undefined || prNumber !== undefined)) {
     return {
       kind: "error",
@@ -122,6 +139,18 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       message: "/code-review --deep and --only <agent> are mutually exclusive; --deep runs the full reviewer set with per-finding history lookups.",
     };
   }
+  if (fullReview && quickReview) {
+    return {
+      kind: "error",
+      message: "/code-review --full and --quick are mutually exclusive; --full forces a whole-diff re-review, --quick runs only the code-reviewer lens.",
+    };
+  }
+  if (fullReview && onlyAgent !== undefined) {
+    return {
+      kind: "error",
+      message: "/code-review --full and --only <agent> are mutually exclusive; --full forces a whole-diff re-review, --only runs a single named lens.",
+    };
+  }
 
   let mode: ReviewTodoMode = "full";
   let agent: ReviewAgentName | undefined;
@@ -132,5 +161,5 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     mode = "single";
     agent = "code-reviewer";
   }
-  return { kind: "run", fullReview, nitsReview, quickReview, deepReview, fixReview, prNumber, onlyAgent, mode, agent };
+  return { kind: "run", fullReview, nitsReview, quickReview, deepReview, fixReview, prNumber, mode, agent };
 }

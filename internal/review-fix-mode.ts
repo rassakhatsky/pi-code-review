@@ -16,6 +16,13 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+// Fix dispatch is fire-and-forget with no turn lease. The unstaged commit
+// block clears on turn settlement, session events, or the next /code-review
+// run (reset while idle before dispatching); a rejected dispatch releases
+// it below. No timers here: a wall-clock bound cannot tell a slow fix turn
+// from a dispatch that never started, and global timer mocks race under
+// parallel test files.
+
 // Fix mode embeds the last published report so a fresh or compacted session
 // does not guess fixes from the checklist alone.
 const MAX_FIX_REPORT_CHARS = 8_000;
@@ -70,7 +77,9 @@ async function readWorkingTreeStatus(repoRoot: string, trackedOnly = false): Pro
 // halved middle: capped-out entries are counted, so the fixer reports them
 // as unapplied rather than silently dropping a blocking fix.
 function buildTruncatedFixReport(report: string): { text: string; keptEntries: number; omittedEntries: number; unparsed: boolean } {
-  const overview = extractFixReportOverview(report);
+  // Bound the overview scan: headings live at the head, so the first 64k
+  // chars are plenty and the lazy regex never scans a huge tail.
+  const overview = extractFixReportOverview(report.slice(0, 64 * 1024));
   const overviewText = overview ? `Code overview (from full report):\n${overview}\n\n` : "";
   const { findings, optional } = extractPublishedReviewSections(report);
   const blocks = [
@@ -80,8 +89,12 @@ function buildTruncatedFixReport(report: string): { text: string; keptEntries: n
   const totalChars = Array.from(report).length;
   if (blocks.length === 0) {
     const chars = Array.from(report);
+    // Unparsed reports keep head plus tail against the remaining budget
+    // after the overview, so the prompt stays near the cap instead of ~10KB over it.
+    const remaining = Math.max(0, MAX_FIX_REPORT_CHARS - Array.from(overviewText).length);
+    const half = Math.ceil(remaining / 2);
     return {
-      text: `${overviewText}…(middle omitted, truncated from ${chars.length} chars)\n${chars.slice(0, MAX_FIX_REPORT_CHARS / 2).join("")}…\n${chars.slice(chars.length - MAX_FIX_REPORT_CHARS / 2).join("")}`,
+      text: `${overviewText}…(middle omitted, truncated from ${chars.length} chars)\n${chars.slice(0, half).join("")}…\n${chars.slice(chars.length - (remaining - half)).join("")}`,
       keptEntries: 0,
       omittedEntries: 0,
       unparsed: true,
@@ -122,6 +135,7 @@ export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): str
   const entries = ctx.sessionManager.getBranch();
   let todoIndex = -1;
   for (let index = entries.length - 1; index >= 0; index -= 1) {
+    // SAFETY: session entries are untyped at the boundary; narrow to custom type shape before use.
     const entry = entries[index] as unknown as { type?: string; customType?: string };
     if (entry.type === "custom" && entry.customType === REVIEW_TODO_ENTRY) {
       todoIndex = index;
@@ -129,6 +143,7 @@ export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): str
     }
   }
   for (let index = todoIndex - 1; index >= 0; index -= 1) {
+    // SAFETY: session entries are untyped at the boundary; narrow to message shape before use.
     const entry = entries[index] as unknown as { type?: string; message?: unknown };
     if (entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "assistant") continue;
     const text = assistantMessageText(entry.message);
@@ -144,6 +159,7 @@ export async function runReviewFixMode(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   state: ReviewTodoState | undefined,
+  onFixDispatch?: (unstaged: boolean) => void,
 ): Promise<void> {
   const completed = state
     && !state.active
@@ -185,7 +201,7 @@ export async function runReviewFixMode(
   }
   // A fresh or compacted session has no report in model context;
   // refuse rather than let fix mode guess from the checklist alone.
-  // shortcut: never trust the persisted count alone — a lying `report`
+  // security: never trust the persisted count alone — a lying `report`
   // detail could otherwise suppress real blockers with "no findings".
   const lastReport = lastAssistantMessageBeforeLatestTodo(ctx);
   if (lastReport === undefined) {
@@ -195,6 +211,13 @@ export async function runReviewFixMode(
   // Single source of truth is the report text the fixer sees. Re-derive
   // the count and refuse to let a mismatched checklist count drive branches.
   const textFindingsCount = publishedReviewFindingsCount(lastReport);
+  if (textFindingsCount === undefined && completed.findingsCount !== undefined && findPublishedReviewFindingsHeader(lastReport) !== null) {
+    // A Findings header with an unparsable count leaves a claimed checklist
+    // count unconfirmed: it may be lying, so stop instead of letting it pick
+    // the fix/optional branch. A fully unknown count still proceeds below.
+    ctx.ui.notify("Review report Findings count could not be parsed; rerun /code-review before --fix.", "warning");
+    return;
+  }
   if (textFindingsCount !== undefined && textFindingsCount !== completed.findingsCount) {
     ctx.ui.notify(
       `Review findings count mismatch (checklist says ${completed.findingsCount ?? "unknown"}, report text has ${textFindingsCount}); using the report text.`,
@@ -311,8 +334,8 @@ export async function runReviewFixMode(
     : "Keep fixes unstaged; do not commit.";
   const fixMessage = [
     "[pi-code-review] Apply review fixes.",
-    `Branch ${fixScope.branch ?? "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
-    // shortcut: same display sanitizer as review prompts; fixer still edits raw paths.
+    `Branch ${fixScope.branch || "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
+    // security: same display sanitizer as review prompts; fixer still edits raw paths.
     `Changed files: ${fixScope.changedFiles.map((file) => sanitizeReviewPathForPrompt(file)).join(", ")}.`,
     "Last published review report (authoritative; apply only fixes validated here):",
     fixReport,
@@ -325,10 +348,21 @@ export async function runReviewFixMode(
       : "Review the unstaged result with plain `git diff` before finishing.",
   ].join("\n");
   try {
+    // SAFETY: the cast only probes for a thenable (`typeof dispatch?.then`) and never assumes one; a void return stays undefined.
     const dispatch = pi.sendUserMessage(fixMessage) as unknown as Promise<void> | undefined;
     if (typeof dispatch?.then === "function") {
-      dispatch.catch((error) => ctx.ui.notify(`Review fix dispatch failed: ${error instanceof Error ? error.message : String(error)}`, "error"));
+      dispatch.catch((error) => {
+        // A rejected dispatch starts no fix turn, so no settlement clears
+        // the block; release it here instead of leaking it into later turns.
+        onFixDispatch?.(false);
+        ctx.ui.notify(`Review fix dispatch failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+      });
     }
+    // Tell the caller whether this dispatch needs the unstaged commit block.
+    // Per-fix-commit runs commit as their workflow; unstaged runs must not.
+    // A dropped void dispatch starts no turn and never settles: its block
+    // clears on turn settlement, session events, or the next /code-review run.
+    onFixDispatch?.(!fixCommitPerFinding);
   } catch (error) {
     ctx.ui.notify(`Unable to start review fixes: ${error instanceof Error ? error.message : String(error)}`, "error");
   }

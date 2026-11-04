@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  ensureGitExclude,
+  ensureGitExcludeAsync,
   GENERATED_AGENT_EXCLUDE_PATTERN,
   resolveRepoRootAsync,
   REVIEW_FEEDBACK_EXCLUDE_PATTERN,
@@ -20,7 +20,7 @@ function initRepo() {
 }
 
 describe("review git exclude", () => {
-  test("sweeps only stale exclude temps and appends missing patterns once", () => {
+  test("sweeps only stale exclude temps and appends missing patterns once", async () => {
     const repoRoot = initRepo();
     const infoDir = join(repoRoot, ".git", "info");
     const staleTemp = join(infoDir, "exclude.tmp-12345-abcdef12");
@@ -34,8 +34,8 @@ describe("review git exclude", () => {
     // writer's fresh temp must never be deleted before it can rename.
     utimesSync(staleTemp, new Date(Date.now() - 10 * 60 * 1000), new Date(Date.now() - 10 * 60 * 1000));
 
-    ensureGitExclude(repoRoot);
-    ensureGitExclude(repoRoot);
+    await ensureGitExcludeAsync(repoRoot);
+    await ensureGitExcludeAsync(repoRoot);
 
     expect(existsSync(staleTemp)).toBe(false);
     expect(existsSync(freshTemp)).toBe(true);
@@ -52,7 +52,7 @@ describe("review git exclude", () => {
     expect(content).toContain("# custom");
   });
 
-  test("leaves a symlinked exclude file alone", () => {
+  test("leaves a symlinked exclude file alone", async () => {
     const repoRoot = initRepo();
     const infoDir = join(repoRoot, ".git", "info");
     const target = join(infoDir, "global-ignore");
@@ -61,8 +61,8 @@ describe("review git exclude", () => {
     rmSync(excludePath, { force: true });
     symlinkSync(target, excludePath);
 
-    ensureGitExclude(repoRoot);
-    ensureGitExclude(repoRoot);
+    await ensureGitExcludeAsync(repoRoot);
+    await ensureGitExcludeAsync(repoRoot);
 
     // The user's link must survive: no replacement, no writes through it.
     expect(lstatSync(excludePath).isSymbolicLink()).toBe(true);
@@ -72,8 +72,8 @@ describe("review git exclude", () => {
 
   test("resolves the repo root without blocking", async () => {
     const repoRoot = initRepo();
-    await expect(resolveRepoRootAsync(repoRoot)).resolves.toBe(repoRoot);
+    expect(await resolveRepoRootAsync(repoRoot)).toBe(repoRoot);
     const outside = mkdtempSync(join(tmpdir(), "pi-code-review-no-repo-"));
-    await expect(resolveRepoRootAsync(outside)).resolves.toBeUndefined();
+    expect(await resolveRepoRootAsync(outside)).toBeUndefined();
   });
 });

@@ -26,6 +26,19 @@ describe("review command args", () => {
     expect(parseReviewCommandArgs("--only no-such-lens").kind).toBe("error");
     expect(parseReviewCommandArgs("--pr abc").kind).toBe("error");
     expect(parseReviewCommandArgs("--pr 0").kind).toBe("error");
+    expect(parseReviewCommandArgs("--only code-reviewer --only pr-test-analyzer").kind).toBe("error");
+    expect(parseReviewCommandArgs("--pr 1 --pr 2").kind).toBe("error");
+    expect(parseReviewCommandArgs("--pr 99999999999999999999").kind).toBe("error");
+    expect(parseReviewCommandArgs("--pr 9007199254740993").kind).toBe("error");
+  });
+
+  test("matches --only agent names case-insensitively", () => {
+    expect(parseReviewCommandArgs("--only Code-Reviewer")).toEqual(
+      expect.objectContaining({ kind: "run", mode: "single", agent: "code-reviewer" }),
+    );
+    expect(parseReviewCommandArgs("--only SILENT-FAILURE-HUNTER")).toEqual(
+      expect.objectContaining({ kind: "run", mode: "single", agent: "silent-failure-hunter" }),
+    );
   });
 
   test("rejects incompatible flag combinations", () => {
@@ -34,11 +47,15 @@ describe("review command args", () => {
     expect(parseReviewCommandArgs("--quick --deep").kind).toBe("error");
     expect(parseReviewCommandArgs("--quick --only code-reviewer").kind).toBe("error");
     expect(parseReviewCommandArgs("--deep --only code-reviewer").kind).toBe("error");
+    expect(parseReviewCommandArgs("--full --quick").kind).toBe("error");
+    expect(parseReviewCommandArgs("--full --only code-reviewer").kind).toBe("error");
     expect(parseReviewCommandArgs("--fix").kind).toBe("run");
   });
 
   test("answers --help without running", () => {
     expect(parseReviewCommandArgs("--help").kind).toBe("help");
     expect(parseReviewCommandArgs("--help --quick").kind).toBe("help");
+    expect(parseReviewCommandArgs("--help --bogus").kind).toBe("error");
+    expect(parseReviewCommandArgs("--help --only bogus").kind).toBe("error");
   });
 });

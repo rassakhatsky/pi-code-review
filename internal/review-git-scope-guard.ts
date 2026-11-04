@@ -236,11 +236,29 @@ const execFileAsync = promisify(execFile);
 // large reviews. Cache is keyed by repo+baseline+path and bounded; only
 // modest diffs are kept so a huge file cannot bloat memory.
 const REVIEW_DIFF_CACHE_MAX_ENTRIES = 200;
-const REVIEW_DIFF_CACHE_MAX_CHARS = 200_000;
-const reviewDiffCache = new Map<string, string>();
+const REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS = 5_000_000;
+// One generation fans out to 7 lenses that each fetch every changed file,
+// so an uncapped per-file bundle multiplies in every lens prompt. Return
+// at most ~30KB per file with a total-size note, like the inline cap.
+const REVIEW_DIFF_RETURN_MAX_CHARS = 30_000;
+
+function truncateReviewDiffText(text: string): { text: string; truncated: boolean } {
+  // Fast path: UTF-16 units bound code points from above, so no truncation possible.
+  if (text.length <= REVIEW_DIFF_RETURN_MAX_CHARS) return { text, truncated: false };
+  const chars = Array.from(text);
+  if (chars.length <= REVIEW_DIFF_RETURN_MAX_CHARS) return { text, truncated: false };
+  return { text: `${chars.slice(0, REVIEW_DIFF_RETURN_MAX_CHARS).join("")}\n…truncated, ${Buffer.byteLength(text, "utf8")} bytes total — partial coverage: remaining tail not reviewed`, truncated: true };
+}
+const reviewDiffCache = new Map<string, { text: string; truncated: boolean }>();
+let reviewDiffCacheChars = 0;
 
 export function clearReviewDiffCache(): void {
   reviewDiffCache.clear();
+  reviewDiffCacheChars = 0;
+}
+
+export function reviewDiffCacheStats(): { entries: number; chars: number } {
+  return { entries: reviewDiffCache.size, chars: reviewDiffCacheChars };
 }
 
 function reviewDiffCacheKey(repoRoot: string, baseline: string, path: string): string {
@@ -258,8 +276,11 @@ export function normalizeReviewDiffPath(raw: unknown): string | undefined {
   const path = trimmed.replace(/^(?:\.\/)+/, "").replace(/\/+/g, "/");
   if (path.length === 0 || path.startsWith("/")) return undefined;
   const segments = path.split("/");
-  if (segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")) return undefined;
-  return path;
+  if (segments.some((segment) => segment.length === 0 || segment === "..")) return undefined;
+  // Single-dot segments are valid git spelling, not escapes: resolve them.
+  const resolved = segments.filter((segment) => segment !== ".");
+  if (resolved.length === 0) return undefined;
+  return resolved.join("/");
 }
 
 async function runReviewGit(cwd: string, args: string[]) {
@@ -575,9 +596,18 @@ function hasShellSubstitution(command: string) {
   return false;
 }
 
-function hasUnsupportedShellWrapper(command: string) {
-  return shellSegments(command).some((segment) => {
-    const words = shellWords(segment);
+// Wrapper, executable, inspection, and git-arg checks share one tokenization
+// per Bash call; substitution and separator scans still parse separately.
+type TokenizedShellCommand = { segments: string[]; words: string[][] };
+
+function tokenizeShellCommand(command: string): TokenizedShellCommand {
+  const segments = shellSegments(command);
+  return { segments, words: segments.map((segment) => shellWords(segment)) };
+}
+
+function hasUnsupportedShellWrapperTokens(tokens: TokenizedShellCommand) {
+  return tokens.segments.some((_segment, segmentIndex) => {
+    const words = tokens.words[segmentIndex] ?? [];
     const wrapperIndex = shellCommandWrapperIndex(words);
     const wrapperName = words[wrapperIndex]?.split("/").pop()?.toLowerCase();
     const commandIndex = shellCommandIndex(words);
@@ -609,8 +639,8 @@ function hasUnsupportedShellWrapper(command: string) {
   });
 }
 
-function hasUnresolvedShellExecutable(command: string) {
-  return shellSegments(command).some((segment) => shellCommandToken(shellWords(segment))?.includes("$") ?? false);
+function hasUnresolvedShellExecutableTokens(tokens: TokenizedShellCommand) {
+  return tokens.words.some((words) => shellCommandToken(words)?.includes("$") ?? false);
 }
 
 /**
@@ -619,15 +649,19 @@ function hasUnresolvedShellExecutable(command: string) {
  * complete Bash gate.
  */
 export function reviewShellInspectionViolation(command: string): string | undefined {
-  for (const segment of shellSegments(command)) {
-    const commandName = shellCommandName(shellWords(segment));
+  return reviewShellInspectionViolationTokens(tokenizeShellCommand(command));
+}
+
+function reviewShellInspectionViolationTokens(tokens: TokenizedShellCommand): string | undefined {
+  for (const words of tokens.words) {
+    const commandName = shellCommandName(words);
     if (commandName && REVIEW_SHELL_INSPECTION_COMMANDS.has(commandName)) return REVIEW_SHELL_INSPECTION_REASON;
   }
 
   return undefined;
 }
 
-function findGitArgumentLists(command: string) {
+function findGitArgumentListsTokens(tokens: TokenizedShellCommand) {
   const invocations: Array<{
     prefix: string[];
     args: string[];
@@ -635,8 +669,7 @@ function findGitArgumentLists(command: string) {
   }> = [];
   let inheritedRepositoryEnvironment = false;
 
-  for (const segment of shellSegments(command)) {
-    const words = shellWords(segment);
+  for (const words of tokens.words) {
     const commandIndex = shellCommandIndex(words);
     const commandName = words[commandIndex]?.split("/").pop()?.toLowerCase();
     if (commandName === "git" || commandName === "git.exe") {
@@ -867,11 +900,30 @@ export function reviewGitScopeViolation(
   command: string,
   reviewScope?: Pick<ReviewDiffScope, "changedFiles">,
 ): string | undefined {
-  if (hasShellSubstitution(command) || hasUnsupportedShellWrapper(command)) return REVIEW_OPAQUE_SHELL_REASON;
-  if (hasUnresolvedShellExecutable(command)) return REVIEW_DYNAMIC_EXECUTABLE_REASON;
+  return reviewGitScopeViolationTokens(tokenizeShellCommand(command), command, reviewScope);
+}
+
+// Single-parse entry for a Bash call: the shell shape checks and both
+// violation checks share one tokenization.
+export function reviewBashScopeViolation(
+  command: string,
+  reviewScope?: Pick<ReviewDiffScope, "changedFiles">,
+): string | undefined {
+  const tokens = tokenizeShellCommand(command);
+  return reviewGitScopeViolationTokens(tokens, command, reviewScope)
+    ?? reviewShellInspectionViolationTokens(tokens);
+}
+
+function reviewGitScopeViolationTokens(
+  tokens: TokenizedShellCommand,
+  command: string,
+  reviewScope?: Pick<ReviewDiffScope, "changedFiles">,
+): string | undefined {
+  if (hasShellSubstitution(command) || hasUnsupportedShellWrapperTokens(tokens)) return REVIEW_OPAQUE_SHELL_REASON;
+  if (hasUnresolvedShellExecutableTokens(tokens)) return REVIEW_DYNAMIC_EXECUTABLE_REASON;
   if (hasUnquotedShellSeparator(command)) return REVIEW_MULTIPLE_COMMANDS_REASON;
 
-  for (const { prefix, args: invocation, inheritedRepositoryEnvironment } of findGitArgumentLists(command)) {
+  for (const { prefix, args: invocation, inheritedRepositoryEnvironment } of findGitArgumentListsTokens(tokens)) {
     const { subcommand, subcommandIndex, args } = getGitSubcommand(invocation);
 
     if (
@@ -927,10 +979,28 @@ export function reviewGitScopeViolation(
   return undefined;
 }
 
+/**
+ * Commit-only block for unstaged `--fix` runs. The fixer works in the main
+ * session with Bash available, so "keep fixes unstaged" needs code behind it:
+ * any literal `git commit` invocation is blocked while the fixer must leave
+ * its work uncommitted. Other commands pass through; the fixer still needs
+ * `git diff`, `git log`, and `git status` to verify its work.
+ */
+export function reviewFixCommitViolation(command: string): string | undefined {
+  for (const { args: invocation } of findGitArgumentListsTokens(tokenizeShellCommand(command))) {
+    const { subcommand } = getGitSubcommand(invocation);
+    if (subcommand === "commit") {
+      return "Blocked git commit during unstaged review fixes. Keep fixes unstaged; rerun --fix with per-fix commits to commit each fix.";
+    }
+  }
+  return undefined;
+}
+
 export function registerReviewGitScopeGuard(
   pi: ExtensionAPI,
   enabled: () => boolean = () => true,
   getReviewScope: () => ReviewDiffScope | LegacyReviewDiffScope | undefined = () => undefined,
+  fixCommitBlock: () => boolean = () => false,
 ) {
   pi.registerTool({
     name: "review_diff",
@@ -962,34 +1032,55 @@ export function registerReviewGitScopeGuard(
       const cacheKey = reviewDiffCacheKey(cwd, baseline, scopedPath);
       const cached = reviewDiffCache.get(cacheKey);
       if (cached !== undefined) {
+        // Refresh insertion order so hot paths survive eviction (LRU, not FIFO).
+        reviewDiffCache.delete(cacheKey);
+        reviewDiffCache.set(cacheKey, cached);
         return {
-          content: [{ type: "text", text: cached }],
-          details: { baseline, path: scopedPath },
+          content: [{ type: "text", text: cached.text }],
+          details: { baseline, path: scopedPath, truncated: cached.truncated },
         };
       }
-      const diff = await runReviewGit(
+      const diffRaw = await runReviewGit(
         cwd,
         // Pin text rendering like the inline diff: repo `.gitattributes`
         // (`-diff`, `diff=`, textconv) must not hide per-file content.
         ["--literal-pathspecs", "diff", "--text", "--no-ext-diff", "--no-textconv", baseline, "--", scopedPath],
       );
-      const text = diff || `(No committed diff for ${scopedPath}.)`;
-      if (text.length <= REVIEW_DIFF_CACHE_MAX_CHARS) {
-        if (reviewDiffCache.size >= REVIEW_DIFF_CACHE_MAX_ENTRIES) {
-          const oldest = reviewDiffCache.keys().next();
-          if (!oldest.done) reviewDiffCache.delete(oldest.value);
-        }
-        reviewDiffCache.set(cacheKey, text);
+      // Cap the returned per-file text: one generation fans out to 7 lenses
+      // that each fetch every file, so an uncapped bundle bloats prompts.
+      // A truncated file is partial coverage: the tail is not reviewed.
+      const { text, truncated } = truncateReviewDiffText(diffRaw || `(No committed diff for ${scopedPath}.)`);
+      reviewDiffCache.delete(cacheKey);
+      reviewDiffCache.set(cacheKey, { text, truncated });
+      reviewDiffCacheChars += text.length;
+      // Bound total retained bytes, not just entries: 200 truncated
+      // entries would otherwise hold ~6MB across consecutive reviews.
+      while (reviewDiffCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffCacheChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS) {
+        const oldest = reviewDiffCache.keys().next();
+        if (oldest.done) break;
+        const oldestEntry = reviewDiffCache.get(oldest.value);
+        reviewDiffCache.delete(oldest.value);
+        if (oldestEntry !== undefined) reviewDiffCacheChars -= oldestEntry.text.length;
       }
       return {
         content: [{ type: "text", text }],
-        details: { baseline, path: scopedPath },
+        details: { baseline, path: scopedPath, truncated },
       };
     },
   });
 
   pi.on("tool_call", (event, ctx) => {
-    if (!enabled()) return;
+    if (!enabled()) {
+      // Unstaged `--fix` runs with the review guard off, but "keep fixes
+      // unstaged" still needs code behind it: block literal `git commit`
+      // while the fixer must leave its work uncommitted. All other commands
+      // pass through so the fixer can still diff, log, and run checks.
+      if (fixCommitBlock() && isToolCallEventType("bash", event)) {
+        const commitReason = reviewFixCommitViolation(event.input.command);
+        if (commitReason) return { block: true, reason: commitReason };
+      }
+      return;
+    }
 
     if (isToolCallEventType("bash", event)) {
       // Bash remains available: these are cooperative-review nudges, not a
@@ -1000,13 +1091,12 @@ export function registerReviewGitScopeGuard(
         return { block: true, reason: artifactReason };
       }
 
-      const gitReason = reviewGitScopeViolation(event.input.command, getReviewScope());
-      if (gitReason) {
-        return { block: true, reason: gitReason };
+      // Wrapper/executable/inspection/git-arg checks share one tokenization;
+      // substitution and separator scans still parse separately.
+      const bashReason = reviewBashScopeViolation(event.input.command, getReviewScope());
+      if (bashReason) {
+        return { block: true, reason: bashReason };
       }
-
-      const shellInspectionReason = reviewShellInspectionViolation(event.input.command);
-      if (shellInspectionReason) return { block: true, reason: shellInspectionReason };
 
       return undefined;
     }

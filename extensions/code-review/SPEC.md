@@ -23,7 +23,7 @@ Own the user-facing commands and the review lifecycle end to end: repository and
 ## Contracts
 
 - `/code-review` accepts only `--quick`, `--deep`, `--full`, `--nits`, `--fix`, `--pr <n>`, `--only <agent>`, and `--help`; `--only` requires one of the seven stable lens names. The command refuses to start a review while the agent is busy or a review is already active; `--help` only prints usage.
-- Preparation refuses a detached HEAD, the `main` branch itself, an empty committed diff, and a branch with more than 50 changed files (tail files would have no reviewer coverage), with a user-visible notification instead of a review.
+- Preparation refuses a detached HEAD, the `main` branch itself, an empty committed diff, and a branch with more than 50 changed files (tail files would have no reviewer coverage), with a user-visible notification instead of a review. A `--only <agent>` single-lens run is the exception: it proceeds on the first files with a coverage notice instead of refusing.
 - The dispatched prompt is claimed only by an extension-sourced input carrying that generation's marker; a marker from another review cannot reclaim it.
 - Pi 1.0.2 can discard the dispatch promise, so dispatch failure is bounded by a timeout rather than by observing that promise.
 - A fan-out result is accepted only when it is a foreground workflow whose reviewers match this generation's runtime mapping; otherwise one retry is attempted, after which the affected checklist rows carry the diagnostic and the review is reported as partial.

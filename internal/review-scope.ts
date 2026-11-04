@@ -5,27 +5,28 @@ import { isRecord, type ReviewTodoScope } from "./review-todos.js";
 import { sanitizePromptMultiline, sanitizeReviewPathForPrompt, truncateTextByCodePoints } from "./review-text.js";
 
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
-// New-commit file lists are capped like the 50-file changedFiles scope cap so
-// a merge-heavy re-review cannot bloat the prompt with hundreds of names.
-export const MAX_REVIEW_CHANGED_FILES_SHOWN = 50;
+// Single cap for in-scope files and prompt naming: one git spawn per file
+// per lens stalls very large branches, so review first files and count rest.
+export const MAX_REVIEW_CHANGED_FILES = 50;
 
 export function truncatePrBodyForPrompt(body: string): string {
-  // shortcut: strip control smuggling before length-capping; newlines stay.
+  // security: strip control smuggling before length-capping; newlines stay.
   const clean = sanitizePromptMultiline(body);
   const chars = Array.from(clean);
   if (chars.length <= MAX_INLINE_PR_BODY_CHARS) return clean;
   return `${truncateTextByCodePoints(clean, MAX_INLINE_PR_BODY_CHARS)}\n\u2026(truncated from ${chars.length} chars)`;
 }
 
-export function formatIncrementalFiles(files: readonly string[] | undefined): string {
-  if (files === undefined) return "files changed by the new commits";
-  if (files.length === 0) return "files changed by the new commits (empty range)";
+export function formatIncrementalFiles(list: { files: readonly string[]; total: number } | undefined): string {
+  if (list === undefined) return "files changed by the new commits";
+  const { files, total: count } = list;
+  if (files.length === 0 && count === 0) return "files changed by the new commits (empty range)";
   // Bound the prompt like the 50-file changedFiles scope cap: one git spawn
   // per file per lens stalls very large branches, so name the first files
   // and count the rest instead of inlining hundreds of bullets.
-  // shortcut: hostile names are display-sanitized; tool paths stay raw.
-  const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES_SHOWN).map((file) => sanitizeReviewPathForPrompt(file));
-  const rest = files.length - shown.length;
+  // security: hostile names are display-sanitized; tool paths stay raw.
+  const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES).map((file) => sanitizeReviewPathForPrompt(file));
+  const rest = count - shown.length;
   const bullets = shown.map((file) => `- ${file}`).join("\n");
   return rest > 0
     ? `these new-commit files:\n${bullets}\n- ... (+${rest} more)`
@@ -54,7 +55,7 @@ export type ReviewScope = Omit<ReviewTodoScope, "repoRoot" | "branch" | "mergeBa
   lastReviewedHead?: string;
   incrementalDiff?: string;
   incrementalDiffBytes?: number;
-  incrementalFiles?: readonly string[];
+  incrementalFileList?: { files: readonly string[]; total: number };
   prNumber?: number;
   prTitle?: string;
   prBody?: string;
@@ -67,9 +68,6 @@ const MAX_INLINE_REVIEW_DIFF_BYTES = 120_000;
 export const REVIEW_INLINE_DIFF_MAX_BUFFER = MAX_INLINE_REVIEW_DIFF_BYTES + 4096;
 export const REVIEW_SCOPE_GIT_MAX_BUFFER = 50 * 1024 * 1024;
 export const PR_CONTEXT_TIMEOUT_MS = 15_000;
-// Per-file review_diff calls cost one git spawn per file per lens; cap the
-// in-scope file list so very large branches cannot stall the review.
-const MAX_REVIEW_CHANGED_FILES = 50;
 
 async function runGitScopeCommand(cwd: string, args: string[], trimOutput = true) {
   // Async so slow local git never freezes the TUI event loop.
@@ -84,9 +82,23 @@ async function runGitScopeCommand(cwd: string, args: string[], trimOutput = true
 
 // File list for the new-commits range of a re-review, so the prompt can name
 // the files the new commits touch instead of only saying "prioritize".
-export async function collectChangedFileList(cwd: string, fromSha: string, toSha: string): Promise<readonly string[]> {
+export async function collectChangedFileList(cwd: string, fromSha: string, toSha: string): Promise<{ files: readonly string[]; total: number }> {
   const raw = await runGitScopeCommand(cwd, ["diff", "--name-only", "-z", `${fromSha}..${toSha}`], false);
-  return raw.split("\0").filter((file) => file.length > 0);
+  // Bound the re-review listing like the 50-file changedFiles scope cap:
+  // the prompt names 50 and counts the rest, so keep 50 and count the
+  // total by scanning NUL separators without materializing the tail.
+  const files: string[] = [];
+  let total = 0;
+  let start = 0;
+  while (start < raw.length) {
+    const end = raw.indexOf("\0", start);
+    const entry = end === -1 ? raw.slice(start) : raw.slice(start, end);
+    start = end === -1 ? raw.length : end + 1;
+    if (entry.length === 0) continue;
+    total += 1;
+    if (files.length < MAX_REVIEW_CHANGED_FILES) files.push(entry);
+  }
+  return { files, total };
 }
 
 export async function collectCommittedDiff(cwd: string, args: string[], options?: { maxBuffer?: number }) {
@@ -232,7 +244,7 @@ export function staleMainFailureReason(error: unknown): string | undefined {
   return prFailureReason(error, undefined, STALE_MAIN_TIMEOUT_MS);
 }
 
-export async function resolveReviewScope(repoRoot: string, prNumber?: number): Promise<ReviewScope> {
+export async function resolveReviewScope(repoRoot: string, prNumber?: number, currentBranch?: string): Promise<ReviewScope> {
   // Independent reads run together so one slow git call never stacks behind the rest.
   // Main is read alone: only its failure may report a missing local main, so a
   // failing HEAD/branch read can never be misattributed to refs/heads/main.
@@ -246,10 +258,15 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
     }
     throw error;
   }
-  const [branch, headSha] = await Promise.all([
-    runGitScopeCommand(repoRoot, ["branch", "--show-current"]),
-    runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]),
-  ]);
+  // The handler already resolved the branch for model setup; reuse it so the
+  // hot path skips a duplicate `git branch --show-current` spawn. Undefined
+  // (setup git failed) falls back to resolving here, as before.
+  const [branch, headSha] = currentBranch !== undefined
+    ? [currentBranch, await runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"])]
+    : await Promise.all([
+      runGitScopeCommand(repoRoot, ["branch", "--show-current"]),
+      runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]),
+    ]);
   const baseline = `${mainSha}...${headSha}`;
   const [mergeBase, changedRaw] = await Promise.all([
     runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]),
@@ -275,7 +292,9 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number): P
   // full diff first; a huge branch would waste memory or throw maxBuffer
   // instead of reaching the clean reviewer-coverage refusal.
   const { committedDiff, committedDiffBytes } = changedFilesTruncated > 0
-    ? { committedDiff: undefined, committedDiffBytes: 0 }
+    // Degraded lower bound like collectCommittedDiff: the diff was never
+    // measured, so report over the inline limit instead of 0 bytes.
+    ? { committedDiff: undefined, committedDiffBytes: MAX_INLINE_REVIEW_DIFF_BYTES + 1 }
     : scopedChangedFiles.length > 0
       // Fail fast past the inline limit instead of buffering megabytes only to discard them.
       ? await collectCommittedDiff(repoRoot, ["diff", baseline], { maxBuffer: REVIEW_INLINE_DIFF_MAX_BUFFER })

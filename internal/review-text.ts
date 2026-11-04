@@ -30,6 +30,18 @@ export function sanitizeReviewPathForPrompt(path: string): string {
 }
 
 /**
+ * Multi-line command output for prompt display (git diff --stat). Newlines
+ * are structural, but a hostile filename can inject its own line breaks
+ * and forge prompt lines outside the token fence. Flatten every control,
+ * including newlines, to a visible replacement. Uncapped: a 50-file stat
+ * exceeds the 200-char per-path cap.
+ */
+export function sanitizeDiffStatForPrompt(text: string): string {
+  // eslint-disable-next-line no-control-regex -- intentional: flatten hostile line breaks, see above.
+  return text.replace(/[\r\n\x00-\x1F\x7F]+/g, "\uFFFD");
+}
+
+/**
  * Single-line untrusted fields (PR titles, subjects). Newlines become spaces
  * so `Title: a\nBody:` breakout cannot forge a second prompt line.
  */
