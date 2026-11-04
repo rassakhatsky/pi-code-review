@@ -185,10 +185,10 @@ function compareUnknownForSort(a: unknown, b: unknown): number {
 }
 
 // SHAs arrive via model-copied workflow args, so a single duplicated hex
-// digit (41 chars, same 34-char prefix) must not fail the whole review.
-// The actual diff still comes from the frozen scope via review_diff; the
-// args label only needs to bind to the same commit. Random commits share
-// ~0-2 prefix chars, so a long common prefix still rejects real drift.
+// digit (41 chars) must not fail the whole review. The actual diff still
+// comes from the frozen scope via review_diff; the args label only needs
+// to bind to the same commit. Only exact, short-hash prefix, and
+// single-insertion forms bind; anything else is drift and fails closed.
 function normalizeScopeSha(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const normalized = value.trim().toLowerCase();
@@ -204,9 +204,17 @@ function scopeShasMatch(received: unknown, expected: unknown): boolean {
   if (!/^[0-9a-f]+$/.test(r) || !/^[0-9a-f]+$/.test(e)) return false;
   const minLen = Math.min(r.length, e.length);
   if (minLen >= 7 && (e.startsWith(r) || r.startsWith(e))) return true;
-  let common = 0;
-  while (common < minLen && r[common] === e[common]) common += 1;
-  return common >= 12;
+  // Single duplicated/deleted digit only: one side is a full-length SHA
+  // with exactly one extra char (e.g. 40 vs 41). A shared 12-char prefix
+  // with a diverged suffix is drift, not a typo.
+  if (Math.abs(r.length - e.length) !== 1) return false;
+  if (minLen < 39) return false;
+  const longer = r.length > e.length ? r : e;
+  const shorter = r.length > e.length ? e : r;
+  for (let i = 0; i < longer.length; i += 1) {
+    if (longer.slice(0, i) + longer.slice(i + 1) === shorter) return true;
+  }
+  return false;
 }
 
 export function reviewWorkflowScopeDiagnostic(

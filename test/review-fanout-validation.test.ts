@@ -66,11 +66,11 @@ describe("review fanout diagnostics", () => {
     };
     expect(reviewWorkflowScopeDiagnostic(nearMiss, scope)).toContain("did not match");
 
-    // Exactly 12 common prefix chars is the acceptance boundary.
+    // Twelve shared prefix chars with a diverged suffix is drift, not a typo.
     const boundary = {
       args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa200000000000000000000000000000", changedFiles: ["a.ts"] },
     };
-    expect(reviewWorkflowScopeDiagnostic(boundary, scope)).toBeUndefined();
+    expect(reviewWorkflowScopeDiagnostic(boundary, scope)).toContain("did not match");
 
     // mergeBase tolerates the same typo forms; drift still fails.
     const mergeTypo = {
