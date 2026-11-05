@@ -1098,6 +1098,29 @@ describe("code review extension foreground lifecycle", () => {
     expect(reviewSystemPrompt).not.toContain("$NITS_MODE_DIRECTIVE");
   });
 
+  test("/code-review --reviewer enables author comments in the workflow prompt", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "--reviewer", context, false);
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({ prompt, systemPrompt: "base system" }, context);
+    const reviewSystemPrompt = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
+    expect(reviewSystemPrompt).toContain("Reviewer-comment mode is enabled");
+    expect(reviewSystemPrompt).not.toContain("$REVIEWER_MODE_DIRECTIVE");
+  });
+
+  test("/code-review without --reviewer disables author comments", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const plainPrompt = await startReviewTurn(harness, "code-review", "--full", context, false);
+    const plainResult = await harness.lifecycle.get("before_agent_start")?.({ prompt: plainPrompt, systemPrompt: "base system" }, context);
+    const plainSystemPrompt = (plainResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
+    expect(plainSystemPrompt).toContain("Reviewer-comment mode is disabled");
+  });
+
   test("a completed --nits/--deep review does not leak flags into the next review", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));

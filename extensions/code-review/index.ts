@@ -124,6 +124,10 @@ function loadReviewWorkflowPrompt(): string {
 }
 const FULL_REVIEW_SELECTION = "full";
 
+const REVIEWER_MODE_OFF =
+  'Reviewer-comment mode is disabled for this review: do not emit a "Comments for the author" section.';
+const REVIEWER_MODE_ON = `Reviewer-comment mode is enabled for this review (--reviewer): after publishing the report, append a "Comments for the author" section as described in the workflow's reviewer-mode subsection. One compact comment per Findings entry: \`#### path/file.ext:Lstart\` header, one plain sentence stating what is wrong, a \`Check:\` line with one concrete verification/reproduction step, and a \`Fix:\` line only when the fix is self-contained and near-certain (otherwise omit the line). Never include labels, categories, confidence, praise, or hedging; at most three lines per comment; omit the section when there are no findings.`;
+
 const REVIEW_AGENT_META = {
   "code-reviewer": {
     tier: "reviewer",
@@ -320,6 +324,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   let reviewTurnActive = false;
   let reviewNitsEnabled = false;
   let reviewDeepEnabled = false;
+  let reviewReviewerEnabled = false;
   let pendingReviewPrompt: {
     generation: string;
     inputObserved: boolean;
@@ -409,7 +414,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         : "Nitpicks are disabled for this review: do not emit any `nitpick (non-blocking)` comment. If a style preference is unusually useful, precise, and local, report it as `suggestion (non-blocking)` instead, or drop it.")
       .replaceAll("$DEEP_MODE_DIRECTIVE", reviewDeepEnabled
         ? "Deep mode is enabled for this review (--deep): for each candidate finding, run a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it."
-        : "Deep mode is disabled for this review: run a bounded history lookup only when a candidate finding's origin in the committed diff is genuinely ambiguous.");
+        : "Deep mode is disabled for this review: run a bounded history lookup only when a candidate finding's origin in the committed diff is genuinely ambiguous.")
+      .replaceAll("$REVIEWER_MODE_DIRECTIVE", reviewReviewerEnabled ? REVIEWER_MODE_ON : REVIEWER_MODE_OFF);
   };
 
   const captureReviewScope = (
@@ -484,7 +490,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
     if (mode === "full" && !fullReview && prNumber === undefined && !reviewNitsEnabled && !reviewDeepEnabled && previousCompleted?.scope) {
       const previousScope = previousCompleted.scope;
-      const currentIntent = { nits: reviewNitsEnabled, deep: reviewDeepEnabled };
+      const currentIntent = { nits: reviewNitsEnabled, deep: reviewDeepEnabled, reviewer: reviewReviewerEnabled };
       // A prior run under different intent flags never satisfies a plain re-review.
       const intentMatches = reviewIntentMatches(previousCompleted.reviewIntent, currentIntent);
       if (intentMatches && reviewScopeIdentity(previousScope) === reviewScopeIdentity(scope)) {
@@ -539,6 +545,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       reviewIntent: {
         nits: reviewNitsEnabled,
         deep: reviewDeepEnabled,
+        ...(reviewReviewerEnabled ? { reviewer: true } : {}),
         ...(prNumber !== undefined ? { prNumber } : {}),
       },
     };
@@ -734,6 +741,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     reviewTurnActive = false;
     reviewNitsEnabled = false;
     reviewDeepEnabled = false;
+    reviewReviewerEnabled = false;
     reviewScopeGuardActive = false;
     activeReviewScope = undefined;
     restoreReviewTools();
@@ -1482,6 +1490,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "  --deep         Full reviewer set plus per-finding history lookups",
     "  --full         Force a whole-diff re-review even when the diff is unchanged",
     "  --nits         Include nitpick (non-blocking) feedback; dropped by default",
+    "  --reviewer     Append compact per-issue comments for the PR author (location, issue, how to check; fix line only when self-contained)",
     "  --pr <n>       Add PR #n title/body as author-intent context (uses gh)",
     "  --fix          Apply fixes from the last completed review; run alone",
     "  --help         Show this help",
@@ -1494,6 +1503,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "  /code-review --quick --nits",
     "  /code-review --only silent-failure-hunter",
     "  /code-review --pr 123",
+    "  /code-review --reviewer",
     "  /code-review --fix",
   ].join("\n");
 
@@ -1511,7 +1521,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, deepReview, fixReview, prNumber, mode, agent } = parsed;
+        const { fullReview, nitsReview, reviewerReview, deepReview, fixReview, prNumber, mode, agent } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1522,6 +1532,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         if (notifyIfReviewIsInProgress(ctx)) return;
         reviewNitsEnabled = nitsReview;
         reviewDeepEnabled = deepReview;
+        reviewReviewerEnabled = reviewerReview;
 
         if (fixReview) {
           await runReviewFixMode(pi, ctx, reviewTodoState, (unstaged) => {

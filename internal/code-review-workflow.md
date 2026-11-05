@@ -180,6 +180,8 @@ Explicitly filter out these false positives:
 
 ### 8. Report results in chat
 
+$REVIEWER_MODE_DIRECTIVE
+
 Always report the review in this structure. Keep the visible checklist and the report synchronized; do not claim a clean or complete review while a required checklist item remains pending or blocked.
 
 When completing the `report` checklist row, pass `detail` as the decimal count of comments listed under **Findings** (both blocking and non-blocking `issue`/`todo` comments; `0` when none) — a plain number such as `7` (a short `7 findings` suffix is also accepted). The extension persists that count so an unchanged re-review can report how many findings stand.
@@ -218,6 +220,19 @@ If no `issue` or `todo` comments remain, still provide the **Code overview** and
 `No issues found. Checked for bugs and AGENTS.md compliance.`
 
 Suggestions, nitpicks, or notes may follow in **Optional feedback**; they do not invalidate the no-issues result.
+
+### Comments for the author (reviewer mode only)
+
+When reviewer mode is enabled, after publishing the report append a `## Comments for the author` section. For each comment listed under **Findings** (blocking and non-blocking `issue`/`todo` comments only; never suggestions, nitpicks, or notes), emit one compact comment in this exact shape, preserving the report's ordering (blocking first):
+
+`#### path/file.ext:Lstart`
+`<what is wrong, one plain sentence>`
+
+`Check: <one concrete step the author can run or look at to verify or reproduce>`
+
+`Fix: <only when the fix is self-contained (at most 5 lines, fully resolves the issue) and you are near-certain; omit this line otherwise>`
+
+Keep each comment at most three lines. Do not include the Conventional Comments label, category, confidence, praise, greetings, or hedging ("might", "possibly", "consider"). Write like an engineer leaving a GitHub review comment, not an AI report. If **Findings** is empty, omit the section entirely.
 
 ## Single-agent mode
 

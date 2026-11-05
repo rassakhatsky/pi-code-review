@@ -110,6 +110,7 @@ pi install git:github.com/rassakhatsky/pi-code-review
 /code-review --deep
 /code-review --full
 /code-review --nits
+/code-review --reviewer
 /code-review --fix
 /code-review --pr 123
 /code-review --help
@@ -122,6 +123,8 @@ pi install git:github.com/rassakhatsky/pi-code-review
 `--pr <n>` fetches the pull request's title, body, and base ref with `gh pr view` and injects them as author-intent context (not ground truth). Titles/refs are single-lined and bodies control-stripped for prompt display (raw `gh` output never reaches the model). If `gh` is missing, unauthenticated, or the PR is not found, the command warns and continues with the local diff only. The PR base ref is cross-checked against local `main`, and a mismatch is flagged in the review scope.
 
 `--nits` re-enables the `nitpick` feedback lane, which is dropped from reports by default (nitpicks on an agent-authored commit mostly cost the author a round). `--full` and `--nits` can be combined in either order.
+
+`--reviewer` appends a `## Comments for the author` section after the standard report: one compact per-issue comment (`#### path/file.ext:Lstart` header, what is wrong, a `Check:` verification step, and a `Fix:` line only when the fix is self-contained and near-certain). Applies to `issue`/`todo` findings only; omitted when there are no findings. Combinable with `--quick`, `--deep`, `--full`, `--nits`, `--pr`, and `--only`; cannot be combined with `--fix`.
 
 `--fix` asks upfront how fixes should land (`Leave fixes unstaged` or `Commit each fix as you go (one commit per fix)`), then applies each validated fix from the last completed review (suggestion blocks plus the concrete fix directions under Findings) to the working tree and verifies without `review_diff` (targeted checks such as `bun run typecheck` when available). When committing, it commits each Finding as it fixes it (finding subject as message, a shared hunk grouped under the blocking finding's subject, non-Finding edits left unstaged), re-runs targeted checks after each per-Finding commit so every commit is green on its own, and reports each SHA and message. It runs alone after a completed review and cannot be combined with other flags; when Findings is zero it offers to apply Optional-feedback suggestions when present (UI only — headless reports to rerun with UI), and stops with a no-findings message when none exist. When Findings and actionable Optional-feedback suggestions coexist, it first asks what fixes should cover (`Findings only` or `Findings + optional (N suggestions)`), then how fixes should land; the combined scope applies Optional-feedback suggestions/nitpicks alongside Findings (each item committed per-item when the commit option is picked). A review counts as completed when the model closes the `report` checklist row or when its final message is the structured report, so a missed checklist update does not block `--fix`. `--fix` re-derives the findings count from that report text and ignores a mismatched checklist count. Unstaged fixes run with `git commit` blocked for the fix turn, so the fixer cannot commit unexpectedly; per-fix-commit runs allow commits.
 
