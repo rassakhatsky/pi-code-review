@@ -1139,12 +1139,12 @@ describe("code review extension foreground lifecycle", () => {
     expect(plainSystemPrompt).toContain("Reviewer-comment mode is disabled");
   });
 
-  test("a completed --nits/--deep review does not leak flags into the next review", async () => {
+  test("a completed --nits/--deep/--reviewer review does not leak flags into the next review", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
 
-    await startReviewTurn(harness, "code-review", "--nits --deep", context);
+    await startReviewTurn(harness, "code-review", "--nits --deep --reviewer", context);
     await emitSuccessfulReviewerFanout(harness, context);
     await completeEveryTodo(harness, context);
     await finishReviewTurn(harness, context);
@@ -1156,6 +1156,7 @@ describe("code review extension foreground lifecycle", () => {
     const reviewSystemPrompt = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
     expect(reviewSystemPrompt).toContain("Nitpicks are disabled for this review");
     expect(reviewSystemPrompt).toContain("Deep mode is disabled for this review");
+    expect(reviewSystemPrompt).toContain("Reviewer-comment mode is disabled");
   });
 
   test("a completed single-lens review does not skip a later full review", async () => {
