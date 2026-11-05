@@ -908,7 +908,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(notification?.level).toBe("info");
     expect(notification?.message).toContain("/code-review [options]");
     expect(notification?.message).toContain("Staged, unstaged, and untracked files are not reviewed");
-    for (const flag of ["--quick", "--only <agent>", "--deep", "--full", "--nits", "--pr <n>", "--fix", "--help"]) {
+    for (const flag of ["--quick", "--only <agent>", "--deep", "--full", "--nits", "--reviewer", "--pr <n>", "--fix", "--help"]) {
       expect(notification?.message).toContain(flag);
     }
   });
