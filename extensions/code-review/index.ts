@@ -126,7 +126,7 @@ const FULL_REVIEW_SELECTION = "full";
 
 const REVIEWER_MODE_OFF =
   'Reviewer-comment mode is disabled for this review: do not emit a "Comments for the author" section.';
-const REVIEWER_MODE_ON = `Reviewer-comment mode is enabled for this review (--reviewer): after publishing the report, append a "Comments for the author" section as described in the workflow's reviewer-mode subsection. One compact comment per Findings entry: \`#### path/file.ext:Lstart\` header, one plain sentence stating what is wrong, a \`Check:\` line with one concrete verification/reproduction step, and a \`Fix:\` line only when the fix is self-contained and near-certain (otherwise omit the line). Never include labels, categories, confidence, praise, or hedging; at most three lines per comment; omit the section when there are no findings.`;
+const REVIEWER_MODE_ON = `Reviewer-comment mode is enabled for this review (--reviewer): after publishing the report, append a "Comments for the author" section as described in the workflow's reviewer-mode subsection. One compact comment per Findings entry: \`#### path/file.ext:Lstart\` header, one plain sentence stating what is wrong, a \`Check:\` line with one concrete verification/reproduction step, and a \`Fix:\` line only when the fix is self-contained and near-certain (otherwise omit the line). Never include labels, categories, confidence, praise, or hedging; at most three lines per comment (four when the \`Fix:\` line is present); omit the section when there are no findings.`;
 
 const REVIEW_AGENT_META = {
   "code-reviewer": {

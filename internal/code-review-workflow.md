@@ -232,7 +232,7 @@ When reviewer mode is enabled, after publishing the report append a `## Comments
 
 `Fix: <only when the fix is self-contained (at most 5 lines, fully resolves the issue) and you are near-certain; omit this line otherwise>`
 
-Keep each comment at most three lines. Do not include the Conventional Comments label, category, confidence, praise, greetings, or hedging ("might", "possibly", "consider"). Write like an engineer leaving a GitHub review comment, not an AI report. If **Findings** is empty, omit the section entirely.
+Keep each comment at most three lines (four when the `Fix:` line is present). Do not include the Conventional Comments label, category, confidence, praise, greetings, or hedging ("might", "possibly", "consider"). Write like an engineer leaving a GitHub review comment, not an AI report. If **Findings** is empty, omit the section entirely.
 
 ## Single-agent mode
 
