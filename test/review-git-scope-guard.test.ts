@@ -6,6 +6,8 @@ import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   clearReviewDiffCache,
+  clearReviewDiffCoverage,
+  getReviewDiffIncompleteFiles,
   normalizeReviewDiffPath,
   registerReviewGitScopeGuard,
   reviewBashScopeViolation,
@@ -712,6 +714,69 @@ describe("review Git scope guard", () => {
     } finally {
       rmSync(repository, { recursive: true, force: true });
     }
+  });
+
+  test("paginates truncated review_diff via offset until complete", async () => {
+    const repository = mkdtempSync(join(tmpdir(), "pi-code-review-diffoffset-"));
+    const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+    const changedPath = "big.txt";
+    try {
+      runGit(["init", "-b", "main"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test User"]);
+      writeFileSync(join(repository, changedPath), "main\n");
+      runGit(["add", changedPath]);
+      runGit(["commit", "-m", "main"]);
+      const mainSha = runGit(["rev-parse", "HEAD"]);
+      runGit(["checkout", "-b", "feature"]);
+      writeFileSync(join(repository, changedPath), `${"x".repeat(72)}\n`.repeat(1000));
+      runGit(["commit", "-am", "feature"]);
+      const headSha = runGit(["rev-parse", "HEAD"]);
+      clearReviewDiffCache();
+      clearReviewDiffCoverage();
+      let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+      const pi = {
+        registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+          if (tool.name === "review_diff") reviewDiff = tool;
+        },
+        on() {},
+      } as unknown as ExtensionAPI;
+      const scope: ReviewDiffScope = { repoRoot: repository, mainSha, headSha, changedFiles: [changedPath] };
+      registerReviewGitScopeGuard(pi, () => true, () => scope);
+      if (!reviewDiff) throw new Error("review_diff was not registered");
+      const first = await reviewDiff.execute("tool-call", { path: changedPath }, undefined, undefined, { cwd: repository }) as { content: Array<{ text: string }>; details: { truncated: boolean; nextOffset?: number; totalChars: number; offset: number } };
+      expect(first.details.truncated).toBe(true);
+      expect(first.details.nextOffset).toBe(30_000);
+      expect(first.details.offset).toBe(0);
+      expect(getReviewDiffIncompleteFiles()).toContain(changedPath);
+      const second = await reviewDiff.execute("tool-call", { path: changedPath, offset: first.details.nextOffset }, undefined, undefined, { cwd: repository }) as { content: Array<{ text: string }>; details: { truncated: boolean; totalChars: number } };
+      expect(second.details.truncated).toBe(false);
+      expect(getReviewDiffIncompleteFiles()).not.toContain(changedPath);
+      expect(`${first.content[0]?.text ?? ""}${second.content[0]?.text ?? ""}`.length).toBeGreaterThan(30_000);
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects negative review_diff offsets", async () => {
+    clearReviewDiffCache();
+    let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+    const pi = {
+      registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+        if (tool.name === "review_diff") reviewDiff = tool;
+      },
+      on() {},
+    } as unknown as ExtensionAPI;
+    const scope: ReviewDiffScope = { repoRoot: process.cwd(), mainSha: "main-sha", headSha: "head-sha", changedFiles: ["allowed.txt"] };
+    registerReviewGitScopeGuard(pi, () => true, () => scope);
+    if (!reviewDiff) throw new Error("review_diff was not registered");
+    let error: unknown;
+    try {
+      await reviewDiff.execute("tool-call", { path: "allowed.txt", offset: -1 }, undefined, undefined, { cwd: process.cwd() });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(String(error)).toContain("Invalid review_diff offset");
   });
 
   test("blocks only git commit for unstaged fix runs", () => {

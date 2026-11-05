@@ -81,7 +81,7 @@ describe("review prompt truncated stat", () => {
       committedDiffBytes: 120_001,
     };
     const out = formatReviewScope(truncatedPerFile, "0123456789abcdef");
-    expect(out).toContain("Diff delivery: per-file via review_diff (over 120000 bytes total)");
+    expect(out).toContain("Diff delivery: per-file via review_diff (over 120000 bytes total, 30KB pages");
     expect(out).toContain("(stat skipped: 10 files beyond first 50 out of scope)");
   });
 });

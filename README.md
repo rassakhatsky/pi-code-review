@@ -39,7 +39,7 @@ The review is intentionally local and compares the current branch with local `ma
 
 - resolve the local branch, `main`, `HEAD`, merge-base, diff stat, and changed files in TypeScript before starting the review
 - render committed diffs with `git diff --text --no-ext-diff --no-textconv` so repo-controlled `.gitattributes` (`-diff`, `diff=`, textconv) cannot hide reviewed content
-- inline smaller committed diffs in a fenced `diff` block bound to a per-review token (`BEGIN/END COMMITTED DIFF <token>`); only the matching END marker ends the block, larger diffs load per file via the permission-free `review_diff` tool
+- inline smaller committed diffs in a fenced `diff` block bound to a per-review token (`BEGIN/END COMMITTED DIFF <token>`); only the matching END marker ends the block, larger diffs load per file via the permission-free `review_diff` tool (30KB pages; follow `offset`/`nextOffset` until `truncated` is false)
 - display-sanitize hostile filenames in review and `--fix` prompts (newlines/controls shown as `�`); file tooling keeps raw paths
 - block Bash `git status` and unscoped `git diff` calls during the matching active review turn
 - block routine Bash inspection probes such as `printf`, `ls`, and `rg`; use direct file/review tools instead of entering the permission gate

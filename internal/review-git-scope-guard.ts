@@ -148,6 +148,7 @@ const REVIEW_GIT_TIMEOUT_MS = 120_000;
 const REVIEW_GIT_MAX_BUFFER = 50 * 1024 * 1024;
 const REVIEW_DIFF_PARAMETERS = Type.Object({
   path: Type.String({ description: "Repository-relative path of a file in the resolved review scope." }),
+  offset: Type.Optional(Type.Integer({ minimum: 0, description: "Character offset for paginated per-file diff retrieval; use details.nextOffset when details.truncated is true." })),
 });
 export type ReviewDiffScope = Omit<ReviewTodoScope, "repoRoot"> & {
   readonly repoRoot: string;
@@ -239,30 +240,65 @@ const REVIEW_DIFF_CACHE_MAX_ENTRIES = 200;
 const REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS = 5_000_000;
 // One generation fans out to 7 lenses that each fetch every changed file,
 // so an uncapped per-file bundle multiplies in every lens prompt. Return
-// at most ~30KB per file with a total-size note, like the inline cap.
-const REVIEW_DIFF_RETURN_MAX_CHARS = 30_000;
+// at most ~30KB per page with a total-size note, like the inline cap.
+// Pages are fetched with `offset`; `details.truncated` plus `nextOffset`
+// let a lens retrieve the tail instead of silently missing it.
+export const REVIEW_DIFF_RETURN_MAX_CHARS = 30_000;
 
-function truncateReviewDiffText(text: string): { text: string; truncated: boolean } {
-  // Fast path: UTF-16 units bound code points from above, so no truncation possible.
-  if (text.length <= REVIEW_DIFF_RETURN_MAX_CHARS) return { text, truncated: false };
+function paginateReviewDiffText(text: string, offset: number): { text: string; truncated: boolean; nextOffset?: number; totalChars: number } {
   const chars = Array.from(text);
-  if (chars.length <= REVIEW_DIFF_RETURN_MAX_CHARS) return { text, truncated: false };
-  return { text: `${chars.slice(0, REVIEW_DIFF_RETURN_MAX_CHARS).join("")}\n…truncated, ${Buffer.byteLength(text, "utf8")} bytes total — partial coverage: remaining tail not reviewed`, truncated: true };
+  const totalChars = chars.length;
+  const start = Math.max(0, Math.min(offset, totalChars));
+  // Fast path: remaining slice fits in one page.
+  if (totalChars - start <= REVIEW_DIFF_RETURN_MAX_CHARS) {
+    const prefix = start > 0 ? `…continued from char ${start} of ${totalChars} — ` : "";
+    return { text: `${prefix}${chars.slice(start).join("")}`, truncated: false, totalChars };
+  }
+  const page = chars.slice(start, start + REVIEW_DIFF_RETURN_MAX_CHARS).join("");
+  const nextOffset = start + REVIEW_DIFF_RETURN_MAX_CHARS;
+  const prefix = start > 0 ? `…continued from char ${start} of ${totalChars} — ` : "";
+  return { text: `${prefix}${page}\n…truncated, ${Buffer.byteLength(text, "utf8")} bytes total — partial coverage: fetch next page with offset ${nextOffset}`, truncated: true, nextOffset, totalChars };
 }
-const reviewDiffCache = new Map<string, { text: string; truncated: boolean }>();
+
+export function truncateReviewDiffText(text: string): { text: string; truncated: boolean } {
+  const page = paginateReviewDiffText(text, 0);
+  return { text: page.text, truncated: page.truncated };
+}
+const reviewDiffCache = new Map<string, { text: string; truncated: boolean; nextOffset?: number; totalChars: number }>();
 let reviewDiffCacheChars = 0;
+// Coverage signal consumed at settlement: files that returned truncated:true
+// without a later truncated:false page are partial coverage, not full review.
+const reviewDiffCoverage = new Map<string, { complete: boolean; totalChars: number }>();
 
 export function clearReviewDiffCache(): void {
   reviewDiffCache.clear();
   reviewDiffCacheChars = 0;
+  reviewDiffCoverage.clear();
+}
+
+export function clearReviewDiffCoverage(): void {
+  reviewDiffCoverage.clear();
+}
+
+export function getReviewDiffIncompleteFiles(): string[] {
+  return [...reviewDiffCoverage.entries()].filter(([, v]) => !v.complete).map(([k]) => k);
+}
+
+function markReviewDiffCoverage(path: string, truncated: boolean, totalChars: number): void {
+  const prev = reviewDiffCoverage.get(path);
+  if (truncated) {
+    if (!prev?.complete) reviewDiffCoverage.set(path, { complete: false, totalChars });
+  } else {
+    reviewDiffCoverage.set(path, { complete: true, totalChars });
+  }
 }
 
 export function reviewDiffCacheStats(): { entries: number; chars: number } {
   return { entries: reviewDiffCache.size, chars: reviewDiffCacheChars };
 }
 
-function reviewDiffCacheKey(repoRoot: string, baseline: string, path: string): string {
-  return `${repoRoot}\0${baseline}\0${path}`;
+function reviewDiffCacheKey(repoRoot: string, baseline: string, path: string, offset = 0): string {
+  return `${repoRoot}\0${baseline}\0${path}\0${offset}`;
 }
 
 // Model-spelled paths vary ("./a.ts", "a.ts", "a//b.ts"); the scope list
@@ -1006,8 +1042,8 @@ export function registerReviewGitScopeGuard(
     name: "review_diff",
     label: "Review diff",
     defaultActive: false,
-    description: "Read one changed file's committed diff from the local-main...HEAD scope resolved at review start. Uses pinned repository/base/head SHAs, accepts only listed changed files, does not invoke Bash or read working-tree changes, and never fetches or falls back to a remote base.",
-    promptSnippet: "Read one listed file from the frozen local-main...HEAD committed diff (no Bash or working-tree changes)",
+    description: "Read one changed file's committed diff from the local-main...HEAD scope resolved at review start (30KB pages; follow details.nextOffset while details.truncated is true). Uses pinned repository/base/head SHAs, accepts only listed changed files, does not invoke Bash or read working-tree changes, and never fetches or falls back to a remote base.",
+    promptSnippet: "Read one listed file from the frozen local-main...HEAD committed diff (30KB pages; follow nextOffset while truncated, no Bash or working-tree changes)",
     parameters: REVIEW_DIFF_PARAMETERS,
     executionMode: "parallel",
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -1029,15 +1065,23 @@ export function registerReviewGitScopeGuard(
       // Older generated scope bridges did not retain the repository root. Keep
       // those sessions usable while all newly resolved scopes use the frozen root.
       const cwd = reviewScope.repoRoot ?? ctx.cwd;
-      const cacheKey = reviewDiffCacheKey(cwd, baseline, scopedPath);
+      const rawOffset = (params as { offset?: unknown })?.offset;
+      const offset = rawOffset === undefined ? 0 : typeof rawOffset === "number" && Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : NaN;
+      if (!Number.isSafeInteger(offset)) {
+        throw new Error(`Invalid review_diff offset: ${String(rawOffset)}`);
+      }
+      const cacheKey = reviewDiffCacheKey(cwd, baseline, scopedPath, offset);
       const cached = reviewDiffCache.get(cacheKey);
       if (cached !== undefined) {
         // Refresh insertion order so hot paths survive eviction (LRU, not FIFO).
         reviewDiffCache.delete(cacheKey);
         reviewDiffCache.set(cacheKey, cached);
+        // Coverage stays accurate on cache hits: a truncated page leaves the
+        // file incomplete until a non-truncated page is served.
+        markReviewDiffCoverage(scopedPath, cached.truncated, cached.totalChars);
         return {
           content: [{ type: "text", text: cached.text }],
-          details: { baseline, path: scopedPath, truncated: cached.truncated },
+          details: { baseline, path: scopedPath, truncated: cached.truncated, offset, ...(cached.nextOffset !== undefined ? { nextOffset: cached.nextOffset } : {}), totalChars: cached.totalChars },
         };
       }
       const diffRaw = await runReviewGit(
@@ -1048,10 +1092,12 @@ export function registerReviewGitScopeGuard(
       );
       // Cap the returned per-file text: one generation fans out to 7 lenses
       // that each fetch every file, so an uncapped bundle bloats prompts.
-      // A truncated file is partial coverage: the tail is not reviewed.
-      const { text, truncated } = truncateReviewDiffText(diffRaw || `(No committed diff for ${scopedPath}.)`);
+      // A truncated page is partial coverage until the tail page is fetched.
+      const page = paginateReviewDiffText(diffRaw || `(No committed diff for ${scopedPath}.)`, offset);
+      const { text, truncated } = page;
+      markReviewDiffCoverage(scopedPath, truncated, page.totalChars);
       reviewDiffCache.delete(cacheKey);
-      reviewDiffCache.set(cacheKey, { text, truncated });
+      reviewDiffCache.set(cacheKey, { text, truncated, ...(page.nextOffset !== undefined ? { nextOffset: page.nextOffset } : {}), totalChars: page.totalChars });
       reviewDiffCacheChars += text.length;
       // Bound total retained bytes, not just entries: 200 truncated
       // entries would otherwise hold ~6MB across consecutive reviews.
@@ -1064,7 +1110,7 @@ export function registerReviewGitScopeGuard(
       }
       return {
         content: [{ type: "text", text }],
-        details: { baseline, path: scopedPath, truncated },
+        details: { baseline, path: scopedPath, truncated, offset, ...(page.nextOffset !== undefined ? { nextOffset: page.nextOffset } : {}), totalChars: page.totalChars },
       };
     },
   });

@@ -16,7 +16,7 @@ import {
 } from "../../internal/review-agent-assets.js";
 export { sweepReviewAgentTempFiles, writeReviewAgentAssetIfChanged };
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
+import { clearReviewDiffCoverage, getReviewDiffIncompleteFiles, registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
 import {
   buildReviewMessage,
   COMMAND_MARKER,
@@ -744,6 +744,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     reviewReviewerEnabled = false;
     reviewScopeGuardActive = false;
     activeReviewScope = undefined;
+    clearReviewDiffCoverage();
     restoreReviewTools();
   };
 
@@ -762,6 +763,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   const beginReviewTodo = (ctx: ExtensionContext, state: ReviewTodoState) => {
     if (reviewIsInProgress()) throw new Error("Cannot start a review while another review is in progress.");
     if (!activeReviewScope) throw new Error("Cannot start a review without a resolved scope.");
+    clearReviewDiffCoverage();
     reviewWorkflowRetryCount = 0;
     setReviewTodoState(ctx, state);
     try {
@@ -775,10 +777,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const reviewCoverageDiagnostics = () => {
+    const incomplete = getReviewDiffIncompleteFiles();
+    const truncatedDiagnostic = incomplete.length > 0
+      ? `Partial review_diff coverage: ${incomplete.length} file(s) truncated before the tail was fetched (${incomplete.slice(0, 5).join(", ")}${incomplete.length > 5 ? ", …" : ""}); fetch remaining pages via offset/nextOffset until truncated is false`
+      : undefined;
     const diagnostics = [
       reviewUnsupportedAsyncDiagnostic,
       reviewToolFailureDiagnostic,
       reviewSubagentResultDiagnostic,
+      truncatedDiagnostic,
       !reviewValidatedForegroundFanout ? reviewConcurrentSubagentDiagnostic : undefined,
     ].filter((diagnostic): diagnostic is string => typeof diagnostic === "string" && diagnostic.length > 0);
     if (!reviewValidatedForegroundFanout && diagnostics.length === 0) {
