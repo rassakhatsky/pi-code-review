@@ -773,8 +773,8 @@ describe("code review extension foreground lifecycle", () => {
     expect(prompt).not.toContain("BEGIN NEW COMMITS DIFF");
   });
 
-  test("re-runs an unchanged scope when --nits or --deep requests new intent", async () => {
-    for (const args of ["--nits", "--deep"]) {
+  test("re-runs an unchanged scope when --nits, --deep, or --reviewer requests new intent", async () => {
+    for (const args of ["--nits", "--deep", "--reviewer"]) {
       const { repoRoot } = createReviewRepository();
       const completed = completedScopeState(repoRoot, 2);
       const harness = createExtensionHarness(completed);
@@ -784,6 +784,24 @@ describe("code review extension foreground lifecycle", () => {
       const prompt = await startReviewTurn(harness, "code-review", args, context, false);
       expect(prompt).toContain("Review the current branch against local main");
     }
+  });
+
+  test("re-runs a plain review after a prior --reviewer review on the same diff", async () => {
+    const { repoRoot } = createReviewRepository();
+    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
+    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      reviewIntent: { nits: false, deep: false, reviewer: true },
+      findingsCount: 2,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+    expect(prompt).toContain("Review mode: full");
   });
 
   test("re-runs an unchanged scope when --pr requests new intent", async () => {
