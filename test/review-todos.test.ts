@@ -84,6 +84,7 @@ describe("review todo persistence", () => {
     expect(reviewIntentMatches({ nits: false, deep: false, reviewer: true }, { nits: false, deep: false, reviewer: false })).toBe(false);
     expect(reviewIntentMatches({ nits: false, deep: false, reviewer: true }, { nits: false, deep: false })).toBe(false);
     expect(reviewIntentMatches({ nits: false, deep: false }, { nits: false, deep: false })).toBe(true);
+    expect(reviewIntentMatches({ nits: false, deep: false, reviewer: false }, { nits: false, deep: false })).toBe(true);
     expect(reviewIntentMatches(undefined, undefined)).toBe(true);
   });
 
