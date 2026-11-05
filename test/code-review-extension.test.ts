@@ -804,6 +804,15 @@ describe("code review extension foreground lifecycle", () => {
     expect(prompt).toContain("Review mode: full");
   });
 
+  test("/code-review --reviewer persists the reviewer intent flag", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "--reviewer", context, false);
+    expect(harness.appendedStates.at(-1)?.reviewIntent).toEqual({ nits: false, deep: false, reviewer: true });
+  });
+
   test("re-runs an unchanged scope when --pr requests new intent", async () => {
     const { repoRoot } = createReviewRepository();
     branchScopeFiles(repoRoot);
