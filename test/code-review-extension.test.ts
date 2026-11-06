@@ -830,6 +830,11 @@ describe("code review extension foreground lifecycle", () => {
     await finishReviewTurn(harness, context);
 
     expect(harness.notifications.some(({ message }) => message.includes("Partial review_diff coverage") && message.includes("big.txt"))).toBe(true);
+    const settled = harness.appendedStates.at(-1);
+    expect(settled?.outcome).toBe("incomplete");
+    const validate = settled?.items.find((item) => item.id === "validate");
+    expect(validate?.status).toBe("blocked");
+    expect(validate?.detail).toContain("Reviewer coverage incomplete");
   });
 
   test("clears truncated review_diff coverage between consecutive reviews", async () => {
@@ -849,6 +854,12 @@ describe("code review extension foreground lifecycle", () => {
     await finishReviewTurn(harness, context);
 
     expect(harness.notifications.some(({ message }) => message.includes("Partial review_diff coverage") && message.includes("big.txt"))).toBe(true);
+
+    const firstSettled = harness.appendedStates.at(-1);
+    expect(firstSettled?.outcome).toBe("incomplete");
+    const firstValidate = firstSettled?.items.find((item) => item.id === "validate");
+    expect(firstValidate?.status).toBe("blocked");
+    expect(firstValidate?.detail).toContain("Reviewer coverage incomplete");
 
     const settledCount = harness.notifications.length;
     const completed = harness.appendedStates.at(-1);
