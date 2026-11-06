@@ -163,13 +163,16 @@ export async function runReviewFixMode(
 ): Promise<void> {
   const completed = state
     && !state.active
-    && state.outcome === "complete"
+    && (state.outcome === "complete" || state.outcome === "incomplete")
     && state.scope
     ? state
     : undefined;
   if (!completed?.scope) {
     ctx.ui.notify("No completed review to fix; run /code-review first.", "warning");
     return;
+  }
+  if (completed.outcome !== "complete") {
+    ctx.ui.notify("Last review ended incomplete; applying validated fixes from the published report.", "warning");
   }
   const fixScope = completed.scope;
   // The report describes the pinned review HEAD. Refuse to fix when

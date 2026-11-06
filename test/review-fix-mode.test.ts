@@ -368,6 +368,34 @@ describe("review fix mode baseline guard", () => {
     }
   });
 
+  test("applies validated fixes from an incomplete terminal review with a published report", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
+      const state: ReviewTodoState = {
+        ...completedState({
+          repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+        }),
+        outcome: "incomplete",
+      };
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: state },
+        ],
+      };
+      await runReviewFixMode(pi as never, ctx as never, state);
+      expect(sent).toHaveLength(1);
+      expect(notifications.some((n) => n.message.includes("ended incomplete"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("stays silent through the callback when refusing", async () => {
     const { root, git } = initRepo();
     try {
