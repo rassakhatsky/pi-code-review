@@ -248,7 +248,10 @@ export const REVIEW_DIFF_RETURN_MAX_CHARS = 30_000;
 function paginateReviewDiffText(text: string, offset: number, cachedChars?: readonly string[]): { text: string; truncated: boolean; nextOffset?: number; totalChars: number } {
   const chars = cachedChars ?? Array.from(text);
   const totalChars = chars.length;
-  const start = Math.max(0, Math.min(offset, totalChars));
+  if (offset !== 0 && offset >= totalChars) {
+    throw new Error(`Invalid review_diff offset: expected ${totalChars}`);
+  }
+  const start = Math.max(0, offset);
   // Fast path: remaining slice fits in one page.
   if (totalChars - start <= REVIEW_DIFF_RETURN_MAX_CHARS) {
     const prefix = start > 0 ? `…continued from char ${start} of ${totalChars} — ` : "";
