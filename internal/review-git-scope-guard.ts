@@ -296,9 +296,11 @@ export function getReviewDiffIncompleteFiles(): string[] {
   return [...reviewDiffCoverage.entries()].filter(([, v]) => !v.complete).map(([k]) => k);
 }
 
+export const REVIEW_DIFF_TRUNCATED_SIGNAL = "Partial review_diff coverage";
+
 export function formatReviewDiffTruncatedDiagnostic(incomplete: string[]): string | undefined {
   if (incomplete.length === 0) return undefined;
-  return `Partial review_diff coverage: ${incomplete.length} file(s) truncated before the tail was fetched (${incomplete.slice(0, 5).join(", ")}${incomplete.length > 5 ? ", …" : ""}); fetch remaining pages via offset/nextOffset until truncated is false`;
+  return `${REVIEW_DIFF_TRUNCATED_SIGNAL}: ${incomplete.length} file(s) truncated before the tail was fetched (${incomplete.slice(0, 5).join(", ")}${incomplete.length > 5 ? ", …" : ""}); fetch remaining pages via offset/nextOffset until truncated is false`;
 }
 
 function markReviewDiffCoverage(path: string, truncated: boolean, totalChars: number, offset: number, nextOffset?: number): void {

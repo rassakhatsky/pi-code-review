@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveRepoRootAsync } from "./review-git-exclude.js";
+import { REVIEW_DIFF_TRUNCATED_SIGNAL } from "./review-git-scope-guard.js";
 import { isRecord, REVIEW_TODO_ENTRY, type ReviewTodoState } from "./review-todos.js";
 import { sanitizeReviewPathForPrompt, truncateTextByCodePoints } from "./review-text.js";
 import {
@@ -32,7 +33,6 @@ const MAX_FIX_OVERVIEW_CHARS = 2_000;
 // coverage signal on the validate row. Those reviews stay unfixable even
 // though other incomplete states are fixable: the tail was never reviewed,
 // so applying fixes would mutate the tree from a partial report.
-const REVIEW_DIFF_TRUNCATED_SIGNAL = "Partial review_diff coverage";
 function isTruncationIncompleteReview(state: ReviewTodoState): boolean {
   return state.items.some((item) => item.detail?.includes(REVIEW_DIFF_TRUNCATED_SIGNAL) ?? false);
 }
