@@ -322,8 +322,8 @@ function markReviewDiffCoverage(path: string, truncated: boolean, totalChars: nu
   // Else out-of-order tail: keep previous incomplete state.
 }
 
-export function reviewDiffCacheStats(): { entries: number; chars: number } {
-  return { entries: reviewDiffCache.size, chars: reviewDiffCacheChars };
+export function reviewDiffCacheStats(): { entries: number; chars: number; rawEntries: number; rawChars: number } {
+  return { entries: reviewDiffCache.size, chars: reviewDiffCacheChars, rawEntries: reviewDiffRawCache.size, rawChars: reviewDiffRawChars };
 }
 
 function reviewDiffCacheKey(repoRoot: string, baseline: string, path: string, offset = 0): string {
