@@ -873,6 +873,31 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.slice(settledCount).some(({ message }) => message.includes("Partial review_diff coverage"))).toBe(false);
   });
 
+  test("re-runs a plain review after truncation-incomplete instead of skipping", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeFileSync(join(repoRoot, "big.txt"), `${"x".repeat(72)}\n`.repeat(1000));
+    runGit(repoRoot, "add", "big.txt");
+    runGit(repoRoot, "commit", "-m", "big");
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const reviewDiff = harness.tools.get("review_diff");
+    if (!reviewDiff) throw new Error("review_diff was not registered.");
+    await reviewDiff.execute("tool-call", { path: "big.txt" }, undefined, undefined, context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    const incomplete = harness.appendedStates.at(-1);
+    expect(incomplete?.outcome).toBe("incomplete");
+
+    const nextContext = createReviewContext(repoRoot, harness, incomplete);
+    const prompt = await startReviewTurn(harness, "code-review", "", nextContext);
+    expect(prompt).toContain("Review mode: full");
+    expect(harness.notifications.some(({ message }) => message.includes("No changes since last review"))).toBe(false);
+  });
+
   test("re-runs an unchanged scope when --pr requests new intent", async () => {
     const { repoRoot } = createReviewRepository();
     branchScopeFiles(repoRoot);
