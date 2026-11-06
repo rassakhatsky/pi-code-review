@@ -1025,6 +1025,42 @@ describe("review Git scope guard", () => {
     }
   });
 
+  test("keeps single-page review_diff coverage complete", async () => {
+    const repository = mkdtempSync(join(tmpdir(), "pi-code-review-singlepage-"));
+    const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+    const changedPath = "small.txt";
+    try {
+      runGit(["init", "-b", "main"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test User"]);
+      writeFileSync(join(repository, changedPath), "main\n");
+      runGit(["add", changedPath]);
+      runGit(["commit", "-m", "main"]);
+      const mainSha = runGit(["rev-parse", "HEAD"]);
+      runGit(["checkout", "-b", "feature"]);
+      writeFileSync(join(repository, changedPath), "feature small\n");
+      runGit(["commit", "-am", "feature"]);
+      const headSha = runGit(["rev-parse", "HEAD"]);
+      clearReviewDiffCache();
+      clearReviewDiffCoverage();
+      let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+      const pi = {
+        registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+          if (tool.name === "review_diff") reviewDiff = tool;
+        },
+        on() {},
+      } as unknown as ExtensionAPI;
+      registerReviewGitScopeGuard(pi, () => true, () => ({ repoRoot: repository, mainSha, headSha, changedFiles: [changedPath] }));
+      if (!reviewDiff) throw new Error("review_diff was not registered");
+      const first = await reviewDiff.execute("tool-call", { path: changedPath }, undefined, undefined, { cwd: repository }) as { content: Array<{ text: string }>; details: { truncated: boolean; offset: number } };
+      expect(first.details.truncated).toBe(false);
+      expect(first.details.offset).toBe(0);
+      expect(getReviewDiffIncompleteFiles()).toEqual([]);
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
   test("blocks only git commit for unstaged fix runs", () => {
     for (const command of [
       "git commit -m fix",
