@@ -1153,7 +1153,8 @@ export function registerReviewGitScopeGuard(
         reviewDiffRawCache.delete(rawKey);
         reviewDiffRawCache.set(rawKey, rawEntry);
         reviewDiffRawChars += fetched.length;
-        while (reviewDiffRawCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffRawChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS) {
+        // shortcut: a single oversize entry exceeds the cap; keep the most-recent so tail pages reuse one git diff instead of re-running per page.
+        while (reviewDiffRawCache.size > 1 && (reviewDiffRawCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffRawChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS)) {
           const oldest = reviewDiffRawCache.keys().next();
           if (oldest.done) break;
           const oldestRaw = reviewDiffRawCache.get(oldest.value);
