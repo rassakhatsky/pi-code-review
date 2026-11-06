@@ -958,13 +958,15 @@ describe("review Git scope guard", () => {
     const scope: ReviewDiffScope = { repoRoot: process.cwd(), mainSha: "main-sha", headSha: "head-sha", changedFiles: ["allowed.txt"] };
     registerReviewGitScopeGuard(pi, () => true, () => scope);
     if (!reviewDiff) throw new Error("review_diff was not registered");
-    let error: unknown;
-    try {
-      await reviewDiff.execute("tool-call", { path: "allowed.txt", offset: -1 }, undefined, undefined, { cwd: process.cwd() });
-    } catch (caught) {
-      error = caught;
+    for (const offset of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "30000", null]) {
+      let error: unknown;
+      try {
+        await reviewDiff.execute("tool-call", { path: "allowed.txt", offset }, undefined, undefined, { cwd: process.cwd() });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(String(error)).toContain("Invalid review_diff offset");
     }
-    expect(String(error)).toContain("Invalid review_diff offset");
   });
 
   test("blocks only git commit for unstaged fix runs", () => {
