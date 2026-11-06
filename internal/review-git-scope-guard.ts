@@ -245,8 +245,8 @@ const REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS = 5_000_000;
 // let a lens retrieve the tail instead of silently missing it.
 export const REVIEW_DIFF_RETURN_MAX_CHARS = 30_000;
 
-function paginateReviewDiffText(text: string, offset: number): { text: string; truncated: boolean; nextOffset?: number; totalChars: number } {
-  const chars = Array.from(text);
+function paginateReviewDiffText(text: string, offset: number, cachedChars?: readonly string[]): { text: string; truncated: boolean; nextOffset?: number; totalChars: number } {
+  const chars = cachedChars ?? Array.from(text);
   const totalChars = chars.length;
   const start = Math.max(0, Math.min(offset, totalChars));
   // Fast path: remaining slice fits in one page.
@@ -271,9 +271,10 @@ let reviewDiffCacheChars = 0;
 const reviewDiffCoverage = new Map<string, { complete: boolean; totalChars: number; nextExpected?: number }>();
 
 // Raw per-file diffs keyed without offset so paginated tail fetches reuse
-// one `git diff` instead of re-running it per page. Pages stay in
-// `reviewDiffCache` for sharing across the 7-lens fanout.
-const reviewDiffRawCache = new Map<string, string>();
+// one `git diff` instead of re-running it per page. The cached code-point
+// array keeps sequential page fetches O(N + P) instead of O(P x N).
+// Pages stay in `reviewDiffCache` for sharing across the 7-lens fanout.
+const reviewDiffRawCache = new Map<string, { text: string; chars: string[] }>();
 let reviewDiffRawChars = 0;
 
 export function clearReviewDiffCache(): void {
@@ -1126,30 +1127,33 @@ export function registerReviewGitScopeGuard(
         };
       }
       const rawKey = reviewDiffRawCacheKey(cwd, baseline, scopedPath);
-      let diffRaw = reviewDiffRawCache.get(rawKey);
-      if (diffRaw === undefined) {
-        diffRaw = await runReviewGit(
+      let rawEntry = reviewDiffRawCache.get(rawKey);
+      if (rawEntry === undefined) {
+        const fetched = await runReviewGit(
           cwd,
           // Pin text rendering like the inline diff: repo `.gitattributes`
           // (`-diff`, `diff=`, textconv) must not hide per-file content.
           ["--literal-pathspecs", "diff", "--text", "--no-ext-diff", "--no-textconv", baseline, "--", scopedPath],
         );
+        rawEntry = { text: fetched, chars: Array.from(fetched) };
         reviewDiffRawCache.delete(rawKey);
-        reviewDiffRawCache.set(rawKey, diffRaw);
-        reviewDiffRawChars += diffRaw.length;
+        reviewDiffRawCache.set(rawKey, rawEntry);
+        reviewDiffRawChars += fetched.length;
         while (reviewDiffRawCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffRawChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS) {
           const oldest = reviewDiffRawCache.keys().next();
           if (oldest.done) break;
           const oldestRaw = reviewDiffRawCache.get(oldest.value);
           reviewDiffRawCache.delete(oldest.value);
-          if (oldestRaw !== undefined) reviewDiffRawChars -= oldestRaw.length;
+          if (oldestRaw !== undefined) reviewDiffRawChars -= oldestRaw.text.length;
         }
       }
+      const diffRaw = rawEntry.text;
       // Cap the returned per-file text: one generation fans out to 7 lenses
       // that each fetch every file, so an uncapped bundle bloats prompts.
       // A truncated page is partial coverage until the tail page is fetched
       // in sequence from offset 0.
-      const page = paginateReviewDiffText(diffRaw || `(No committed diff for ${scopedPath}.)`, offset);
+      const pageSource = diffRaw || `(No committed diff for ${scopedPath}.)`;
+      const page = paginateReviewDiffText(pageSource, offset, diffRaw ? rawEntry.chars : undefined);
       const { text, truncated } = page;
       markReviewDiffCoverage(scopedPath, truncated, page.totalChars, offset, page.nextOffset);
       reviewDiffCache.delete(cacheKey);
