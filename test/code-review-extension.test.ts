@@ -832,6 +832,36 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.some(({ message }) => message.includes("Partial review_diff coverage") && message.includes("big.txt"))).toBe(true);
   });
 
+  test("clears truncated review_diff coverage between consecutive reviews", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeFileSync(join(repoRoot, "big.txt"), `${"x".repeat(72)}\n`.repeat(1000));
+    runGit(repoRoot, "add", "big.txt");
+    runGit(repoRoot, "commit", "-m", "big");
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const reviewDiff = harness.tools.get("review_diff");
+    if (!reviewDiff) throw new Error("review_diff was not registered.");
+    await reviewDiff.execute("tool-call", { path: "big.txt" }, undefined, undefined, context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.notifications.some(({ message }) => message.includes("Partial review_diff coverage") && message.includes("big.txt"))).toBe(true);
+
+    const settledCount = harness.notifications.length;
+    const completed = harness.appendedStates.at(-1);
+    const nextContext = createReviewContext(repoRoot, harness, completed);
+    const secondPrompt = await startReviewTurn(harness, "code-review", "--full", nextContext);
+    expect(secondPrompt).toContain("Review mode: full");
+    await emitSuccessfulReviewerFanout(harness, nextContext);
+    await completeEveryTodo(harness, nextContext);
+    await finishReviewTurn(harness, nextContext);
+
+    expect(harness.notifications.slice(settledCount).some(({ message }) => message.includes("Partial review_diff coverage"))).toBe(false);
+  });
+
   test("re-runs an unchanged scope when --pr requests new intent", async () => {
     const { repoRoot } = createReviewRepository();
     branchScopeFiles(repoRoot);
