@@ -1061,6 +1061,56 @@ describe("review Git scope guard", () => {
     }
   });
 
+  test("isolates truncated review_diff coverage per file", async () => {
+    const repository = mkdtempSync(join(tmpdir(), "pi-code-review-multifile-"));
+    const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+    const firstPath = "a.txt";
+    const secondPath = "b.txt";
+    try {
+      runGit(["init", "-b", "main"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test User"]);
+      writeFileSync(join(repository, firstPath), "main\n");
+      writeFileSync(join(repository, secondPath), "main\n");
+      runGit(["add", "."]);
+      runGit(["commit", "-m", "main"]);
+      const mainSha = runGit(["rev-parse", "HEAD"]);
+      runGit(["checkout", "-b", "feature"]);
+      writeFileSync(join(repository, firstPath), `${"x".repeat(72)}\n`.repeat(1000));
+      writeFileSync(join(repository, secondPath), `${"y".repeat(72)}\n`.repeat(1000));
+      runGit(["commit", "-am", "feature"]);
+      const headSha = runGit(["rev-parse", "HEAD"]);
+      clearReviewDiffCache();
+      clearReviewDiffCoverage();
+      let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+      const pi = {
+        registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+          if (tool.name === "review_diff") reviewDiff = tool;
+        },
+        on() {},
+      } as unknown as ExtensionAPI;
+      registerReviewGitScopeGuard(pi, () => true, () => ({ repoRoot: repository, mainSha, headSha, changedFiles: [firstPath, secondPath] }));
+      if (!reviewDiff) throw new Error("review_diff was not registered");
+      type Page = { content: Array<{ text: string }>; details: { truncated: boolean; nextOffset?: number; offset: number } };
+      await reviewDiff.execute("tool-call", { path: firstPath }, undefined, undefined, { cwd: repository });
+      await reviewDiff.execute("tool-call", { path: secondPath }, undefined, undefined, { cwd: repository });
+      expect(getReviewDiffIncompleteFiles().sort()).toEqual([firstPath, secondPath]);
+      let current = await reviewDiff.execute("tool-call", { path: firstPath }, undefined, undefined, { cwd: repository }) as Page;
+      let pages = 1;
+      while (current.details.truncated) {
+        const nextOffset = current.details.nextOffset;
+        if (nextOffset === undefined) throw new Error("truncated page is missing nextOffset");
+        current = await reviewDiff.execute("tool-call", { path: firstPath, offset: nextOffset }, undefined, undefined, { cwd: repository }) as Page;
+        pages += 1;
+        expect(pages).toBeLessThanOrEqual(5);
+      }
+      expect(getReviewDiffIncompleteFiles()).toEqual([secondPath]);
+      expect(formatReviewDiffTruncatedDiagnostic(getReviewDiffIncompleteFiles())).toContain(secondPath);
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
   test("blocks only git commit for unstaged fix runs", () => {
     for (const command of [
       "git commit -m fix",
