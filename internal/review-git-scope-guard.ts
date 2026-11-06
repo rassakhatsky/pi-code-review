@@ -1104,6 +1104,14 @@ export function registerReviewGitScopeGuard(
         throw new Error(`Invalid review_diff offset: ${String(rawOffset)}`);
       }
       const cacheKey = reviewDiffCacheKey(cwd, baseline, scopedPath, offset);
+      // Fail closed on gaps: a non-zero offset that is neither a retry nor the
+      // expected next page would silently skip the middle (tool says done,
+      // coverage stays incomplete). Throw the expected offset instead so the
+      // pager retries the correct page. Head re-fetches (offset 0) always pass.
+      const coverage = reviewDiffCoverage.get(scopedPath);
+      if (!coverage?.complete && offset !== 0 && offset !== coverage?.nextExpected && !reviewDiffCache.has(cacheKey)) {
+        throw new Error(`Invalid review_diff offset: expected ${coverage?.nextExpected ?? 0}`);
+      }
       const cached = reviewDiffCache.get(cacheKey);
       if (cached !== undefined) {
         // Refresh insertion order so hot paths survive eviction (LRU, not FIFO).

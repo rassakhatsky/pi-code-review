@@ -798,9 +798,14 @@ describe("review Git scope guard", () => {
       } as unknown as ExtensionAPI;
       registerReviewGitScopeGuard(pi, () => true, () => ({ repoRoot: repository, mainSha, headSha, changedFiles: [changedPath] }));
       if (!reviewDiff) throw new Error("review_diff was not registered");
-      const tailOnly = await reviewDiff.execute("tool-call", { path: changedPath, offset: 30_000 }, undefined, undefined, { cwd: repository }) as { details: { truncated: boolean } };
-      expect(tailOnly.details.truncated).toBe(false);
-      expect(getReviewDiffIncompleteFiles()).toContain(changedPath);
+      let tailError: unknown;
+      try {
+        await reviewDiff.execute("tool-call", { path: changedPath, offset: 30_000 }, undefined, undefined, { cwd: repository });
+      } catch (caught) {
+        tailError = caught;
+      }
+      expect(String(tailError)).toContain("Invalid review_diff offset: expected 0");
+      expect(getReviewDiffIncompleteFiles()).toEqual([]);
     } finally {
       rmSync(repository, { recursive: true, force: true });
     }
@@ -833,10 +838,15 @@ describe("review Git scope guard", () => {
       } as unknown as ExtensionAPI;
       registerReviewGitScopeGuard(pi, () => true, () => ({ repoRoot: repository, mainSha, headSha, changedFiles: [changedPath] }));
       if (!reviewDiff) throw new Error("review_diff was not registered");
-      const first = await reviewDiff.execute("tool-call", { path: changedPath }, undefined, undefined, { cwd: repository }) as { details: { truncated: boolean; totalChars: number } };
+      const first = await reviewDiff.execute("tool-call", { path: changedPath }, undefined, undefined, { cwd: repository }) as { details: { truncated: boolean; totalChars: number; nextOffset?: number } };
       expect(first.details.truncated).toBe(true);
-      const overshoot = await reviewDiff.execute("tool-call", { path: changedPath, offset: first.details.totalChars }, undefined, undefined, { cwd: repository }) as { details: { truncated: boolean } };
-      expect(overshoot.details.truncated).toBe(false);
+      let overshootError: unknown;
+      try {
+        await reviewDiff.execute("tool-call", { path: changedPath, offset: first.details.totalChars }, undefined, undefined, { cwd: repository });
+      } catch (caught) {
+        overshootError = caught;
+      }
+      expect(String(overshootError)).toContain(`Invalid review_diff offset: expected ${first.details.nextOffset ?? 30_000}`);
       expect(getReviewDiffIncompleteFiles()).toContain(changedPath);
     } finally {
       rmSync(repository, { recursive: true, force: true });
