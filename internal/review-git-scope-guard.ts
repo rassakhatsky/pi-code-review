@@ -249,7 +249,7 @@ function paginateReviewDiffText(text: string, offset: number, cachedChars?: read
   const chars = cachedChars ?? Array.from(text);
   const totalChars = chars.length;
   if (offset !== 0 && offset >= totalChars) {
-    throw new Error(`Invalid review_diff offset: expected ${totalChars}`);
+    throw new Error(`Invalid review_diff offset: out of range (total ${totalChars})`);
   }
   const start = Math.max(0, offset);
   // Fast path: remaining slice fits in one page.
