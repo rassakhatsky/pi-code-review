@@ -304,7 +304,18 @@ function markReviewDiffCoverage(path: string, truncated: boolean, totalChars: nu
   if (prev?.complete) return;
   if (truncated) {
     if (offset === 0) {
-      reviewDiffCoverage.set(path, { complete: false, totalChars, ...(nextOffset !== undefined ? { nextExpected: nextOffset } : {}) });
+      // Parallel lenses re-fetch the head while another lens is mid-chain:
+      // never regress a larger nextExpected back to the first page.
+      const prevExpected = prev?.nextExpected;
+      const mergedNext = nextOffset === undefined
+        ? prevExpected
+        : prevExpected === undefined || !prev || prev.totalChars !== totalChars
+          ? nextOffset
+          : Math.max(prevExpected, nextOffset);
+      if (!prev || prev.totalChars !== totalChars || prevExpected === undefined || (nextOffset !== undefined && mergedNext !== prevExpected)) {
+        reviewDiffCoverage.set(path, { complete: false, totalChars, ...(mergedNext !== undefined ? { nextExpected: mergedNext } : {}) });
+      }
+      // Else head re-fetch behind an in-flight chain: keep waiting.
     } else if (prev && prev.nextExpected !== undefined && offset === prev.nextExpected) {
       reviewDiffCoverage.set(path, { complete: false, totalChars, ...(nextOffset !== undefined ? { nextExpected: nextOffset } : {}) });
     } else if (!prev) {

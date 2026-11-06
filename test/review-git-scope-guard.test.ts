@@ -771,6 +771,51 @@ describe("review Git scope guard", () => {
     }
   });
 
+  test("keeps review_diff coverage cursor across parallel head re-fetches", async () => {
+    const repository = mkdtempSync(join(tmpdir(), "pi-code-review-headrefetch-"));
+    const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+    const changedPath = "big.txt";
+    try {
+      runGit(["init", "-b", "main"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test User"]);
+      writeFileSync(join(repository, changedPath), "main\n");
+      runGit(["add", changedPath]);
+      runGit(["commit", "-m", "main"]);
+      const mainSha = runGit(["rev-parse", "HEAD"]);
+      runGit(["checkout", "-b", "feature"]);
+      writeFileSync(join(repository, changedPath), `${"x".repeat(72)}\n`.repeat(1000));
+      runGit(["commit", "-am", "feature"]);
+      const headSha = runGit(["rev-parse", "HEAD"]);
+      clearReviewDiffCache();
+      clearReviewDiffCoverage();
+      let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+      const pi = {
+        registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+          if (tool.name === "review_diff") reviewDiff = tool;
+        },
+        on() {},
+      } as unknown as ExtensionAPI;
+      registerReviewGitScopeGuard(pi, () => true, () => ({ repoRoot: repository, mainSha, headSha, changedFiles: [changedPath] }));
+      if (!reviewDiff) throw new Error("review_diff was not registered");
+      type Page = { content: Array<{ text: string }>; details: { truncated: boolean; nextOffset?: number; totalChars: number; offset: number } };
+      const head = await reviewDiff.execute("tool-call", { path: changedPath }, undefined, undefined, { cwd: repository }) as Page;
+      expect(head.details.truncated).toBe(true);
+      expect(head.details.nextOffset).toBe(30_000);
+      const second = await reviewDiff.execute("tool-call", { path: changedPath, offset: 30_000 }, undefined, undefined, { cwd: repository }) as Page;
+      expect(second.details.truncated).toBe(true);
+      expect(second.details.nextOffset).toBe(60_000);
+      // Parallel lens re-fetches the head while another lens is mid-chain.
+      const headRefetch = await reviewDiff.execute("tool-call", { path: changedPath }, undefined, undefined, { cwd: repository }) as Page;
+      expect(headRefetch.details.truncated).toBe(true);
+      const tail = await reviewDiff.execute("tool-call", { path: changedPath, offset: 60_000 }, undefined, undefined, { cwd: repository }) as Page;
+      expect(tail.details.truncated).toBe(false);
+      expect(getReviewDiffIncompleteFiles()).not.toContain(changedPath);
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
   test("leaves tail-only review_diff coverage incomplete until the head is fetched", async () => {
     const repository = mkdtempSync(join(tmpdir(), "pi-code-review-tailonly-"));
     const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
