@@ -828,7 +828,7 @@ describe("review Git scope guard", () => {
     }
   });
 
-  test("leaves tail-only review_diff coverage incomplete until the head is fetched", async () => {
+  test("rejects tail-only review_diff fetch before the head is fetched", async () => {
     const repository = mkdtempSync(join(tmpdir(), "pi-code-review-tailonly-"));
     const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
     const changedPath = "med.txt";
