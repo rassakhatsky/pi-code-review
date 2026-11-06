@@ -835,6 +835,23 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       ).state;
     }
 
+    // Partial review_diff coverage is fail-closed even when the fanout
+    // validated: a truncated tail means the tail was never reviewed, so a
+    // complete outcome would misreport blind-spot coverage and let the
+    // unchanged-diff skip and --fix treat it as fully reviewed.
+    if (reviewValidatedForegroundFanout && reviewTurnActive) {
+      const truncatedDiagnostic = diagnostics.find((diagnostic) =>
+        diagnostic.startsWith("Partial review_diff coverage"),
+      );
+      if (truncatedDiagnostic !== undefined) {
+        nextState = recordReviewTodoFailure(
+          nextState,
+          "validate",
+          `Reviewer coverage incomplete: ${truncatedDiagnostic}`,
+        ).state;
+      }
+    }
+
     return nextState;
   };
 
