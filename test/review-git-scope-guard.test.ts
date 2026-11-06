@@ -752,6 +752,8 @@ describe("review Git scope guard", () => {
       expect(getReviewDiffIncompleteFiles()).toContain(changedPath);
       let current = first as { content: Array<{ text: string }>; details: { truncated: boolean; nextOffset?: number; totalChars: number; offset: number } };
       let combined = first.content[0]?.text ?? "";
+      const pageTexts: string[] = [first.content[0]?.text ?? ""];
+      const pageOffsets: number[] = [first.details.offset];
       let pages = 1;
       while (current.details.truncated) {
         const nextOffset = current.details.nextOffset;
@@ -759,6 +761,8 @@ describe("review Git scope guard", () => {
         const next = await reviewDiff.execute("tool-call", { path: changedPath, offset: nextOffset }, undefined, undefined, { cwd: repository }) as { content: Array<{ text: string }>; details: { truncated: boolean; nextOffset?: number; totalChars: number; offset: number } };
         pages += 1;
         combined += next.content[0]?.text ?? "";
+        pageTexts.push(next.content[0]?.text ?? "");
+        pageOffsets.push(next.details.offset);
         current = next;
         expect(pages).toBeLessThanOrEqual(5);
       }
@@ -766,6 +770,14 @@ describe("review Git scope guard", () => {
       expect(current.details.truncated).toBe(false);
       expect(getReviewDiffIncompleteFiles()).not.toContain(changedPath);
       expect(combined.length).toBeGreaterThan(30_000);
+      const rawDiff = execFileSync("git", ["diff", "--text", "--no-ext-diff", "--no-textconv", `${mainSha}...${headSha}`, "--", changedPath], { cwd: repository, encoding: "utf8" }) as unknown as string;
+      const stripPage = (page: string) =>
+        page
+          .replace(/^…continued from char \d+ of \d+ — /, "")
+          .replace(/\n…truncated, \d+ bytes total — partial coverage: fetch next page with offset \d+$/, "");
+      expect(pageTexts.map(stripPage).join("")).toBe(rawDiff);
+      expect(current.details.totalChars).toBe(Array.from(rawDiff).length);
+      expect(pageOffsets).toEqual([0, 30_000, 60_000]);
     } finally {
       rmSync(repository, { recursive: true, force: true });
     }
