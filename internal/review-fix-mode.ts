@@ -28,6 +28,15 @@ const execFileAsync = promisify(execFile);
 const MAX_FIX_REPORT_CHARS = 8_000;
 const MAX_FIX_OVERVIEW_CHARS = 2_000;
 
+// Truncated review_diff coverage settles as `incomplete` with the partial
+// coverage signal on the validate row. Those reviews stay unfixable even
+// though other incomplete states are fixable: the tail was never reviewed,
+// so applying fixes would mutate the tree from a partial report.
+const REVIEW_DIFF_TRUNCATED_SIGNAL = "Partial review_diff coverage";
+function isTruncationIncompleteReview(state: ReviewTodoState): boolean {
+  return state.items.some((item) => item.detail?.includes(REVIEW_DIFF_TRUNCATED_SIGNAL) ?? false);
+}
+
 export function extractFixReportOverview(report: string): string | undefined {
   // Fix mode keeps tail findings; prepend the short Code overview section so
   // the fixer still sees what changed without the full head cost. Accept the
@@ -169,6 +178,10 @@ export async function runReviewFixMode(
     : undefined;
   if (!completed?.scope) {
     ctx.ui.notify("No completed review to fix; run /code-review first.", "warning");
+    return;
+  }
+  if (completed.outcome !== "complete" && isTruncationIncompleteReview(completed)) {
+    ctx.ui.notify("Last review has incomplete diff coverage (truncated review_diff tail was never fetched); rerun /code-review with full coverage before --fix.", "warning");
     return;
   }
   if (completed.outcome !== "complete") {
