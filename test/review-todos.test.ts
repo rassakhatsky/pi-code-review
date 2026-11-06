@@ -94,6 +94,16 @@ describe("review todo persistence", () => {
     expect(restoreReviewTodoState(contextWithState(withReviewer))).toEqual(withReviewer);
   });
 
+  test("rejects malformed reviewer intent", () => {
+    const state = createReviewTodoState("full", undefined, scope, 123);
+    for (const reviewer of ["yes", 1, null, {}]) {
+      const result = restoreReviewTodoStateResult(contextWithState({ ...state, reviewIntent: { nits: false, deep: false, reviewer } }));
+      expect(result.kind).toBe("corrupt");
+    }
+    const withFalse = { ...state, reviewIntent: { nits: false, deep: false, reviewer: false as const } };
+    expect(restoreReviewTodoState(contextWithState(withFalse))).toEqual({ ...withFalse, reviewIntent: { nits: false, deep: false } });
+  });
+
   test("rejects malformed findings counts", () => {
     const state = createReviewTodoState("full", undefined, scope, 123);
     for (const findingsCount of [-1, 1.5, "3", null]) {
