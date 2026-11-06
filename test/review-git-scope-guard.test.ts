@@ -749,10 +749,22 @@ describe("review Git scope guard", () => {
       expect(first.details.nextOffset).toBe(30_000);
       expect(first.details.offset).toBe(0);
       expect(getReviewDiffIncompleteFiles()).toContain(changedPath);
-      const second = await reviewDiff.execute("tool-call", { path: changedPath, offset: first.details.nextOffset }, undefined, undefined, { cwd: repository }) as { content: Array<{ text: string }>; details: { truncated: boolean; totalChars: number } };
-      expect(second.details.truncated).toBe(false);
+      let current = first as { content: Array<{ text: string }>; details: { truncated: boolean; nextOffset?: number; totalChars: number; offset: number } };
+      let combined = first.content[0]?.text ?? "";
+      let pages = 1;
+      while (current.details.truncated) {
+        const nextOffset = current.details.nextOffset;
+        if (nextOffset === undefined) throw new Error("truncated page is missing nextOffset");
+        const next = await reviewDiff.execute("tool-call", { path: changedPath, offset: nextOffset }, undefined, undefined, { cwd: repository }) as { content: Array<{ text: string }>; details: { truncated: boolean; nextOffset?: number; totalChars: number; offset: number } };
+        pages += 1;
+        combined += next.content[0]?.text ?? "";
+        current = next;
+        expect(pages).toBeLessThanOrEqual(5);
+      }
+      expect(pages).toBe(3);
+      expect(current.details.truncated).toBe(false);
       expect(getReviewDiffIncompleteFiles()).not.toContain(changedPath);
-      expect(`${first.content[0]?.text ?? ""}${second.content[0]?.text ?? ""}`.length).toBeGreaterThan(30_000);
+      expect(combined.length).toBeGreaterThan(30_000);
     } finally {
       rmSync(repository, { recursive: true, force: true });
     }
