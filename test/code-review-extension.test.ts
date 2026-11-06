@@ -813,6 +813,25 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.appendedStates.at(-1)?.reviewIntent).toEqual({ nits: false, deep: false, reviewer: true });
   });
 
+  test("surfaces partial review_diff coverage at settlement instead of a clean review", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeFileSync(join(repoRoot, "big.txt"), `${"x".repeat(72)}\n`.repeat(1000));
+    runGit(repoRoot, "add", "big.txt");
+    runGit(repoRoot, "commit", "-m", "big");
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const reviewDiff = harness.tools.get("review_diff");
+    if (!reviewDiff) throw new Error("review_diff was not registered.");
+    await reviewDiff.execute("tool-call", { path: "big.txt" }, undefined, undefined, context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.notifications.some(({ message }) => message.includes("Partial review_diff coverage") && message.includes("big.txt"))).toBe(true);
+  });
+
   test("re-runs an unchanged scope when --pr requests new intent", async () => {
     const { repoRoot } = createReviewRepository();
     branchScopeFiles(repoRoot);
