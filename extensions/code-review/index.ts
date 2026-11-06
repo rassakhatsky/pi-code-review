@@ -16,7 +16,7 @@ import {
 } from "../../internal/review-agent-assets.js";
 export { sweepReviewAgentTempFiles, writeReviewAgentAssetIfChanged };
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { clearReviewDiffCoverage, getReviewDiffIncompleteFiles, registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
+import { clearReviewDiffCoverage, formatReviewDiffTruncatedDiagnostic, getReviewDiffIncompleteFiles, registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
 import {
   buildReviewMessage,
   COMMAND_MARKER,
@@ -778,9 +778,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
   const reviewCoverageDiagnostics = () => {
     const incomplete = getReviewDiffIncompleteFiles();
-    const truncatedDiagnostic = incomplete.length > 0
-      ? `Partial review_diff coverage: ${incomplete.length} file(s) truncated before the tail was fetched (${incomplete.slice(0, 5).join(", ")}${incomplete.length > 5 ? ", …" : ""}); fetch remaining pages via offset/nextOffset until truncated is false`
-      : undefined;
+    const truncatedDiagnostic = formatReviewDiffTruncatedDiagnostic(incomplete);
     const diagnostics = [
       reviewUnsupportedAsyncDiagnostic,
       reviewToolFailureDiagnostic,

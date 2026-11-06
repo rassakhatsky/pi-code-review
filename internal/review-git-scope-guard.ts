@@ -292,6 +292,11 @@ export function getReviewDiffIncompleteFiles(): string[] {
   return [...reviewDiffCoverage.entries()].filter(([, v]) => !v.complete).map(([k]) => k);
 }
 
+export function formatReviewDiffTruncatedDiagnostic(incomplete: string[]): string | undefined {
+  if (incomplete.length === 0) return undefined;
+  return `Partial review_diff coverage: ${incomplete.length} file(s) truncated before the tail was fetched (${incomplete.slice(0, 5).join(", ")}${incomplete.length > 5 ? ", …" : ""}); fetch remaining pages via offset/nextOffset until truncated is false`;
+}
+
 function markReviewDiffCoverage(path: string, truncated: boolean, totalChars: number, offset: number, nextOffset?: number): void {
   const prev = reviewDiffCoverage.get(path);
   // Already fully reviewed under the pinned baseline; keep complete.

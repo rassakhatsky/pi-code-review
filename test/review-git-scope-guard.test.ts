@@ -7,6 +7,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   clearReviewDiffCache,
   clearReviewDiffCoverage,
+  formatReviewDiffTruncatedDiagnostic,
   getReviewDiffIncompleteFiles,
   normalizeReviewDiffPath,
   registerReviewGitScopeGuard,
@@ -837,6 +838,54 @@ describe("review Git scope guard", () => {
       const overshoot = await reviewDiff.execute("tool-call", { path: changedPath, offset: first.details.totalChars }, undefined, undefined, { cwd: repository }) as { details: { truncated: boolean } };
       expect(overshoot.details.truncated).toBe(false);
       expect(getReviewDiffIncompleteFiles()).toContain(changedPath);
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
+  test("formats the truncated review_diff settlement diagnostic", () => {
+    expect(formatReviewDiffTruncatedDiagnostic([])).toBeUndefined();
+    expect(formatReviewDiffTruncatedDiagnostic(["big.txt"])).toContain("Partial review_diff coverage: 1 file(s)");
+    expect(formatReviewDiffTruncatedDiagnostic(["big.txt"])).toContain("big.txt");
+    expect(formatReviewDiffTruncatedDiagnostic(["big.txt"])).toContain("offset/nextOffset");
+    const many = ["a", "b", "c", "d", "e", "f"];
+    expect(formatReviewDiffTruncatedDiagnostic(many)).toContain("6 file(s)");
+    expect(formatReviewDiffTruncatedDiagnostic(many)).toContain("…");
+  });
+
+  test("clears truncated review_diff coverage on reset", async () => {
+    const repository = mkdtempSync(join(tmpdir(), "pi-code-review-clear-"));
+    const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+    const changedPath = "big.txt";
+    try {
+      runGit(["init", "-b", "main"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test User"]);
+      writeFileSync(join(repository, changedPath), "main\n");
+      runGit(["add", changedPath]);
+      runGit(["commit", "-m", "main"]);
+      const mainSha = runGit(["rev-parse", "HEAD"]);
+      runGit(["checkout", "-b", "feature"]);
+      writeFileSync(join(repository, changedPath), `${"x".repeat(72)}\n`.repeat(1000));
+      runGit(["commit", "-am", "feature"]);
+      const headSha = runGit(["rev-parse", "HEAD"]);
+      clearReviewDiffCache();
+      clearReviewDiffCoverage();
+      let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+      const pi = {
+        registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+          if (tool.name === "review_diff") reviewDiff = tool;
+        },
+        on() {},
+      } as unknown as ExtensionAPI;
+      registerReviewGitScopeGuard(pi, () => true, () => ({ repoRoot: repository, mainSha, headSha, changedFiles: [changedPath] }));
+      if (!reviewDiff) throw new Error("review_diff was not registered");
+      await reviewDiff.execute("tool-call", { path: changedPath }, undefined, undefined, { cwd: repository });
+      expect(getReviewDiffIncompleteFiles()).toContain(changedPath);
+      expect(formatReviewDiffTruncatedDiagnostic(getReviewDiffIncompleteFiles())).toContain(changedPath);
+      clearReviewDiffCoverage();
+      expect(getReviewDiffIncompleteFiles()).toEqual([]);
+      expect(formatReviewDiffTruncatedDiagnostic(getReviewDiffIncompleteFiles())).toBeUndefined();
     } finally {
       rmSync(repository, { recursive: true, force: true });
     }
