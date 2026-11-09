@@ -124,7 +124,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   if (fixReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || onlyAgent !== undefined || prNumber !== undefined)) {
     return {
       kind: "error",
-      message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --only <agent>, or --pr <n>; run it alone after a completed review.",
+      message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --only <agent>, or --pr <n>; run it alone after a completed or incomplete review with a published report.",
     };
   }
   if (quickReview && deepReview) {
