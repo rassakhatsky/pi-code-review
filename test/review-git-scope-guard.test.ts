@@ -954,6 +954,57 @@ describe("review Git scope guard", () => {
     }
   });
 
+  test("rejects a skipped intermediate review_diff page", async () => {
+    const repository = mkdtempSync(join(tmpdir(), "pi-code-review-pageskip-"));
+    const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+    const changedPath = "big.txt";
+    try {
+      runGit(["init", "-b", "main"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test User"]);
+      writeFileSync(join(repository, changedPath), "main\n");
+      runGit(["add", changedPath]);
+      runGit(["commit", "-m", "main"]);
+      const mainSha = runGit(["rev-parse", "HEAD"]);
+      runGit(["checkout", "-b", "feature"]);
+      writeFileSync(join(repository, changedPath), `${"x".repeat(72)}\n`.repeat(1000));
+      runGit(["commit", "-am", "feature"]);
+      const headSha = runGit(["rev-parse", "HEAD"]);
+      clearReviewDiffCache();
+      clearReviewDiffCoverage();
+      let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+      const pi = {
+        registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+          if (tool.name === "review_diff") reviewDiff = tool;
+        },
+        on() {},
+      } as unknown as ExtensionAPI;
+      registerReviewGitScopeGuard(pi, () => true, () => ({ repoRoot: repository, mainSha, headSha, changedFiles: [changedPath] }));
+      if (!reviewDiff) throw new Error("review_diff was not registered");
+      const first = await reviewDiff.execute("tool-call", { path: changedPath }, undefined, undefined, { cwd: repository }) as { details: { truncated: boolean; nextOffset?: number } };
+      expect(first.details.truncated).toBe(true);
+      expect(first.details.nextOffset).toBe(30_000);
+      // Skipping the middle page (offset 30000) straight to 60000 must fail
+      // closed instead of silently dropping the middle 30KB.
+      let gapError: unknown;
+      try {
+        await reviewDiff.execute("tool-call", { path: changedPath, offset: 60_000 }, undefined, undefined, { cwd: repository });
+      } catch (caught) {
+        gapError = caught;
+      }
+      expect(String(gapError)).toContain("Invalid review_diff offset: expected 30000");
+      expect(getReviewDiffIncompleteFiles()).toContain(changedPath);
+      // The expected middle page still completes the chain afterwards.
+      const middle = await reviewDiff.execute("tool-call", { path: changedPath, offset: 30_000 }, undefined, undefined, { cwd: repository }) as { details: { truncated: boolean; nextOffset?: number } };
+      expect(middle.details.truncated).toBe(true);
+      const tail = await reviewDiff.execute("tool-call", { path: changedPath, offset: middle.details.nextOffset }, undefined, undefined, { cwd: repository }) as { details: { truncated: boolean } };
+      expect(tail.details.truncated).toBe(false);
+      expect(getReviewDiffIncompleteFiles()).not.toContain(changedPath);
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
   test("formats the truncated review_diff settlement diagnostic", () => {
     expect(formatReviewDiffTruncatedDiagnostic([])).toBeUndefined();
     expect(formatReviewDiffTruncatedDiagnostic(["big.txt"])).toContain("Partial review_diff coverage: 1 file(s)");
