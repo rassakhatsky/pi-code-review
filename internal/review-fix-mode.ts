@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveRepoRootAsync } from "./review-git-exclude.js";
+import { REVIEW_DIFF_TRUNCATED_SIGNAL } from "./review-git-scope-guard.js";
 import { isRecord, REVIEW_TODO_ENTRY, type ReviewTodoState } from "./review-todos.js";
 import { sanitizeReviewPathForPrompt, truncateTextByCodePoints } from "./review-text.js";
 import {
@@ -27,6 +28,14 @@ const execFileAsync = promisify(execFile);
 // does not guess fixes from the checklist alone.
 const MAX_FIX_REPORT_CHARS = 8_000;
 const MAX_FIX_OVERVIEW_CHARS = 2_000;
+
+// Truncated review_diff coverage settles as `incomplete` with the partial
+// coverage signal on the validate row. Those reviews stay unfixable even
+// though other incomplete states are fixable: the tail was never reviewed,
+// so applying fixes would mutate the tree from a partial report.
+function isTruncationIncompleteReview(state: ReviewTodoState): boolean {
+  return state.items.some((item) => item.detail?.includes(REVIEW_DIFF_TRUNCATED_SIGNAL) ?? false);
+}
 
 export function extractFixReportOverview(report: string): string | undefined {
   // Fix mode keeps tail findings; prepend the short Code overview section so
@@ -163,13 +172,20 @@ export async function runReviewFixMode(
 ): Promise<void> {
   const completed = state
     && !state.active
-    && state.outcome === "complete"
+    && (state.outcome === "complete" || state.outcome === "incomplete")
     && state.scope
     ? state
     : undefined;
   if (!completed?.scope) {
     ctx.ui.notify("No completed review to fix; run /code-review first.", "warning");
     return;
+  }
+  if (completed.outcome !== "complete" && isTruncationIncompleteReview(completed)) {
+    ctx.ui.notify("Last review has incomplete diff coverage (truncated review_diff tail was never fetched); rerun /code-review with full coverage before --fix.", "warning");
+    return;
+  }
+  if (completed.outcome !== "complete") {
+    ctx.ui.notify("Last review ended incomplete; applying validated fixes from the published report.", "warning");
   }
   const fixScope = completed.scope;
   // The report describes the pinned review HEAD. Refuse to fix when

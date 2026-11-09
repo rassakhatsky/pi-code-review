@@ -368,6 +368,121 @@ describe("review fix mode baseline guard", () => {
     }
   });
 
+  test("applies validated fixes from an incomplete terminal review with a published report", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
+      const state: ReviewTodoState = {
+        ...completedState({
+          repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+        }),
+        outcome: "incomplete",
+      };
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: state },
+        ],
+      };
+      await runReviewFixMode(pi as never, ctx as never, state);
+      expect(sent).toHaveLength(1);
+      expect(notifications.some((n) => n.message.includes("ended incomplete"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses truncation-incomplete review even with a published report", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
+      const state: ReviewTodoState = {
+        ...completedState({
+          repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+        }),
+        outcome: "incomplete",
+        items: [{
+          id: "validate",
+          label: "Deduplicate and validate candidate findings",
+          status: "blocked",
+          detail: "Reviewer coverage incomplete: Partial review_diff coverage: 1 file(s) truncated before the tail was fetched (big.txt); fetch remaining pages via offset/nextOffset until truncated is false",
+        }],
+      };
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: state },
+        ],
+      };
+      await runReviewFixMode(pi as never, ctx as never, state);
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("incomplete diff coverage"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses incomplete review when HEAD moved since review", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
+      const state: ReviewTodoState = {
+        ...completedState({
+          repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+        }),
+        outcome: "incomplete",
+      };
+      writeFileSync(join(root, "extra.txt"), "extra\n");
+      git("add", "extra.txt");
+      git("commit", "-m", "extra");
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: state },
+        ],
+      };
+      await runReviewFixMode(pi as never, ctx as never, state);
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("HEAD moved"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses incomplete review without a published report", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const state: ReviewTodoState = {
+        ...completedState({
+          repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+        }),
+        outcome: "incomplete",
+        findingsCount: 1,
+      };
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      await runReviewFixMode(pi as never, ctx as never, state);
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("No published review report"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("stays silent through the callback when refusing", async () => {
     const { root, git } = initRepo();
     try {

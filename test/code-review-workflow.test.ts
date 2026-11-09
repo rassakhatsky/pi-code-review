@@ -110,6 +110,16 @@ describe("code review workflow delegation", () => {
     expect(workflow).toContain("Validation pass for each unique issue");
   });
 
+  test("supports --reviewer author comments after the report", () => {
+    expect(workflow).toContain("$REVIEWER_MODE_DIRECTIVE");
+    expect(workflow).toContain("Comments for the author (reviewer mode only)");
+  });
+
+  test("instructs paginated review_diff until truncated is false", () => {
+    expect(workflow).toContain("follow paginated pages until `truncated` is false");
+    expect(workflow).toContain("offset`/`nextOffset");
+  });
+
   test("defines nothing about fix mode in the review workflow prompt", () => {
     // Fix turns are dispatched as plain user messages, so the workflow prompt is never injected for them.
     expect(workflow).not.toContain("Fix mode (--fix)");

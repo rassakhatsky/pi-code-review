@@ -16,7 +16,7 @@ import {
 } from "../../internal/review-agent-assets.js";
 export { sweepReviewAgentTempFiles, writeReviewAgentAssetIfChanged };
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
+import { REVIEW_DIFF_TRUNCATED_SIGNAL, clearReviewDiffCoverage, formatReviewDiffTruncatedDiagnostic, getReviewDiffIncompleteFiles, registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
 import {
   buildReviewMessage,
   COMMAND_MARKER,
@@ -123,6 +123,10 @@ function loadReviewWorkflowPrompt(): string {
   return cachedReviewWorkflowPrompt;
 }
 const FULL_REVIEW_SELECTION = "full";
+
+const REVIEWER_MODE_OFF =
+  'Reviewer-comment mode is disabled for this review: do not emit a "Comments for the author" section.';
+const REVIEWER_MODE_ON = 'Reviewer-comment mode is enabled for this review (--reviewer): after publishing the report, append a "Comments for the author" section exactly as the reviewer-mode subsection below specifies; omit it when Findings is empty.';
 
 const REVIEW_AGENT_META = {
   "code-reviewer": {
@@ -320,6 +324,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   let reviewTurnActive = false;
   let reviewNitsEnabled = false;
   let reviewDeepEnabled = false;
+  let reviewReviewerEnabled = false;
   let pendingReviewPrompt: {
     generation: string;
     inputObserved: boolean;
@@ -409,7 +414,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         : "Nitpicks are disabled for this review: do not emit any `nitpick (non-blocking)` comment. If a style preference is unusually useful, precise, and local, report it as `suggestion (non-blocking)` instead, or drop it.")
       .replaceAll("$DEEP_MODE_DIRECTIVE", reviewDeepEnabled
         ? "Deep mode is enabled for this review (--deep): for each candidate finding, run a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it."
-        : "Deep mode is disabled for this review: run a bounded history lookup only when a candidate finding's origin in the committed diff is genuinely ambiguous.");
+        : "Deep mode is disabled for this review: run a bounded history lookup only when a candidate finding's origin in the committed diff is genuinely ambiguous.")
+      .replaceAll("$REVIEWER_MODE_DIRECTIVE", reviewReviewerEnabled ? REVIEWER_MODE_ON : REVIEWER_MODE_OFF);
   };
 
   const captureReviewScope = (
@@ -484,7 +490,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
     if (mode === "full" && !fullReview && prNumber === undefined && !reviewNitsEnabled && !reviewDeepEnabled && previousCompleted?.scope) {
       const previousScope = previousCompleted.scope;
-      const currentIntent = { nits: reviewNitsEnabled, deep: reviewDeepEnabled };
+      const currentIntent = { nits: reviewNitsEnabled, deep: reviewDeepEnabled, reviewer: reviewReviewerEnabled };
       // A prior run under different intent flags never satisfies a plain re-review.
       const intentMatches = reviewIntentMatches(previousCompleted.reviewIntent, currentIntent);
       if (intentMatches && reviewScopeIdentity(previousScope) === reviewScopeIdentity(scope)) {
@@ -539,6 +545,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       reviewIntent: {
         nits: reviewNitsEnabled,
         deep: reviewDeepEnabled,
+        ...(reviewReviewerEnabled ? { reviewer: true } : {}),
         ...(prNumber !== undefined ? { prNumber } : {}),
       },
     };
@@ -734,8 +741,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     reviewTurnActive = false;
     reviewNitsEnabled = false;
     reviewDeepEnabled = false;
+    reviewReviewerEnabled = false;
     reviewScopeGuardActive = false;
     activeReviewScope = undefined;
+    clearReviewDiffCoverage();
     restoreReviewTools();
   };
 
@@ -754,6 +763,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   const beginReviewTodo = (ctx: ExtensionContext, state: ReviewTodoState) => {
     if (reviewIsInProgress()) throw new Error("Cannot start a review while another review is in progress.");
     if (!activeReviewScope) throw new Error("Cannot start a review without a resolved scope.");
+    clearReviewDiffCoverage();
     reviewWorkflowRetryCount = 0;
     setReviewTodoState(ctx, state);
     try {
@@ -766,8 +776,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     }
   };
 
+  const truncatedDiagnosticFrom = (diagnostics: readonly string[]): string | undefined =>
+    diagnostics.find((diagnostic) => diagnostic.startsWith(REVIEW_DIFF_TRUNCATED_SIGNAL));
+
   const reviewCoverageDiagnostics = () => {
+    const incomplete = getReviewDiffIncompleteFiles();
+    const truncatedDiagnostic = formatReviewDiffTruncatedDiagnostic(incomplete);
     const diagnostics = [
+      truncatedDiagnostic,
       reviewUnsupportedAsyncDiagnostic,
       reviewToolFailureDiagnostic,
       reviewSubagentResultDiagnostic,
@@ -801,25 +817,48 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       ).state;
     }
 
-    if (!reviewValidatedForegroundFanout && unmappedFailureKeys.length > 0) {
-      nextState = recordReviewTodoFailure(
-        nextState,
-        "validate",
-        `Reviewer coverage failed for unmapped receipt(s): ${unmappedFailureKeys.join(", ")}.`,
-      ).state;
-    }
-
     // A result without a validated workflow envelope is an aggregate coverage
     // problem, not evidence that every reviewer failed. This branch records only
     // the aggregate diagnostic on the validation row; mapped failed receipts are
     // handled above and may block their individual reviewer rows, while other
-    // reviewer rows remain untouched.
-    if (!reviewValidatedForegroundFanout && reviewTurnActive && diagnostics.length > 0) {
-      nextState = recordReviewTodoFailure(
-        nextState,
-        "validate",
-        `Reviewer coverage incomplete: ${diagnostics.join("; ")}`,
-      ).state;
+    // reviewer rows remain untouched. The unmapped-receipt note folds into the
+    // same single validate write: a second validate write would be discarded
+    // by recordReviewTodoFailure once the row is blocked, silently dropping
+    // the truncated-coverage signal and letting --fix proceed on a partial
+    // report. Truncated coverage sorts first so the 500-char detail cap
+    // cannot amputate the fail-closed signal.
+    if (!reviewValidatedForegroundFanout && reviewTurnActive) {
+      const aggregateDiagnostics = [
+        truncatedDiagnosticFrom(diagnostics),
+        ...diagnostics.filter((diagnostic) => diagnostic !== truncatedDiagnosticFrom(diagnostics)),
+        ...(unmappedFailureKeys.length > 0
+          ? [`Reviewer coverage failed for unmapped receipt(s): ${unmappedFailureKeys.join(", ")}.`]
+          : []),
+      ].filter((diagnostic): diagnostic is string => typeof diagnostic === "string" && diagnostic.length > 0);
+      if (aggregateDiagnostics.length > 0) {
+        nextState = recordReviewTodoFailure(
+          nextState,
+          "validate",
+          `Reviewer coverage incomplete: ${aggregateDiagnostics.join("; ")}`,
+        ).state;
+      }
+    }
+
+    // Partial review_diff coverage is fail-closed even when the fanout
+    // validated: a truncated tail means the tail was never reviewed, so a
+    // complete outcome would misreport blind-spot coverage and let the
+    // unchanged-diff skip and --fix treat it as fully reviewed. Gate on the
+    // coverage signal itself; the diagnostic string is display-only.
+    if (reviewValidatedForegroundFanout && reviewTurnActive && getReviewDiffIncompleteFiles().length > 0) {
+      const truncatedDiagnostic = truncatedDiagnosticFrom(diagnostics)
+        ?? formatReviewDiffTruncatedDiagnostic(getReviewDiffIncompleteFiles());
+      if (truncatedDiagnostic !== undefined) {
+        nextState = recordReviewTodoFailure(
+          nextState,
+          "validate",
+          `Reviewer coverage incomplete: ${truncatedDiagnostic}`,
+        ).state;
+      }
     }
 
     return nextState;
@@ -1482,6 +1521,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "  --deep         Full reviewer set plus per-finding history lookups",
     "  --full         Force a whole-diff re-review even when the diff is unchanged",
     "  --nits         Include nitpick (non-blocking) feedback; dropped by default",
+    "  --reviewer     Append compact per-issue comments for the PR author (location, issue, how to check; fix line only when self-contained)",
     "  --pr <n>       Add PR #n title/body as author-intent context (uses gh)",
     "  --fix          Apply fixes from the last completed review; run alone",
     "  --help         Show this help",
@@ -1494,6 +1534,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "  /code-review --quick --nits",
     "  /code-review --only silent-failure-hunter",
     "  /code-review --pr 123",
+    "  /code-review --reviewer",
     "  /code-review --fix",
   ].join("\n");
 
@@ -1511,7 +1552,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, deepReview, fixReview, prNumber, mode, agent } = parsed;
+        const { fullReview, nitsReview, reviewerReview, deepReview, fixReview, prNumber, mode, agent } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1522,6 +1563,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         if (notifyIfReviewIsInProgress(ctx)) return;
         reviewNitsEnabled = nitsReview;
         reviewDeepEnabled = deepReview;
+        reviewReviewerEnabled = reviewerReview;
 
         if (fixReview) {
           await runReviewFixMode(pi, ctx, reviewTodoState, (unstaged) => {

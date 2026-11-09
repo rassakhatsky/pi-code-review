@@ -12,6 +12,7 @@ import {
   restoreReviewTodoState,
   restoreReviewTodoStateResult,
   reviewFindingsCount,
+  reviewIntentMatches,
   REVIEW_AGENT_NAMES,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
@@ -77,6 +78,30 @@ describe("review todo persistence", () => {
     const counted = { ...state, findingsCount: 3 };
 
     expect(restoreReviewTodoState(contextWithState(counted))).toEqual(counted);
+  });
+
+  test("matches review intent including the reviewer flag", () => {
+    expect(reviewIntentMatches({ nits: false, deep: false, reviewer: true }, { nits: false, deep: false, reviewer: false })).toBe(false);
+    expect(reviewIntentMatches({ nits: false, deep: false, reviewer: true }, { nits: false, deep: false })).toBe(false);
+    expect(reviewIntentMatches({ nits: false, deep: false }, { nits: false, deep: false })).toBe(true);
+    expect(reviewIntentMatches({ nits: false, deep: false, reviewer: false }, { nits: false, deep: false })).toBe(true);
+    expect(reviewIntentMatches(undefined, undefined)).toBe(true);
+  });
+
+  test("restore round-trips the reviewer intent flag", () => {
+    const state = createReviewTodoState("full", undefined, scope, 123);
+    const withReviewer = { ...state, reviewIntent: { nits: false, deep: false, reviewer: true as const } };
+    expect(restoreReviewTodoState(contextWithState(withReviewer))).toEqual(withReviewer);
+  });
+
+  test("rejects malformed reviewer intent", () => {
+    const state = createReviewTodoState("full", undefined, scope, 123);
+    for (const reviewer of ["yes", 1, null, {}]) {
+      const result = restoreReviewTodoStateResult(contextWithState({ ...state, reviewIntent: { nits: false, deep: false, reviewer } }));
+      expect(result.kind).toBe("corrupt");
+    }
+    const withFalse = { ...state, reviewIntent: { nits: false, deep: false, reviewer: false as const } };
+    expect(restoreReviewTodoState(contextWithState(withFalse))).toEqual({ ...withFalse, reviewIntent: { nits: false, deep: false } });
   });
 
   test("rejects malformed findings counts", () => {

@@ -41,6 +41,25 @@ describe("review command args", () => {
     );
   });
 
+  test("parses --reviewer alone and in combination", () => {
+    expect(parseReviewCommandArgs("--reviewer")).toEqual(
+      expect.objectContaining({ kind: "run", reviewerReview: true }),
+    );
+    for (const args of ["--reviewer --quick", "--reviewer --deep", "--reviewer --full", "--reviewer --nits", "--reviewer --pr 123", "--reviewer --only code-reviewer"]) {
+      expect(parseReviewCommandArgs(args)).toEqual(
+        expect.objectContaining({ kind: "run", reviewerReview: true }),
+      );
+    }
+  });
+
+  test("rejects --fix with --reviewer and names it in errors", () => {
+    expect(parseReviewCommandArgs("--fix --reviewer").kind).toBe("error");
+    const fixError = parseReviewCommandArgs("--fix --reviewer");
+    if (fixError.kind === "error") expect(fixError.message).toContain("--reviewer");
+    const unknownError = parseReviewCommandArgs("--bogus");
+    if (unknownError.kind === "error") expect(unknownError.message).toContain("--reviewer");
+  });
+
   test("rejects incompatible flag combinations", () => {
     expect(parseReviewCommandArgs("--fix --quick").kind).toBe("error");
     expect(parseReviewCommandArgs("--fix --pr 1").kind).toBe("error");
