@@ -84,4 +84,15 @@ describe("review prompt truncated stat", () => {
     expect(out).toContain("Diff delivery: per-file via review_diff (over 120000 bytes total, 30KB pages");
     expect(out).toContain("(stat skipped: 10 files beyond first 50 out of scope)");
   });
+
+  test("a per-file scope instructs pagination until truncated is false", () => {
+    const perFile: ReviewScope = {
+      ...scope,
+      committedDiff: undefined,
+      committedDiffBytes: 120_001,
+    };
+    const out = formatReviewScope(perFile, "0123456789abcdef");
+    expect(out).toContain("follow paginated pages until details.truncated is false");
+    expect(out).toContain("offset/nextOffset");
+  });
 });
