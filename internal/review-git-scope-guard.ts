@@ -275,12 +275,15 @@ const reviewDiffCoverage = new Map<string, { complete: boolean; totalChars: numb
 // Pages stay in `reviewDiffCache` for sharing across the 7-lens fanout.
 const reviewDiffRawCache = new Map<string, { text: string; chars: string[] }>();
 let reviewDiffRawChars = 0;
+// In-flight raw diffs so 7 parallel lenses share one `git diff` on a cold cache.
+const reviewDiffRawInflight = new Map<string, Promise<{ text: string; chars: string[] }>>();
 
 export function clearReviewDiffCache(): void {
   reviewDiffCache.clear();
   reviewDiffCacheChars = 0;
   reviewDiffRawCache.clear();
   reviewDiffRawChars = 0;
+  reviewDiffRawInflight.clear();
   reviewDiffCoverage.clear();
 }
 
@@ -1141,23 +1144,37 @@ export function registerReviewGitScopeGuard(
       const rawKey = reviewDiffRawCacheKey(cwd, baseline, scopedPath);
       let rawEntry = reviewDiffRawCache.get(rawKey);
       if (rawEntry === undefined) {
-        const fetched = await runReviewGit(
-          cwd,
-          // Pin text rendering like the inline diff: repo `.gitattributes`
-          // (`-diff`, `diff=`, textconv) must not hide per-file content.
-          ["--literal-pathspecs", "diff", "--text", "--no-ext-diff", "--no-textconv", baseline, "--", scopedPath],
-        );
-        rawEntry = { text: fetched, chars: Array.from(fetched) };
-        reviewDiffRawCache.delete(rawKey);
-        reviewDiffRawCache.set(rawKey, rawEntry);
-        reviewDiffRawChars += fetched.length;
-        // shortcut: a single oversize entry exceeds the cap; keep the most-recent so tail pages reuse one git diff instead of re-running per page.
-        while (reviewDiffRawCache.size > 1 && (reviewDiffRawCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffRawChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS)) {
-          const oldest = reviewDiffRawCache.keys().next();
-          if (oldest.done) break;
-          const oldestRaw = reviewDiffRawCache.get(oldest.value);
-          reviewDiffRawCache.delete(oldest.value);
-          if (oldestRaw !== undefined) reviewDiffRawChars -= oldestRaw.text.length;
+        let inflight = reviewDiffRawInflight.get(rawKey);
+        if (inflight === undefined) {
+          inflight = (async () => {
+            const fetched = await runReviewGit(
+              cwd,
+              // Pin text rendering like the inline diff: repo `.gitattributes`
+              // (`-diff`, `diff=`, textconv) must not hide per-file content.
+              ["--literal-pathspecs", "diff", "--text", "--no-ext-diff", "--no-textconv", baseline, "--", scopedPath],
+            );
+            const entry = { text: fetched, chars: Array.from(fetched) };
+            reviewDiffRawCache.delete(rawKey);
+            reviewDiffRawCache.set(rawKey, entry);
+            reviewDiffRawChars += fetched.length;
+            // shortcut: a single oversize entry exceeds the cap; keep the most-recent so tail pages reuse one git diff instead of re-running per page.
+            while (reviewDiffRawCache.size > 1 && (reviewDiffRawCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffRawChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS)) {
+              const oldest = reviewDiffRawCache.keys().next();
+              if (oldest.done) break;
+              const oldestRaw = reviewDiffRawCache.get(oldest.value);
+              reviewDiffRawCache.delete(oldest.value);
+              if (oldestRaw !== undefined) reviewDiffRawChars -= oldestRaw.text.length;
+            }
+            return entry;
+          })();
+          reviewDiffRawInflight.set(rawKey, inflight);
+          try {
+            rawEntry = await inflight;
+          } finally {
+            reviewDiffRawInflight.delete(rawKey);
+          }
+        } else {
+          rawEntry = await inflight;
         }
       }
       const diffRaw = rawEntry.text;
