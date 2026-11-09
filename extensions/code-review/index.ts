@@ -16,7 +16,7 @@ import {
 } from "../../internal/review-agent-assets.js";
 export { sweepReviewAgentTempFiles, writeReviewAgentAssetIfChanged };
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { clearReviewDiffCoverage, formatReviewDiffTruncatedDiagnostic, getReviewDiffIncompleteFiles, registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
+import { REVIEW_DIFF_TRUNCATED_SIGNAL, clearReviewDiffCoverage, formatReviewDiffTruncatedDiagnostic, getReviewDiffIncompleteFiles, registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
 import {
   buildReviewMessage,
   COMMAND_MARKER,
@@ -776,14 +776,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     }
   };
 
+  const truncatedDiagnosticFrom = (diagnostics: readonly string[]): string | undefined =>
+    diagnostics.find((diagnostic) => diagnostic.startsWith(REVIEW_DIFF_TRUNCATED_SIGNAL));
+
   const reviewCoverageDiagnostics = () => {
     const incomplete = getReviewDiffIncompleteFiles();
     const truncatedDiagnostic = formatReviewDiffTruncatedDiagnostic(incomplete);
     const diagnostics = [
+      truncatedDiagnostic,
       reviewUnsupportedAsyncDiagnostic,
       reviewToolFailureDiagnostic,
       reviewSubagentResultDiagnostic,
-      truncatedDiagnostic,
       !reviewValidatedForegroundFanout ? reviewConcurrentSubagentDiagnostic : undefined,
     ].filter((diagnostic): diagnostic is string => typeof diagnostic === "string" && diagnostic.length > 0);
     if (!reviewValidatedForegroundFanout && diagnostics.length === 0) {
@@ -814,25 +817,31 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       ).state;
     }
 
-    if (!reviewValidatedForegroundFanout && unmappedFailureKeys.length > 0) {
-      nextState = recordReviewTodoFailure(
-        nextState,
-        "validate",
-        `Reviewer coverage failed for unmapped receipt(s): ${unmappedFailureKeys.join(", ")}.`,
-      ).state;
-    }
-
     // A result without a validated workflow envelope is an aggregate coverage
     // problem, not evidence that every reviewer failed. This branch records only
     // the aggregate diagnostic on the validation row; mapped failed receipts are
     // handled above and may block their individual reviewer rows, while other
-    // reviewer rows remain untouched.
-    if (!reviewValidatedForegroundFanout && reviewTurnActive && diagnostics.length > 0) {
-      nextState = recordReviewTodoFailure(
-        nextState,
-        "validate",
-        `Reviewer coverage incomplete: ${diagnostics.join("; ")}`,
-      ).state;
+    // reviewer rows remain untouched. The unmapped-receipt note folds into the
+    // same single validate write: a second validate write would be discarded
+    // by recordReviewTodoFailure once the row is blocked, silently dropping
+    // the truncated-coverage signal and letting --fix proceed on a partial
+    // report. Truncated coverage sorts first so the 500-char detail cap
+    // cannot amputate the fail-closed signal.
+    if (!reviewValidatedForegroundFanout && reviewTurnActive) {
+      const aggregateDiagnostics = [
+        truncatedDiagnosticFrom(diagnostics),
+        ...diagnostics.filter((diagnostic) => diagnostic !== truncatedDiagnosticFrom(diagnostics)),
+        ...(unmappedFailureKeys.length > 0
+          ? [`Reviewer coverage failed for unmapped receipt(s): ${unmappedFailureKeys.join(", ")}.`]
+          : []),
+      ].filter((diagnostic): diagnostic is string => typeof diagnostic === "string" && diagnostic.length > 0);
+      if (aggregateDiagnostics.length > 0) {
+        nextState = recordReviewTodoFailure(
+          nextState,
+          "validate",
+          `Reviewer coverage incomplete: ${aggregateDiagnostics.join("; ")}`,
+        ).state;
+      }
     }
 
     // Partial review_diff coverage is fail-closed even when the fanout
@@ -841,9 +850,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     // unchanged-diff skip and --fix treat it as fully reviewed. Gate on the
     // coverage signal itself; the diagnostic string is display-only.
     if (reviewValidatedForegroundFanout && reviewTurnActive && getReviewDiffIncompleteFiles().length > 0) {
-      const truncatedDiagnostic = diagnostics.find((diagnostic) =>
-        diagnostic.startsWith("Partial review_diff coverage"),
-      ) ?? formatReviewDiffTruncatedDiagnostic(getReviewDiffIncompleteFiles());
+      const truncatedDiagnostic = truncatedDiagnosticFrom(diagnostics)
+        ?? formatReviewDiffTruncatedDiagnostic(getReviewDiffIncompleteFiles());
       if (truncatedDiagnostic !== undefined) {
         nextState = recordReviewTodoFailure(
           nextState,
