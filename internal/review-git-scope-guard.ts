@@ -263,10 +263,6 @@ function paginateReviewDiffText(text: string, offset: number, cachedChars?: read
   return { text: `${prefix}${page}\n…truncated, ${Buffer.byteLength(text, "utf8")} bytes total — partial coverage: fetch next page with offset ${nextOffset}`, truncated: true, nextOffset, totalChars };
 }
 
-export function truncateReviewDiffText(text: string): { text: string; truncated: boolean } {
-  const page = paginateReviewDiffText(text, 0);
-  return { text: page.text, truncated: page.truncated };
-}
 const reviewDiffCache = new Map<string, { text: string; truncated: boolean; nextOffset?: number; totalChars: number }>();
 let reviewDiffCacheChars = 0;
 // Coverage signal consumed at settlement: files that returned truncated:true
