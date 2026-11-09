@@ -837,6 +837,29 @@ describe("code review extension foreground lifecycle", () => {
     expect(validate?.detail).toContain("Reviewer coverage incomplete");
   });
 
+  test("folds truncated coverage into unvalidated aggregate instead of clean review", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeFileSync(join(repoRoot, "big.txt"), `${"x".repeat(72)}\n`.repeat(1000));
+    runGit(repoRoot, "add", "big.txt");
+    runGit(repoRoot, "commit", "-m", "big");
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const reviewDiff = harness.tools.get("review_diff");
+    if (!reviewDiff) throw new Error("review_diff was not registered.");
+    await reviewDiff.execute("tool-call", { path: "big.txt" }, undefined, undefined, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.notifications.some(({ message }) => message.includes("Partial review_diff coverage") && message.includes("big.txt"))).toBe(true);
+    const settled = harness.appendedStates.at(-1);
+    expect(settled?.outcome).toBe("incomplete");
+    const validate = settled?.items.find((item) => item.id === "validate");
+    expect(validate?.status).toBe("blocked");
+    expect(validate?.detail?.startsWith("Reviewer coverage incomplete: Partial review_diff coverage")).toBe(true);
+  });
+
   test("clears truncated review_diff coverage between consecutive reviews", async () => {
     const { repoRoot } = createReviewRepository();
     writeFileSync(join(repoRoot, "big.txt"), `${"x".repeat(72)}\n`.repeat(1000));
