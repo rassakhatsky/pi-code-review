@@ -9,6 +9,7 @@ export type ParsedReviewCommand =
     kind: "run";
     fullReview: boolean;
     nitsReview: boolean;
+    reviewerReview: boolean;
     quickReview: boolean;
     deepReview: boolean;
     fixReview: boolean;
@@ -24,6 +25,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   let hasHelp = false;
   let fullReview = false;
   let nitsReview = false;
+  let reviewerReview = false;
   let quickReview = false;
   let deepReview = false;
   let fixReview = false;
@@ -43,6 +45,10 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     }
     if (token === "--nits") {
       nitsReview = true;
+      continue;
+    }
+    if (token === "--reviewer") {
+      reviewerReview = true;
       continue;
     }
     if (token === "--quick") {
@@ -111,14 +117,14 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   if (unknownTokens.length > 0) {
     return {
       kind: "error",
-      message: "/code-review accepts only --quick, --deep, --full, --nits, --fix, --pr <n>, --only <agent>, and --help; it reviews the current branch against local main.",
+      message: "/code-review accepts only --quick, --deep, --full, --nits, --reviewer, --fix, --pr <n>, --only <agent>, and --help; it reviews the current branch against local main.",
     };
   }
   if (hasHelp) return { kind: "help" };
-  if (fixReview && (quickReview || deepReview || fullReview || nitsReview || onlyAgent !== undefined || prNumber !== undefined)) {
+  if (fixReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || onlyAgent !== undefined || prNumber !== undefined)) {
     return {
       kind: "error",
-      message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --only <agent>, or --pr <n>; run it alone after a completed review.",
+      message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --only <agent>, or --pr <n>; run it alone after a completed or incomplete review with a published report.",
     };
   }
   if (quickReview && deepReview) {
@@ -161,5 +167,5 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     mode = "single";
     agent = "code-reviewer";
   }
-  return { kind: "run", fullReview, nitsReview, quickReview, deepReview, fixReview, prNumber, mode, agent };
+  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, prNumber, mode, agent };
 }

@@ -31,6 +31,7 @@ export interface ReviewTodoScope {
 export interface ReviewIntent {
   nits: boolean;
   deep: boolean;
+  reviewer?: boolean;
   prNumber?: number;
 }
 
@@ -606,10 +607,13 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
     if (!isRecord(intent) || typeof intent.nits !== "boolean" || typeof intent.deep !== "boolean") return undefined;
     const hasPr = Object.prototype.hasOwnProperty.call(intent, "prNumber");
     if (hasPr && (!Number.isInteger(intent.prNumber) || (intent.prNumber as number) < 1)) return undefined;
+    const hasReviewer = Object.prototype.hasOwnProperty.call(intent, "reviewer");
+    if (hasReviewer && typeof intent.reviewer !== "boolean") return undefined;
     reviewIntent = {
       nits: intent.nits,
       deep: intent.deep,
       ...(typeof intent.prNumber === "number" ? { prNumber: intent.prNumber as number } : {}),
+      ...(intent.reviewer === true ? { reviewer: true } : {}),
     };
   }
 
@@ -648,6 +652,7 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
 export function reviewIntentMatches(a?: ReviewIntent, b?: ReviewIntent): boolean {
   return (a?.nits ?? false) === (b?.nits ?? false)
     && (a?.deep ?? false) === (b?.deep ?? false)
+    && (a?.reviewer ?? false) === (b?.reviewer ?? false)
     && (a?.prNumber ?? undefined) === (b?.prNumber ?? undefined);
 }
 
