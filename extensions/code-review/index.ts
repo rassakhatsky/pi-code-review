@@ -1594,15 +1594,43 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
         const setupThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
         let setupBranch: string | undefined;
+        let detachedHead = false;
         try {
           // Async so slow local git never freezes the TUI event loop.
           const { stdout } = await execFileAsync("git", ["branch", "--show-current"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 });
-          setupBranch = stdout.trim() || undefined;
+          const branch = stdout.trim();
+          if (branch) setupBranch = branch;
+          else detachedHead = true;
         } catch (error) {
           setupBranch = undefined;
           ctx.ui.notify(`Could not determine current branch (${error instanceof Error ? error.message : String(error)}); running model setup with defaults.`, "warning");
         }
-        if (setupBranch === undefined || setupBranch !== "main") {
+        // Early exits before model-setup prompts so doomed runs never ask
+        // questions first; prepareReview re-validates the same cases
+        // authoritatively for the full scope.
+        if (detachedHead) {
+          ctx.ui.notify("Cannot review a detached HEAD; check out a topic branch first.", "error");
+          return;
+        }
+        if (setupBranch === "main") {
+          ctx.ui.notify("Cannot review the local main branch; check out a topic branch first.", "error");
+          return;
+        }
+        try {
+          // Cheap empty-diff probe; exit 0 means empty, 1 means changes.
+          // Anything else defers to prepareReview for the authoritative report.
+          await execFileAsync("git", ["diff", "--quiet", "main...HEAD"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 });
+          ctx.ui.notify("Cannot start code review because the committed main...HEAD diff is empty.", "error");
+          return;
+        } catch (error) {
+          // Exit 1 means differences exist, so the review proceeds. Any
+          // other failure defers to prepareReview for the authoritative report.
+          const code = (error as { code?: unknown }).code;
+          if (code !== 1 && code !== undefined) {
+            ctx.ui.notify(`Could not check the committed diff (${error instanceof Error ? error.message : String(error)}); continuing with full scope validation.`, "warning");
+          }
+        }
+        {
           const setupTiers: readonly ReviewAgentTier[] = mode === "single"
             ? [REVIEW_AGENT_SPECS.find((spec) => spec.name === agent)?.tier ?? "reviewer"]
             : ["reviewer", "light"];

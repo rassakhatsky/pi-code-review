@@ -4931,30 +4931,69 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("rejects main and empty committed scopes before dispatch", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const envKeys = [
+      "PI_REVIEW_MODEL",
+      "PI_REVIEW_THINKING",
+      "PI_REVIEW_MODEL_REVIEWER",
+      "PI_REVIEW_MODEL_LIGHT",
+      "PI_REVIEW_THINKING_REVIEWER",
+      "PI_REVIEW_THINKING_LIGHT",
+    ];
+    const savedEnv: Record<string, string | undefined> = {};
+    for (const key of envKeys) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    try {
+      const { repoRoot } = createReviewRepository();
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const baseContext = createReviewContext(repoRoot, harness);
+      let promptCount = 0;
+      const context = {
+        ...baseContext,
+        hasUI: true,
+        ui: {
+          ...baseContext.ui,
+          select: async () => {
+            promptCount += 1;
+            return undefined;
+          },
+          confirm: async () => {
+            promptCount += 1;
+            return false;
+          },
+        },
+      } as unknown as ExtensionContext;
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
 
-    runGit(repoRoot, "switch", "main");
-    await command.handler("", context);
-    expect(harness.sentMessages).toHaveLength(0);
-    expect(harness.notifications.at(-1)?.message).toContain("local main branch");
+      runGit(repoRoot, "switch", "main");
+      await command.handler("", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.notifications.at(-1)?.message).toContain("local main branch");
 
-    runGit(repoRoot, "switch", "review-b");
-    runGit(repoRoot, "switch", "--detach", "HEAD");
-    await command.handler("", context);
-    expect(harness.sentMessages).toHaveLength(0);
-    expect(harness.appendedStates).toHaveLength(0);
-    expect(harness.activeTools()).toEqual(["bash"]);
-    expect(harness.notifications.at(-1)?.message).toContain("detached HEAD");
+      runGit(repoRoot, "switch", "review-b");
+      runGit(repoRoot, "switch", "--detach", "HEAD");
+      await command.handler("", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.appendedStates).toHaveLength(0);
+      expect(harness.activeTools()).toEqual(["bash"]);
+      expect(harness.notifications.at(-1)?.message).toContain("detached HEAD");
 
-    runGit(repoRoot, "switch", "main");
-    runGit(repoRoot, "switch", "-c", "empty-review");
-    await command.handler("", context);
-    expect(harness.sentMessages).toHaveLength(0);
-    expect(harness.notifications.at(-1)?.message).toContain("diff is empty");
+      runGit(repoRoot, "switch", "main");
+      runGit(repoRoot, "switch", "-c", "empty-review");
+      await command.handler("", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.notifications.at(-1)?.message).toContain("diff is empty");
+
+      // Doomed runs must fail before model-setup prompts, not after them.
+      expect(promptCount).toBe(0);
+    } finally {
+      for (const key of envKeys) {
+        if (savedEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedEnv[key];
+      }
+    }
   });
 
   test("retries a failed terminal checklist append before starting another review", async () => {
