@@ -1,0 +1,198 @@
+import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runReviewReviewerMode } from "../internal/review-reviewer-mode.ts";
+import type { ReviewTodoState } from "../internal/review-todos.ts";
+
+function initRepo() {
+  const root = mkdtempSync(join(tmpdir(), "pi-reviewer-mode-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  git("init", "-b", "main");
+  git("config", "user.name", "Pi Code Review Test");
+  git("config", "user.email", "pi-code-review-test@example.com");
+  writeFileSync(join(root, "base.txt"), "base\n");
+  git("add", "base.txt");
+  git("commit", "-m", "base");
+  git("switch", "-c", "topic");
+  writeFileSync(join(root, "topic.txt"), "topic\n");
+  git("add", "topic.txt");
+  git("commit", "-m", "topic");
+  return { root, git };
+}
+
+function harness() {
+  const notifications: Array<{ message: string; level: string }> = [];
+  const sent: string[] = [];
+  const pi = { sendUserMessage: (message: string) => { sent.push(message); } };
+  const ctx = {
+    cwd: "",
+    hasUI: false,
+    ui: {
+      notify: (message: string, level: string) => { notifications.push({ message, level }); },
+      select: async () => undefined,
+      input: async () => undefined,
+      confirm: async () => false,
+    },
+    sessionManager: { getBranch: () => [] },
+  };
+  return { pi, ctx, notifications, sent };
+}
+
+function completedState(scope: ReviewTodoState["scope"]): ReviewTodoState {
+  return {
+    version: 1,
+    active: false,
+    mode: "full",
+    scope: scope!,
+    items: [],
+    startedAt: 1,
+    updatedAt: 1,
+    completedAt: 1,
+    outcome: "complete",
+    findingsCount: 1,
+  };
+}
+
+function stateWithReport(root: string, headSha: string, mainSha: string, report: string, findingsCount = 1) {
+  const state = {
+    ...completedState({
+      repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+    }),
+    findingsCount,
+  };
+  const sessionManager = {
+    getBranch: () => [
+      { type: "message", message: { role: "assistant", content: report } },
+      { type: "custom", customType: "pi-code-review/todos", data: state },
+    ],
+  };
+  return { state, sessionManager };
+}
+
+describe("review reviewer mode", () => {
+  test("refuses without a completed review", async () => {
+    const { pi, ctx, notifications, sent } = harness();
+    expect(await runReviewReviewerMode(pi as never, ctx as never, undefined)).toBe(false);
+    expect(sent).toHaveLength(0);
+    expect(notifications.some((n) => n.message.includes("No completed review"))).toBe(true);
+  });
+
+  test("falls through to a fresh review when HEAD moved since review", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      writeFileSync(join(root, "extra.txt"), "extra\n");
+      git("add", "extra.txt");
+      git("commit", "-m", "extra");
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, completedState({
+        repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+      }))).toBe(false);
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("HEAD moved") && n.message.includes("fresh review"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("falls through to a fresh review without a published report", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, completedState({
+        repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+      }))).toBe(false);
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("No published review report") && n.message.includes("fresh review"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("reports nothing to comment when Findings is zero", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\nNo issues found.\n";
+      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 0);
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, state)).toBe(true);
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("nothing to comment"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("reports when comments already exist", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n\n## Comments for the author\n#### topic.txt:L1\nLeak here.\n";
+      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 1);
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, state)).toBe(true);
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("already includes"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("dispatches reviewer comments from the last report", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak in topic.txt\n";
+      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 1);
+      const { pi, ctx, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, state)).toBe(true);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("Comments for the author");
+      expect(sent[0]).toContain("fix the leak");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("warns but proceeds when the review ended incomplete", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak in topic.txt\n";
+      const { state } = stateWithReport(root, headSha, mainSha, report, 1);
+      const incomplete = { ...state, outcome: "incomplete" as const };
+      const sessionWithIncomplete = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: incomplete },
+        ],
+      };
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionWithIncomplete;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, incomplete)).toBe(true);
+      expect(sent).toHaveLength(1);
+      expect(notifications.some((n) => n.message.includes("ended incomplete"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

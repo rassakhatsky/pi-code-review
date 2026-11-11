@@ -432,6 +432,22 @@ describe("code review extension foreground lifecycle", () => {
     expect(prompt).not.toContain("BEGIN NEW COMMITS DIFF");
   });
 
+  test("bare --reviewer after a published report generates comments without re-running reviewers", async () => {
+    const { repoRoot } = createReviewRepository();
+    const completed = completedScopeState(repoRoot, 1);
+    const harness = createExtensionHarness(completed);
+    const report = "## Findings\n1. issue (blocking): fix the leak in b.txt\n";
+    const context = createReviewContext(repoRoot, harness, completed, () => true, [report]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--reviewer", context);
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("Generate reviewer comments");
+    expect(harness.sentMessages[0]).toContain("fix the leak");
+  });
+
   test("re-runs an unchanged scope when --nits, --deep, or --reviewer requests new intent", async () => {
     for (const args of ["--nits", "--deep", "--reviewer"]) {
       const { repoRoot } = createReviewRepository();
