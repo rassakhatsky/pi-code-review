@@ -106,6 +106,10 @@ export async function runReviewReviewerMode(
     );
   }
   const effectiveFindingsCount = textFindingsCount ?? completed.findingsCount;
+  if (effectiveFindingsCount === undefined) {
+    ctx.ui.notify("Review report Findings count could not be parsed; running a fresh review with comments instead.", "warning");
+    return false;
+  }
   if (effectiveFindingsCount === 0) {
     ctx.ui.notify("Last review reported no findings; nothing to comment on.", "info");
     return true;
