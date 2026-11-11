@@ -448,6 +448,36 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("fix the leak");
   });
 
+  test("bare --reviewer with zero Findings reports nothing without a fresh review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const completed = completedScopeState(repoRoot, 0);
+    const harness = createExtensionHarness(completed);
+    const report = "## Findings\nNo issues found.\n";
+    const context = createReviewContext(repoRoot, harness, completed, () => true, [report]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--reviewer", context);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some((n) => n.message.includes("nothing to comment"))).toBe(true);
+  });
+
+  test("bare --reviewer with existing Comments reports nothing without a fresh review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const completed = completedScopeState(repoRoot, 1);
+    const harness = createExtensionHarness(completed);
+    const report = "## Findings\n1. issue (blocking): fix the leak in b.txt\n\n## Comments for the author\n#### b.txt:L1\nLeak here.\n";
+    const context = createReviewContext(repoRoot, harness, completed, () => true, [report]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--reviewer", context);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some((n) => n.message.includes("already includes"))).toBe(true);
+  });
+
   test("bare --reviewer with a moved HEAD falls through to a fresh review", async () => {
     const { repoRoot } = createReviewRepository();
     const completed = completedScopeState(repoRoot, 1);
