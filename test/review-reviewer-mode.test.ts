@@ -171,6 +171,51 @@ describe("review reviewer mode", () => {
     }
   });
 
+  test("truncates large reports to Findings-only with comments trailer", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const findingBlock = (i: number) => `${i}. issue (blocking): fix leak ${i} in topic.txt ${"x".repeat(400)}\n`;
+      let findings = "";
+      for (let i = 1; i <= 30; i++) findings += findingBlock(i);
+      const optional = `## Optional feedback\n1. suggestion (non-blocking): optional polish ${"y".repeat(400)}\n`;
+      const report = `## Findings\n${findings}\n${optional}`;
+      expect(Array.from(report).length).toBeGreaterThan(8000);
+      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 30);
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, state)).toBe(true);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).not.toContain("left unapplied");
+      expect(sent[0]).toContain("no comments generated for omitted entries");
+      expect(sent[0]).not.toContain("optional polish");
+      expect(notifications.some((n) => n.message.includes("finding entries"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("falls through when a large report has no parseable Findings count", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = `## Findings\n${"z".repeat(9000)}\n`;
+      expect(Array.from(report).length).toBeGreaterThan(8000);
+      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 1);
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, state)).toBe(false);
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("could not be parsed") && n.message.includes("fresh review"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("warns but proceeds when the review ended incomplete", async () => {
     const { root, git } = initRepo();
     try {
