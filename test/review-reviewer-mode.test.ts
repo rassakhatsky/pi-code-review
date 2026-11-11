@@ -366,6 +366,35 @@ describe("review reviewer mode", () => {
     }
   });
 
+  test("refuses to comment from a truncation-incomplete review", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak in topic.txt\n";
+      const { state } = stateWithReport(root, headSha, mainSha, report, 1);
+      const truncated = {
+        ...state,
+        outcome: "incomplete" as const,
+        items: [{ id: "validate", label: "Deduplicate and validate candidate findings", status: "blocked" as const, detail: "Partial review_diff coverage: 1 file(s) truncated before the tail was fetched (topic.txt)" }],
+      };
+      const sessionWithTruncated = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: truncated },
+        ],
+      };
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionWithTruncated;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, truncated)).toBe(false);
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("incomplete diff coverage") && n.message.includes("fresh review"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("warns but proceeds when the review ended incomplete", async () => {
     const { root, git } = initRepo();
     try {
