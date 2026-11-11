@@ -329,6 +329,43 @@ describe("review reviewer mode", () => {
     }
   });
 
+  test("returns handled when reviewer dispatch throws synchronously", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak in topic.txt\n";
+      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 1);
+      const { ctx, notifications } = harness();
+      const throwingPi = { sendUserMessage: () => { throw new Error("boom"); } };
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+      expect(await runReviewReviewerMode(throwingPi as never, ctx as never, state)).toBe(true);
+      expect(notifications.some((n) => n.message.includes("Unable to start reviewer comments"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("notifies when reviewer dispatch rejects asynchronously", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak in topic.txt\n";
+      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 1);
+      const { ctx, notifications } = harness();
+      const rejectingPi = { sendUserMessage: () => Promise.reject(new Error("async boom")) };
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+      expect(await runReviewReviewerMode(rejectingPi as never, ctx as never, state)).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(notifications.some((n) => n.message.includes("Reviewer comment dispatch failed"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("warns but proceeds when the review ended incomplete", async () => {
     const { root, git } = initRepo();
     try {
