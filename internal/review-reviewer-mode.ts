@@ -115,13 +115,31 @@ export async function runReviewReviewerMode(
     return true;
   }
   let reviewerReport = lastReport;
+  let reviewerOmissionNote: string | undefined;
   if (Array.from(lastReport).length > MAX_REVIEWER_REPORT_CHARS) {
     const truncated = buildTruncatedFixReport(lastReport);
-    reviewerReport = truncated.text;
-    ctx.ui.notify(
-      `Review report exceeds ${MAX_REVIEWER_REPORT_CHARS} chars; the reviewer prompt keeps the Code overview plus ${truncated.keptEntries} finding entries.`,
-      "warning",
+    // buildTruncatedFixReport is fix-oriented; reword its trailer for comments.
+    reviewerReport = truncated.text.replace(
+      "report each as left unapplied with its subject",
+      "no comments generated for omitted entries",
     );
+    if (truncated.unparsed) {
+      ctx.ui.notify(
+        `Review report exceeds ${MAX_REVIEWER_REPORT_CHARS} chars and its entries could not be parsed; the reviewer prompt keeps head plus tail with the Code overview when present.`,
+        "warning",
+      );
+      reviewerOmissionNote =
+        "Note: the report exceeded the length cap and its entries could not be parsed; comments cover only the kept head plus tail and may miss Findings.";
+    } else {
+      const totalKept = truncated.keptEntries + truncated.omittedEntries;
+      ctx.ui.notify(
+        `Review report exceeds ${MAX_REVIEWER_REPORT_CHARS} chars; the reviewer prompt keeps the Code overview plus ${truncated.keptEntries} of ${totalKept} finding entries.`,
+        "warning",
+      );
+      if (truncated.omittedEntries > 0) {
+        reviewerOmissionNote = `Note: ${truncated.omittedEntries} of ${totalKept} report entries were omitted for length; no comments generated for omitted entries.`;
+      }
+    }
   }
   const reviewerMessage = [
     "[pi-code-review] Generate reviewer comments.",
@@ -130,6 +148,7 @@ export async function runReviewReviewerMode(
     `Changed files: ${reviewerScope.changedFiles.map((file) => sanitizeReviewPathForPrompt(file)).join(", ")}${reviewerScope.changedFilesTruncated ? ` (+${reviewerScope.changedFilesTruncated} more files beyond the reviewed scope)` : ""}.`,
     "Last published review report (authoritative; generate comments only from its Findings):",
     reviewerReport,
+    ...(reviewerOmissionNote ? [reviewerOmissionNote] : []),
     "Emit only a `## Comments for the author` section for each Finding that is an `issue` or `todo` comment (blocking and non-blocking; never suggestions, nitpicks, or notes), preserving the report ordering (blocking first), in this exact shape:",
     "`#### path/file.ext:Lstart` on its own line, then one plain sentence of what is wrong, then a blank line, then `Check: <one concrete step the author can run or look at>`, then a `Fix:` line only when the fix is self-contained (at most 5 lines, fully resolves the issue) and near-certain. Keep each comment at most three lines (four with `Fix:`). No Conventional Comments labels, categories, confidence, praise, greetings, or hedging. Do not re-review the diff and do not emit new Findings or Optional feedback sections.",
   ].join("\n");
