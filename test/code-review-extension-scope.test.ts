@@ -495,6 +495,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).not.toContain("Generate reviewer comments");
     expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
+    expect(harness.sentMessages[0]).toContain("Reviewer-comment mode is enabled");
   });
 
   test("bare --reviewer fallthrough branches run a fresh review", async () => {
@@ -517,6 +518,7 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.sentMessages).toHaveLength(1);
       expect(harness.sentMessages[0]).not.toContain("Generate reviewer comments");
       expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
+      expect(harness.sentMessages[0]).toContain("Reviewer-comment mode is enabled");
     }
     // Missing report in a fresh session must fall through, not reuse.
     {
@@ -531,6 +533,7 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.sentMessages).toHaveLength(1);
       expect(harness.sentMessages[0]).not.toContain("Generate reviewer comments");
       expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
+      expect(harness.sentMessages[0]).toContain("Reviewer-comment mode is enabled");
     }
     // Unparsable Findings count with a set checklist count must fall through.
     {
@@ -546,6 +549,7 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.sentMessages).toHaveLength(1);
       expect(harness.sentMessages[0]).not.toContain("Generate reviewer comments");
       expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
+      expect(harness.sentMessages[0]).toContain("Reviewer-comment mode is enabled");
     }
   });
 
