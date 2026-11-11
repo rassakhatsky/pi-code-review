@@ -293,6 +293,42 @@ describe("review reviewer mode", () => {
     }
   });
 
+  test("falls through when local main moved since review", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      git("switch", "main");
+      writeFileSync(join(root, "main-extra.txt"), "extra\n");
+      git("add", "main-extra.txt");
+      git("commit", "-m", "main extra");
+      git("switch", "topic");
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, completedState({
+        repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"],
+      }))).toBe(false);
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("Local main moved") && n.message.includes("fresh review"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("falls through when HEAD and main cannot be verified", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-reviewer-mode-nogit-"));
+    try {
+      const { pi, ctx, notifications, sent } = harness();
+      expect(await runReviewReviewerMode(pi as never, ctx as never, completedState({
+        repoRoot: root, branch: "topic", mainSha: "aaa", headSha: "bbb", changedFiles: ["topic.txt"],
+      }))).toBe(false);
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("Could not verify") && n.message.includes("fresh review"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("warns but proceeds when the review ended incomplete", async () => {
     const { root, git } = initRepo();
     try {
