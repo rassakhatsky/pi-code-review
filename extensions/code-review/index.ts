@@ -488,7 +488,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       ? reviewTodoState
       : undefined;
 
-    if (mode === "full" && !fullReview && prNumber === undefined && !reviewNitsEnabled && !reviewDeepEnabled && previousCompleted?.scope) {
+    if (mode === "full" && !fullReview && prNumber === undefined && previousCompleted?.scope) {
       const previousScope = previousCompleted.scope;
       const currentIntent = { nits: reviewNitsEnabled, deep: reviewDeepEnabled, reviewer: reviewReviewerEnabled };
       // A prior run under different intent flags never satisfies a plain re-review.

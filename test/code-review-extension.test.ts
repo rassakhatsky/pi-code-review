@@ -583,6 +583,54 @@ describe("code review extension foreground lifecycle", () => {
     });
   });
 
+  test("skips an unchanged completed review under identical nits intent", async () => {
+    const { repoRoot } = createReviewRepository();
+    const { headSha } = branchScopeFiles(repoRoot);
+    const scopeFiles = branchScopeFiles(repoRoot);
+    const base = createReviewTodoState("full", undefined, { repoRoot, ...scopeFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      reviewIntent: { nits: true, deep: false },
+      findingsCount: 3,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--nits", context);
+
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.at(-1)).toEqual({
+      message: `No changes since last review at ${headSha}; 3 findings stand.`,
+      level: "info",
+    });
+  });
+
+  test("re-runs an unchanged review when nits intent differs", async () => {
+    const { repoRoot } = createReviewRepository();
+    const scopeFiles = branchScopeFiles(repoRoot);
+    const base = createReviewTodoState("full", undefined, { repoRoot, ...scopeFiles }, 123);
+    const completed = finalizeReviewTodoState({
+      ...base,
+      reviewIntent: { nits: true, deep: false },
+      findingsCount: 3,
+      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
+    }, 456);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("", context);
+
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.notifications.some(({ message }) => message.includes("No changes since last review"))).toBe(false);
+  });
+
   test("skips an unchanged completed review without fabricating a zero count", async () => {
     const { repoRoot } = createReviewRepository();
     const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
