@@ -73,6 +73,9 @@ describe("code review workflow delegation", () => {
     expect(workflow).toContain("file-backed workflow API");
     expect(workflow).toContain("context: \"fresh\"");
     expect(workflow).toContain("async: false");
+    expect(workflow).toContain("Omit `action` on this execution call");
+    expect(workflow).toContain("top-level call itself must be foreground");
+    expect(workflow).toContain("verbatim from the Resolved review scope block");
     expect(workflow).toContain("runtimeAgents");
     expect(workflow).toContain("Do not include a workflow code block");
     expect(workflowScript).toContain("let results;");
