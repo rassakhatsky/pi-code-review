@@ -72,7 +72,7 @@ function stateWithReport(root: string, headSha: string, mainSha: string, report:
 }
 
 describe("review reviewer mode", () => {
-  test("refuses without a completed review", async () => {
+  test("falls through to a fresh review without a completed review", async () => {
     const { pi, ctx, notifications, sent } = harness();
     expect(await runReviewReviewerMode(pi as never, ctx as never, undefined)).toBe(false);
     expect(sent).toHaveLength(0);
