@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseReviewCommandArgs } from "../internal/review-command-args.ts";
+import { parseReviewCommandArgs, REVIEW_COMMAND_OPTIONS } from "../internal/review-command-args.ts";
 
 describe("review command args", () => {
   test("parses the full review and single-lens forms", () => {
@@ -76,5 +76,17 @@ describe("review command args", () => {
     expect(parseReviewCommandArgs("--help --quick").kind).toBe("help");
     expect(parseReviewCommandArgs("--help --bogus").kind).toBe("error");
     expect(parseReviewCommandArgs("--help --only bogus").kind).toBe("error");
+  });
+
+  test("keeps the help table in sync with the accepted flags", () => {
+    const error = parseReviewCommandArgs("--bogus");
+    if (error.kind !== "error") throw new Error("expected an unknown-flag error");
+    for (const { flag } of REVIEW_COMMAND_OPTIONS) {
+      // The unknown-flag error names every flag the parser accepts.
+      expect(error.message).toContain(flag);
+      // And every tabled flag parses: --only/--pr need their values.
+      const probe = flag === "--only <agent>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag;
+      expect(parseReviewCommandArgs(probe).kind).not.toBe("error");
+    }
   });
 });

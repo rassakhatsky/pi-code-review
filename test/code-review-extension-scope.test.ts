@@ -13,6 +13,7 @@ import reviewerConfig from "../internal/review-reviewer-config.json" with { type
 import { REVIEW_AGENT_SPECS } from "../extensions/code-review/index.ts";
 import { createReviewTodoState, finalizeReviewTodoState } from "../internal/review-todos.ts";
 import { PR_CONTEXT_TIMEOUT_MS, MAX_INLINE_PR_BODY_CHARS, prFailureReason, truncatePrBodyForPrompt } from "../internal/review-scope.ts";
+import { REVIEW_COMMAND_OPTIONS } from "../internal/review-command-args.ts";
 import {
   createExtensionHarness,
   testRoot,
@@ -674,7 +675,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(notification?.level).toBe("info");
     expect(notification?.message).toContain("/code-review [options]");
     expect(notification?.message).toContain("Staged, unstaged, and untracked files are not reviewed");
-    for (const flag of ["--quick", "--only <agent>", "--deep", "--full", "--nits", "--reviewer", "--pr <n>", "--fix", "--help"]) {
+    for (const { flag } of REVIEW_COMMAND_OPTIONS) {
       expect(notification?.message).toContain(flag);
     }
   });

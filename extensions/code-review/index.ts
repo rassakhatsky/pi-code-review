@@ -59,7 +59,7 @@ import {
   REVIEW_SUBAGENT_SUCCESS_STATES,
   type ReviewSubagentResult,
 } from "../../internal/review-fanout-validation.js";
-import { parseReviewCommandArgs } from "../../internal/review-command-args.js";
+import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
 import {
   currentReviewThinking,
   readReviewSettingsFile,
@@ -1526,15 +1526,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "",
     "Options:",
     "  (none)         Full review with all seven lenses",
-    "  --quick        Run only the code-reviewer lens",
-    "  --only <agent> Run only the named review lens",
-    "  --deep         Full reviewer set plus per-finding history lookups",
-    "  --full         Force a whole-diff re-review even when the diff is unchanged",
-    "  --nits         Include nitpick (non-blocking) feedback; dropped by default",
-    "  --reviewer     Append compact per-issue comments for the PR author (location, issue, how to check; fix line only when self-contained)",
-    "  --pr <n>       Add PR #n title/body as author-intent context (uses gh)",
-    "  --fix          Apply fixes from the last completed review; run alone",
-    "  --help         Show this help",
+    ...formatReviewCommandOptions(),
     "",
     "Agents:",
     ...REVIEW_AGENT_SPECS.map((spec) => `  ${spec.name} — ${spec.description}`),
