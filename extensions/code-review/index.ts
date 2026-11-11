@@ -419,7 +419,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const captureReviewScope = (
-    scope: Pick<ReviewScope, "repoRoot" | "branch" | "mergeBase" | "mainSha" | "headSha" | "changedFiles">,
+    scope: Pick<ReviewScope, "repoRoot" | "branch" | "mergeBase" | "mainSha" | "headSha" | "changedFiles" | "changedFilesTruncated">,
   ): ReviewDiffScope => {
     activeReviewScope = Object.freeze({
       repoRoot: scope.repoRoot,
@@ -428,6 +428,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       mainSha: scope.mainSha,
       headSha: scope.headSha,
       changedFiles: Object.freeze([...scope.changedFiles]),
+      ...(scope.changedFilesTruncated !== undefined ? { changedFilesTruncated: scope.changedFilesTruncated } : {}),
     });
     return activeReviewScope;
   };
