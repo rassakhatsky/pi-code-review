@@ -497,6 +497,58 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
   });
 
+  test("bare --reviewer fallthrough branches run a fresh review", async () => {
+    // Main-moved since review must fall through like HEAD-moved.
+    {
+      const { repoRoot } = createReviewRepository();
+      const completed = completedScopeState(repoRoot, 1);
+      runGit(repoRoot, "switch", "main");
+      writeFileSync(join(repoRoot, "main-extra.txt"), "extra\n");
+      runGit(repoRoot, "add", "main-extra.txt");
+      runGit(repoRoot, "commit", "-m", "main extra");
+      runGit(repoRoot, "switch", "review-b");
+      const harness = createExtensionHarness(completed);
+      const report = "## Findings\n1. issue (blocking): fix the leak in b.txt\n";
+      const context = createReviewContext(repoRoot, harness, completed, () => true, [report]);
+      await harness.lifecycle.get("session_start")?.(undefined, context);
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+      await command.handler("--reviewer", context);
+      expect(harness.sentMessages).toHaveLength(1);
+      expect(harness.sentMessages[0]).not.toContain("Generate reviewer comments");
+      expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
+    }
+    // Missing report in a fresh session must fall through, not reuse.
+    {
+      const { repoRoot } = createReviewRepository();
+      const completed = completedScopeState(repoRoot, 1);
+      const harness = createExtensionHarness(completed);
+      const context = createReviewContext(repoRoot, harness, completed, () => true, []);
+      await harness.lifecycle.get("session_start")?.(undefined, context);
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+      await command.handler("--reviewer", context);
+      expect(harness.sentMessages).toHaveLength(1);
+      expect(harness.sentMessages[0]).not.toContain("Generate reviewer comments");
+      expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
+    }
+    // Unparsable Findings count with a set checklist count must fall through.
+    {
+      const { repoRoot } = createReviewRepository();
+      const completed = completedScopeState(repoRoot, 1);
+      const harness = createExtensionHarness(completed);
+      const report = "## Findings\nOnly prose without entries.\n";
+      const context = createReviewContext(repoRoot, harness, completed, () => true, [report]);
+      await harness.lifecycle.get("session_start")?.(undefined, context);
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+      await command.handler("--reviewer", context);
+      expect(harness.sentMessages).toHaveLength(1);
+      expect(harness.sentMessages[0]).not.toContain("Generate reviewer comments");
+      expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
+    }
+  });
+
   test("bare --reviewer without reusable state runs a fresh review", async () => {
     // No prior review (missing checklist) must skip reviewer reuse and run
     // a fresh review with comments enabled instead of returning early.
