@@ -73,11 +73,12 @@ export async function runReviewReviewerMode(
   try {
     reviewerRepoRoot = reviewerScope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
   } catch (error) {
-    ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning");
+    const message = error instanceof Error ? error.message : String(error);
+    ctx.ui.notify(`${message}; running a fresh review with comments instead.`, "warning");
     return false;
   }
   if (!reviewerRepoRoot) {
-    ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "warning");
+    ctx.ui.notify("Not a git repository; run /code-review inside a git working tree; running a fresh review with comments instead.", "warning");
     return false;
   }
   const baseline = await readCurrentFixBaseline(reviewerRepoRoot);
