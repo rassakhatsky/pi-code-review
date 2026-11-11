@@ -25,6 +25,8 @@ export interface ReviewTodoScope {
   readonly mainSha: string;
   readonly headSha: string;
   readonly changedFiles: readonly string[];
+  /** Files beyond the reviewed first page on truncated single-lens reviews; absent when fully covered. */
+  readonly changedFilesTruncated?: number;
 }
 
 /** Intent flags captured so an unchanged-diff skip never reuses a review run under different flags. */
@@ -141,6 +143,7 @@ function cloneReviewTodoScope(scope: ReviewTodoScope): ReviewTodoScope {
     mainSha: scope.mainSha,
     headSha: scope.headSha,
     changedFiles: [...scope.changedFiles],
+    ...(scope.changedFilesTruncated !== undefined ? { changedFilesTruncated: scope.changedFilesTruncated } : {}),
   };
 }
 
@@ -561,6 +564,8 @@ function parseReviewTodoScope(value: unknown): ReviewTodoScope | undefined {
   if (hasBranch && (typeof value.branch !== "string" || value.branch.trim().length === 0)) return undefined;
   const hasMergeBase = Object.prototype.hasOwnProperty.call(value, "mergeBase");
   if (hasMergeBase && (typeof value.mergeBase !== "string" || value.mergeBase.trim().length === 0)) return undefined;
+  const hasTruncated = Object.prototype.hasOwnProperty.call(value, "changedFilesTruncated");
+  if (hasTruncated && (!Number.isSafeInteger(value.changedFilesTruncated) || (value.changedFilesTruncated as number) < 0)) return undefined;
 
   return {
     ...(typeof value.repoRoot === "string" ? { repoRoot: value.repoRoot } : {}),
@@ -569,6 +574,7 @@ function parseReviewTodoScope(value: unknown): ReviewTodoScope | undefined {
     mainSha: value.mainSha,
     headSha: value.headSha,
     changedFiles: [...value.changedFiles] as string[],
+    ...(hasTruncated ? { changedFilesTruncated: value.changedFilesTruncated as number } : {}),
   };
 }
 

@@ -352,7 +352,9 @@ export async function runReviewFixMode(
     "[pi-code-review] Apply review fixes.",
     `Branch ${fixScope.branch || "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
     // security: same display sanitizer as review prompts; fixer still edits raw paths.
-    `Changed files: ${fixScope.changedFiles.map((file) => sanitizeReviewPathForPrompt(file)).join(", ")}.`,
+    // A truncated single-lens review covers only the first files; name the
+    // remainder so the fixer never claims full-branch coverage.
+    `Changed files: ${fixScope.changedFiles.map((file) => sanitizeReviewPathForPrompt(file)).join(", ")}${fixScope.changedFilesTruncated ? ` (+${fixScope.changedFilesTruncated} more files beyond the reviewed scope)` : ""}.`,
     "Last published review report (authoritative; apply only fixes validated here):",
     fixReport,
     ...(omittedFixEntries > 0 ? [`Note: ${omittedFixEntries} report entries were omitted for length; list each as left unapplied with its subject, never as fixed.`] : []),

@@ -185,9 +185,12 @@ function compareUnknownForSort(a: unknown, b: unknown): number {
 }
 
 // SHAs arrive via model-copied workflow args, so a single duplicated hex
-// digit (41 chars) must not fail the whole review. The actual diff still
-// comes from the frozen scope via review_diff; the args label only needs
-// to bind to the same commit. Only exact, short-hash prefix, and
+// digit (41 chars) must not fail the whole review. Tail corruption (dropped
+// + swapped digits at the end of a 40-char copy) must not either: different
+// commits diverge early, so a 32-hex shared prefix already binds to the same
+// commit. The actual diff still comes from the frozen scope via review_diff;
+// the args label only needs to bind to the same commit. Only exact,
+// short-hash prefix, long-prefix (32+ shared hex on full-length SHAs), and
 // single-insertion/deletion (indel) forms bind; anything else is drift and fails closed.
 function normalizeScopeSha(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -208,6 +211,16 @@ function scopeShasMatch(received: unknown, expected: unknown): boolean {
   // value) must fall through to the single-insertion check below so a
   // 45-char extension fails closed instead of binding.
   if (minLen >= 7 && e.startsWith(r)) return true;
+  // Long-prefix bind for full-length SHAs: a 32-hex (128-bit) shared prefix
+  // cannot be a different commit, but model tail typos (dropped/swapped end
+  // digits) share 30+ chars. Lengths must still match within one char so an
+  // over-long extension stays drift and fails closed. Fail-closed below
+  // still rejects early divergence.
+  if (minLen >= 39 && Math.abs(r.length - e.length) <= 1) {
+    let shared = 0;
+    while (shared < minLen && r[shared] === e[shared]) shared += 1;
+    if (shared >= 32) return true;
+  }
   // Single duplicated/deleted digit only: one side is a full-length SHA
   // with exactly one extra char (e.g. 40 vs 41). A shared 12-char prefix
   // with a diverged suffix is drift, not a typo.

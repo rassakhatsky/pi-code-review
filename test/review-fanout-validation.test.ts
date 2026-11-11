@@ -96,6 +96,22 @@ describe("review fanout diagnostics", () => {
     };
     expect(reviewWorkflowScopeDiagnostic(boundary, scope)).toContain("did not match");
 
+    // Tail corruption (dropped + swapped end digits, 39 chars sharing a
+    // 37-char prefix) binds: seen live as 575dbf9...ff7f6c copied as
+    // 575dbf9...ff7c6, which triggered a full retry + incomplete report.
+    const tailCorruption = {
+      args: { branch: "tmpd", mergeBase: "f21905d27cc0c23fc9c1d6cd9d7dbfad4184ce29", head: "575dbf9f92a6133011d07c250cb4bbaf72ff7c6", changedFiles: ["a.ts"] },
+    };
+    const tailScope = {
+      repoRoot: "/repo",
+      branch: "tmpd",
+      mergeBase: "f21905d27cc0c23fc9c1d6cd9d7dbfad4184ce29",
+      mainSha: "f21905d27cc0c23fc9c1d6cd9d7dbfad4184ce29",
+      headSha: "575dbf9f92a6133011d07c250cb4bbaf72ff7f6c",
+      changedFiles: ["a.ts"],
+    };
+    expect(reviewWorkflowScopeDiagnostic(tailCorruption, tailScope)).toBeUndefined();
+
     // mergeBase tolerates the same typo forms; drift still fails.
     const mergeTypo = {
       args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48cc", head: "cc6358cbffa214bd971062484897e5e6a6ee015a", changedFiles: ["a.ts"] },

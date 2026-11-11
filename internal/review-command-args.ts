@@ -2,6 +2,30 @@ import { isReviewAgentName, REVIEW_AGENT_NAMES, type ReviewAgentName, type Revie
 
 export type { ReviewAgentName };
 
+// Single source for the accepted /code-review options: the unknown-flag
+// error and the extension help text both render from this table, so a new
+// flag cannot land in one and miss the other.
+export const REVIEW_COMMAND_OPTIONS = [
+  { flag: "--quick", help: "Run only the code-reviewer lens" },
+  { flag: "--only <agent>", help: "Run only the named review lens" },
+  { flag: "--deep", help: "Full reviewer set plus per-finding history lookups" },
+  { flag: "--full", help: "Force a whole-diff re-review even when the diff is unchanged" },
+  { flag: "--nits", help: "Include nitpick (non-blocking) feedback; dropped by default" },
+  { flag: "--reviewer", help: "Append compact per-issue comments for the PR author (location, issue, how to check; fix line only when self-contained)" },
+  { flag: "--pr <n>", help: "Add PR #n title/body as author-intent context (uses gh)" },
+  { flag: "--fix", help: "Apply fixes from the last completed review; run alone" },
+  { flag: "--help", help: "Show this help" },
+] as const;
+
+export function formatReviewCommandFlags(): string {
+  const flags = REVIEW_COMMAND_OPTIONS.map(({ flag }) => flag);
+  return `${flags.slice(0, -1).join(", ")}, and ${flags[flags.length - 1]}`;
+}
+
+export function formatReviewCommandOptions(): string[] {
+  return REVIEW_COMMAND_OPTIONS.map(({ flag, help }) => `  ${flag.padEnd(15)}${help}`);
+}
+
 export type ParsedReviewCommand =
   | { kind: "help" }
   | { kind: "error"; message: string }
@@ -117,7 +141,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   if (unknownTokens.length > 0) {
     return {
       kind: "error",
-      message: "/code-review accepts only --quick, --deep, --full, --nits, --reviewer, --fix, --pr <n>, --only <agent>, and --help; it reviews the current branch against local main.",
+      message: `/code-review accepts only ${formatReviewCommandFlags()}; it reviews the current branch against local main.`,
     };
   }
   if (hasHelp) return { kind: "help" };

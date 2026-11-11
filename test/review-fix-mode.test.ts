@@ -156,6 +156,31 @@ describe("review fix mode baseline guard", () => {
     }
   });
 
+  test("names files beyond the reviewed scope in the fix prompt", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
+      const state = completedState({
+        repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"], changedFilesTruncated: 2,
+      });
+      const { pi, ctx, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: state },
+        ],
+      };
+      await runReviewFixMode(pi as never, ctx as never, state);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("topic.txt (+2 more files beyond the reviewed scope)");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("does not dispatch a fixer for a clean report with a lying nonzero count", async () => {
     const { root, git } = initRepo();
     try {

@@ -59,7 +59,7 @@ import {
   REVIEW_SUBAGENT_SUCCESS_STATES,
   type ReviewSubagentResult,
 } from "../../internal/review-fanout-validation.js";
-import { parseReviewCommandArgs } from "../../internal/review-command-args.js";
+import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
 import {
   currentReviewThinking,
   readReviewSettingsFile,
@@ -419,7 +419,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const captureReviewScope = (
-    scope: Pick<ReviewScope, "repoRoot" | "branch" | "mergeBase" | "mainSha" | "headSha" | "changedFiles">,
+    scope: Pick<ReviewScope, "repoRoot" | "branch" | "mergeBase" | "mainSha" | "headSha" | "changedFiles" | "changedFilesTruncated">,
   ): ReviewDiffScope => {
     activeReviewScope = Object.freeze({
       repoRoot: scope.repoRoot,
@@ -428,6 +428,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       mainSha: scope.mainSha,
       headSha: scope.headSha,
       changedFiles: Object.freeze([...scope.changedFiles]),
+      ...(scope.changedFilesTruncated !== undefined ? { changedFilesTruncated: scope.changedFilesTruncated } : {}),
     });
     return activeReviewScope;
   };
@@ -488,7 +489,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       ? reviewTodoState
       : undefined;
 
-    if (mode === "full" && !fullReview && prNumber === undefined && !reviewNitsEnabled && !reviewDeepEnabled && previousCompleted?.scope) {
+    if (mode === "full" && !fullReview && prNumber === undefined && previousCompleted?.scope) {
       const previousScope = previousCompleted.scope;
       const currentIntent = { nits: reviewNitsEnabled, deep: reviewDeepEnabled, reviewer: reviewReviewerEnabled };
       // A prior run under different intent flags never satisfies a plain re-review.
@@ -880,6 +881,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     return finalizeReviewTodoState(result.state);
   };
 
+  const interruptReviewDiagnostic = (base: string) => {
+    // Interrupts clear the review turn before finalizing, so the aggregate
+    // coverage write in applyReviewCoverageFailures is skipped. Fold a
+    // truncated tail into the interrupt detail so --fix still refuses
+    // partial-coverage reports via isTruncationIncompleteReview.
+    const truncated = truncatedDiagnosticFrom(reviewCoverageDiagnostics());
+    return truncated === undefined ? base : `${base} ${truncated}`;
+  };
+
   const finishReviewTodo = (ctx: ExtensionContext, diagnostic?: string) => {
     if (!reviewTodoState?.active) return true;
     if (pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return false;
@@ -1003,7 +1013,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       : undefined;
 
     if (interruptionDiagnostic) {
-      state = markReviewIncomplete(state, interruptionDiagnostic);
+      state = markReviewIncomplete(state, interruptReviewDiagnostic(interruptionDiagnostic));
     }
     if (corruptionDiagnostic) state = markReviewIncomplete(state, corruptionDiagnostic);
 
@@ -1266,7 +1276,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       reviewNavigationBlockCount = 0;
       return;
     }
-    if (!finishReviewTodo(ctx, "Review was interrupted by session-tree navigation; rerun /code-review.")) {
+    if (!finishReviewTodo(ctx, interruptReviewDiagnostic("Review was interrupted by session-tree navigation; rerun /code-review."))) {
       return blockReviewNavigationOnce(ctx, "Checklist persistence keeps failing.");
     }
     reviewNavigationBlockCount = 0;
@@ -1499,7 +1509,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     reviewFixCommitBlockActive = false;
     if (reviewTodoState?.active) {
       reviewTurnActive = false;
-      const finished = finishReviewTodo(ctx, "Review was interrupted by session shutdown; rerun /code-review.");
+      const finished = finishReviewTodo(ctx, interruptReviewDiagnostic("Review was interrupted by session shutdown; rerun /code-review."));
       // Shutdown is the last chance to flush a terminal checklist state;
       // retry once before the extension runtime is disposed.
       if (!finished) retryPendingReviewTodoPersistence(ctx);
@@ -1516,15 +1526,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "",
     "Options:",
     "  (none)         Full review with all seven lenses",
-    "  --quick        Run only the code-reviewer lens",
-    "  --only <agent> Run only the named review lens",
-    "  --deep         Full reviewer set plus per-finding history lookups",
-    "  --full         Force a whole-diff re-review even when the diff is unchanged",
-    "  --nits         Include nitpick (non-blocking) feedback; dropped by default",
-    "  --reviewer     Append compact per-issue comments for the PR author (location, issue, how to check; fix line only when self-contained)",
-    "  --pr <n>       Add PR #n title/body as author-intent context (uses gh)",
-    "  --fix          Apply fixes from the last completed review; run alone",
-    "  --help         Show this help",
+    ...formatReviewCommandOptions(),
     "",
     "Agents:",
     ...REVIEW_AGENT_SPECS.map((spec) => `  ${spec.name} — ${spec.description}`),
@@ -1585,15 +1587,43 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
         const setupThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
         let setupBranch: string | undefined;
+        let detachedHead = false;
         try {
           // Async so slow local git never freezes the TUI event loop.
           const { stdout } = await execFileAsync("git", ["branch", "--show-current"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 });
-          setupBranch = stdout.trim() || undefined;
+          const branch = stdout.trim();
+          if (branch) setupBranch = branch;
+          else detachedHead = true;
         } catch (error) {
           setupBranch = undefined;
           ctx.ui.notify(`Could not determine current branch (${error instanceof Error ? error.message : String(error)}); running model setup with defaults.`, "warning");
         }
-        if (setupBranch === undefined || setupBranch !== "main") {
+        // Early exits before model-setup prompts so doomed runs never ask
+        // questions first; prepareReview re-validates the same cases
+        // authoritatively for the full scope.
+        if (detachedHead) {
+          ctx.ui.notify("Cannot review a detached HEAD; check out a topic branch first.", "error");
+          return;
+        }
+        if (setupBranch === "main") {
+          ctx.ui.notify("Cannot review the local main branch; check out a topic branch first.", "error");
+          return;
+        }
+        try {
+          // Cheap empty-diff probe; exit 0 means empty, 1 means changes.
+          // Anything else defers to prepareReview for the authoritative report.
+          await execFileAsync("git", ["diff", "--quiet", "main...HEAD"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 });
+          ctx.ui.notify("Cannot start code review because the committed main...HEAD diff is empty.", "error");
+          return;
+        } catch (error) {
+          // Exit 1 means differences exist, so the review proceeds. Any
+          // other failure defers to prepareReview for the authoritative report.
+          const code = (error as { code?: unknown }).code;
+          if (code !== 1 && code !== undefined) {
+            ctx.ui.notify(`Could not check the committed diff (${error instanceof Error ? error.message : String(error)}); continuing with full scope validation.`, "warning");
+          }
+        }
+        {
           const setupTiers: readonly ReviewAgentTier[] = mode === "single"
             ? [REVIEW_AGENT_SPECS.find((spec) => spec.name === agent)?.tier ?? "reviewer"]
             : ["reviewer", "light"];
