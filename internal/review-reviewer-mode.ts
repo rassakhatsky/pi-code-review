@@ -148,7 +148,7 @@ export async function runReviewReviewerMode(
     }
   } catch (error) {
     ctx.ui.notify(`Unable to start reviewer comments: ${error instanceof Error ? error.message : String(error)}`, "error");
-    return false;
+    return true;
   }
   return true;
 }
