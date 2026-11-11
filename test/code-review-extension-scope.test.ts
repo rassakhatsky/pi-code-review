@@ -448,6 +448,32 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("fix the leak");
   });
 
+  test("combined --reviewer flags run a fresh review instead of reusing the report", async () => {
+    for (const args of ["--reviewer --nits", "--reviewer --deep", "--reviewer --full"]) {
+      const { repoRoot } = createReviewRepository();
+      const completed = completedScopeState(repoRoot, 1);
+      const harness = createExtensionHarness(completed);
+      const report = "## Findings\n1. issue (blocking): fix the leak in b.txt\n";
+      const context = createReviewContext(repoRoot, harness, completed, () => true, [report]);
+      await harness.lifecycle.get("session_start")?.(undefined, context);
+      const prompt = await startReviewTurn(harness, "code-review", args, context, false);
+      expect(prompt).toContain("Review the current branch against local main");
+      expect(prompt).not.toContain("Generate reviewer comments");
+    }
+    // --quick uses a shorter prompt but must still run a fresh review, not reuse the report.
+    {
+      const { repoRoot } = createReviewRepository();
+      const completed = completedScopeState(repoRoot, 1);
+      const harness = createExtensionHarness(completed);
+      const report = "## Findings\n1. issue (blocking): fix the leak in b.txt\n";
+      const context = createReviewContext(repoRoot, harness, completed, () => true, [report]);
+      await harness.lifecycle.get("session_start")?.(undefined, context);
+      const prompt = await startReviewTurn(harness, "code-review", "--reviewer --quick", context, false);
+      expect(prompt).not.toContain("Generate reviewer comments");
+      expect(harness.sentMessages).toHaveLength(1);
+    }
+  });
+
   test("re-runs an unchanged scope when --nits, --deep, or --reviewer requests new intent", async () => {
     for (const args of ["--nits", "--deep", "--reviewer"]) {
       const { repoRoot } = createReviewRepository();
