@@ -104,12 +104,11 @@ export async function runReviewReviewerMode(
   let reviewerReport = lastReport;
   let reviewerOmissionNote: string | undefined;
   if (Array.from(lastReport).length > MAX_REVIEWER_REPORT_CHARS) {
-    const truncated = buildTruncatedFixReport(lastReport);
-    // buildTruncatedFixReport is fix-oriented; reword its trailer for comments.
-    reviewerReport = truncated.text.replace(
-      "report each as left unapplied with its subject",
-      "no comments generated for omitted entries",
-    );
+    const truncated = buildTruncatedFixReport(lastReport, {
+      includeOptional: false,
+      omittedTrailer: "no comments generated for omitted entries",
+    });
+    reviewerReport = truncated.text;
     if (truncated.unparsed) {
       ctx.ui.notify(
         `Review report exceeds ${MAX_REVIEWER_REPORT_CHARS} chars and its entries could not be parsed; the reviewer prompt keeps head plus tail with the Code overview when present.`,
@@ -124,7 +123,7 @@ export async function runReviewReviewerMode(
         "warning",
       );
       if (truncated.omittedEntries > 0) {
-        reviewerOmissionNote = `Note: ${truncated.omittedEntries} of ${totalKept} report entries were omitted for length; no comments generated for omitted entries.`;
+        reviewerOmissionNote = `Note: ${truncated.omittedEntries} of ${totalKept} finding entries were omitted for length; no comments generated for omitted entries.`;
       }
     }
   }
