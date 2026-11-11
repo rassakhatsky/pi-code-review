@@ -1589,7 +1589,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           && (reviewTodoState.outcome === "complete" || reviewTodoState.outcome === "incomplete")
           && reviewTodoState.scope) {
           if (await runReviewReviewerMode(pi, ctx, reviewTodoState)) return;
-          // No reusable report or a moved baseline: fall through to a fresh
+          // Unreusable report, baseline, or count: fall through to a fresh
           // review with comments enabled instead of refusing like --fix.
         }
 
