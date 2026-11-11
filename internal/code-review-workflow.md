@@ -128,7 +128,7 @@ Use this exact extension-resolved mapping when constructing `args` (the placehol
 
 Pass the values resolved in step 1 and the summary from step 4 as structured JSON in the top-level `subagent` call's `args` object. Use these exact keys: `branch`, `mergeBase`, `head`, `changedFiles` (an array), `diffDelivery`, `summary`, `runtimeAgents` (an object), `reviewerLenses` (an object), `selectedChecklistId`, `selectedRuntimeAgent`, and `reviewerStates` (`$REVIEWER_STATES_JSON`). Do not interpolate scope values or the summary into the workflow file.
 
-In the assistant reply, invoke `subagent` with the file path, `context: "fresh"`, `async: false`, and the structured `args` object. Do not include a workflow code block in that reply. Keep the scope values, summary, and runtime mapping in `args`; the script is already stored at the supplied path.
+In the assistant reply, invoke `subagent` with the file path, `context: "fresh"`, `async: false`, and the structured `args` object. Exact shape: `subagent({ workflow: $WORKFLOW_SCRIPT_PATH, context: "fresh", async: false, args: { ... } })`. Omit `action` on this execution call — `action` is only for `validate`, `status`, `resume`, `steer`, `stop`, `list`, `models`, `guide`; passing `action` with `workflow:<path>` fails. The top-level call itself must be foreground (`async: false`); detached workflow runs are rejected even when children complete. Do not include a workflow code block in that reply. Keep the scope values, summary, and runtime mapping in `args`; the script is already stored at the supplied path. Copy `branch`, `mergeBase`, `head` verbatim from the Resolved review scope block; never recompute or leave them empty.
 
 ### 6. Validation pass for each unique issue
 

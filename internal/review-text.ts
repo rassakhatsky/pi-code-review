@@ -31,14 +31,14 @@ export function sanitizeReviewPathForPrompt(path: string): string {
 
 /**
  * Multi-line command output for prompt display (git diff --stat). Newlines
- * are structural, but a hostile filename can inject its own line breaks
- * and forge prompt lines outside the token fence. Flatten every control,
- * including newlines, to a visible replacement. Uncapped: a 50-file stat
- * exceeds the 200-char per-path cap.
+ * become spaces so a hostile filename cannot inject forged prompt lines via
+ * its own line breaks; other controls become a visible replacement.
+ * Uncapped: a 50-file stat exceeds the 200-char per-path cap.
  */
 export function sanitizeDiffStatForPrompt(text: string): string {
-  // eslint-disable-next-line no-control-regex -- intentional: flatten hostile line breaks, see above.
-  return text.replace(/[\r\n\x00-\x1F\x7F]+/g, "\uFFFD");
+  // eslint-disable-next-line no-control-regex -- intentional: single-line breakout guard, see above.
+  const single = text.replace(/[\r\n]+/g, " ").replace(/[\x00-\x1F\x7F]+/g, "\uFFFD");
+  return single.replace(/ {2,}/g, " ").trim();
 }
 
 /**
