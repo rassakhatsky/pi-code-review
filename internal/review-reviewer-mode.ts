@@ -3,6 +3,7 @@ import { resolveRepoRootAsync } from "./review-git-exclude.js";
 import { sanitizeReviewPathForPrompt } from "./review-text.js";
 import {
   buildTruncatedFixReport,
+  isTruncationIncompleteReview,
   lastAssistantMessageBeforeLatestTodo,
   readCurrentFixBaseline,
 } from "./review-fix-mode.js";
@@ -33,6 +34,10 @@ export async function runReviewReviewerMode(
     : undefined;
   if (!completed?.scope) {
     ctx.ui.notify("No completed review to comment on; run /code-review first.", "warning");
+    return false;
+  }
+  if (completed.outcome !== "complete" && isTruncationIncompleteReview(completed)) {
+    ctx.ui.notify("Last review has incomplete diff coverage (truncated review_diff tail was never fetched); running a fresh review with comments instead of commenting from a partial report.", "warning");
     return false;
   }
   if (completed.outcome !== "complete") {
