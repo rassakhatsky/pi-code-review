@@ -48,7 +48,7 @@ export async function runReviewReviewerMode(
 ): Promise<boolean> {
   // True means the bare --reviewer rerun was handled (dispatched or
   // terminally answered); false means the caller should fall through to a
-  // fresh review with comments enabled (no reusable report or moved baseline).
+  // fresh review with comments enabled (unreusable report, baseline, or count).
   const completed = state
     && !state.active
     && (state.outcome === "complete" || state.outcome === "incomplete")
