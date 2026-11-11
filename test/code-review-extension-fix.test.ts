@@ -327,6 +327,29 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.at(-1)?.message).toContain("finding entries");
   });
 
+  test("/code-review --fix keeps Optional entries when truncating", async () => {
+    const { repoRoot } = createReviewRepository();
+    branchScopeFiles(repoRoot);
+    const completed = completedScopeState(repoRoot, 10);
+    let findings = "";
+    for (let i = 1; i <= 10; i++) findings += `${i}. issue (blocking): fix leak ${i} in a.txt ${"x".repeat(300)}\n`;
+    let optional = "";
+    for (let i = 1; i <= 20; i++) optional += `suggestion (non-blocking): optional polish ${i} ${"y".repeat(300)}\n`;
+    const longReport = `## Findings\n${findings}\n## Optional feedback\n${optional}`;
+    expect(Array.from(longReport).length).toBeGreaterThan(8000);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    await runFixCommand(harness, context);
+
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("fix leak 1");
+    expect(harness.sentMessages[0]).toContain("optional polish 1");
+    expect(harness.sentMessages[0]).toContain("left unapplied");
+    expect(harness.sentMessages[0]).toContain("entries omitted");
+  });
+
   test("/code-review --fix truncates long reports without splitting astral characters", async () => {
     const { repoRoot } = createReviewRepository();
     branchScopeFiles(repoRoot);
