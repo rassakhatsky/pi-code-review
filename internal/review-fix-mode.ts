@@ -50,7 +50,7 @@ export function extractFixReportOverview(report: string): string | undefined {
   return Array.from(overview).length > MAX_FIX_OVERVIEW_CHARS ? `${truncateTextByCodePoints(overview, MAX_FIX_OVERVIEW_CHARS)}\n…` : overview;
 }
 
-async function readCurrentFixBaseline(repoRoot: string): Promise<{ headSha?: string; mainSha?: string }> {
+export async function readCurrentFixBaseline(repoRoot: string): Promise<{ headSha?: string; mainSha?: string }> {
   let headSha: string | undefined;
   let mainSha: string | undefined;
   try {

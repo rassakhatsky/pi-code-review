@@ -1,11 +1,10 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveRepoRootAsync } from "./review-git-exclude.js";
 import { sanitizeReviewPathForPrompt } from "./review-text.js";
 import {
   buildTruncatedFixReport,
   lastAssistantMessageBeforeLatestTodo,
+  readCurrentFixBaseline,
 } from "./review-fix-mode.js";
 import {
   findPublishedReviewFindingsHeader,
@@ -13,31 +12,10 @@ import {
 } from "./review-report-parse.js";
 import type { ReviewTodoState } from "./review-todos.js";
 
-const execFileAsync = promisify(execFile);
-
 // Post-hoc reviewer comments reuse the last published report so a bare
 // `/code-review --reviewer` after a run does not re-run the reviewer fan-out.
 // Same fire-and-forget dispatch shape as --fix: no turn lease, no timers.
 const MAX_REVIEWER_REPORT_CHARS = 8_000;
-
-async function readCurrentReviewerBaseline(repoRoot: string): Promise<{ headSha?: string; mainSha?: string }> {
-  let headSha: string | undefined;
-  let mainSha: string | undefined;
-  try {
-    // Async so slow local git never freezes the TUI event loop.
-    const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
-    headSha = stdout.trim() || undefined;
-  } catch {
-    headSha = undefined;
-  }
-  try {
-    const { stdout } = await execFileAsync("git", ["rev-parse", "--verify", "refs/heads/main^{commit}"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
-    mainSha = stdout.trim() || undefined;
-  } catch {
-    mainSha = undefined;
-  }
-  return { headSha, mainSha };
-}
 
 export async function runReviewReviewerMode(
   pi: ExtensionAPI,
@@ -74,7 +52,7 @@ export async function runReviewReviewerMode(
     ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "warning");
     return false;
   }
-  const baseline = await readCurrentReviewerBaseline(reviewerRepoRoot);
+  const baseline = await readCurrentFixBaseline(reviewerRepoRoot);
   if (baseline.headSha === undefined || baseline.mainSha === undefined) {
     ctx.ui.notify("Could not verify HEAD and local main; running a fresh review with comments instead.", "warning");
     return false;
