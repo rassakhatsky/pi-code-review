@@ -497,6 +497,32 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
   });
 
+  test("bare --reviewer without reusable state runs a fresh review", async () => {
+    // No prior review (missing checklist) must skip reviewer reuse and run
+    // a fresh review with comments enabled instead of returning early.
+    {
+      const { repoRoot } = createReviewRepository();
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      await harness.lifecycle.get("session_start")?.(undefined, context);
+      const prompt = await startReviewTurn(harness, "code-review", "--reviewer", context, false);
+      expect(prompt).toContain("Review the current branch against local main");
+      expect(prompt).not.toContain("Generate reviewer comments");
+    }
+    // An in-progress review is not reusable either: the gate must skip
+    // reviewer reuse (and the helper has no report to comment from).
+    {
+      const { repoRoot } = createReviewRepository();
+      const active = createReviewTodoState("full", undefined, { repoRoot, ...branchScopeFiles(repoRoot) }, 123);
+      const harness = createExtensionHarness(active);
+      const context = createReviewContext(repoRoot, harness, active);
+      await harness.lifecycle.get("session_start")?.(undefined, context);
+      const prompt = await startReviewTurn(harness, "code-review", "--reviewer", context, false);
+      expect(prompt).toContain("Review the current branch against local main");
+      expect(prompt).not.toContain("Generate reviewer comments");
+    }
+  });
+
   test("combined --reviewer flags run a fresh review instead of reusing the report", async () => {
     for (const args of ["--reviewer --nits", "--reviewer --deep", "--reviewer --full"]) {
       const { repoRoot } = createReviewRepository();
