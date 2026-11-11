@@ -216,6 +216,83 @@ describe("review reviewer mode", () => {
     }
   });
 
+  test("uses report text when checklist count mismatches", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): first\n2. issue (blocking): second\n";
+      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 1);
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, state)).toBe(true);
+      expect(sent).toHaveLength(1);
+      expect(notifications.some((n) => n.message.includes("mismatch") && n.message.includes("using the report text"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("falls through when Findings count is unparsable but checklist is set", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\nOnly prose without entries.\n";
+      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 1);
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, state)).toBe(false);
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("could not be parsed") && n.message.includes("fresh review"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("falls through when Findings count is missing everywhere", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\nOnly prose without entries.\n";
+      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 1);
+      const unknown = { ...state, findingsCount: undefined };
+      const sessionWithUnknown = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: unknown },
+        ],
+      };
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionWithUnknown;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, unknown)).toBe(false);
+      expect(sent).toHaveLength(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("dispatches when checklist says zero but report text has findings", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak in topic.txt\n";
+      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 0);
+      const { pi, ctx, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, state)).toBe(true);
+      expect(sent).toHaveLength(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("warns but proceeds when the review ended incomplete", async () => {
     const { root, git } = initRepo();
     try {
