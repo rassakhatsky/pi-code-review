@@ -119,7 +119,7 @@ export async function runReviewReviewerMode(
     } else {
       const totalKept = truncated.keptEntries + truncated.omittedEntries;
       ctx.ui.notify(
-        `Review report exceeds ${MAX_REVIEWER_REPORT_CHARS} chars; the reviewer prompt keeps the Code overview plus ${truncated.keptEntries} of ${totalKept} finding entries.`,
+        `Review report exceeds ${MAX_REVIEWER_REPORT_CHARS} chars; the reviewer prompt keeps the Code overview when present plus ${truncated.keptEntries} of ${totalKept} finding entries.`,
         "warning",
       );
       if (truncated.omittedEntries > 0) {
