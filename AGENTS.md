@@ -1,5 +1,7 @@
 # Pi Code Review Project Context
 
+<!-- Last updated: 2026-11-11 -->
+
 This is a Pi package that provides the `/code-review` command (including a `--only <agent>` single-lens option) to review local git changes against the primary branch.
 
 ## Repository
@@ -21,6 +23,10 @@ bun run lint
 # Run tests
 bun test
 bun run test:fast  # Same suite, scaled timeouts for quick iteration
+bun test test/<name>.test.ts  # Single file, e.g. bun test test/review-scope.test.ts
+
+# Local CI parity (install frozen + lint + typecheck + fast tests)
+make ci
 
 # Check what gets packed
 bun run pack-check
@@ -30,7 +36,7 @@ bun run pack-check
 
 - **`extensions/`**: Contains the Pi extension command (e.g., `/code-review`).
   - Entry: `extensions/code-review/index.ts`, spec: `extensions/code-review/SPEC.md`
-- **`internal/`**: Contains internal logic or utilities.
+- **`internal/`**: 16 review modules + `review-agents/` (7 lenses) + `review-reviewer-config.json`.
 - **`test/`**: Bun tests (`*.test.ts` + `fixtures/`)
 - **`specs/`**: Workflow/guard/reviewer specs
 - **`scripts/`**: Manual eval helpers (`eval-review.sh`)
