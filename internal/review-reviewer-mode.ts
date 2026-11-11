@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { resolveRepoRootAsync } from "./review-git-exclude.js";
 import { sanitizeReviewPathForPrompt } from "./review-text.js";
 import {
+  assistantMessageText,
   buildTruncatedFixReport,
   isTruncationIncompleteReview,
   lastAssistantMessageBeforeLatestTodo,
@@ -11,12 +12,34 @@ import {
   findPublishedReviewFindingsHeader,
   publishedReviewFindingsCount,
 } from "./review-report-parse.js";
-import type { ReviewTodoState } from "./review-todos.js";
+import { REVIEW_TODO_ENTRY, isRecord, type ReviewTodoState } from "./review-todos.js";
 
 // Post-hoc reviewer comments reuse the last published report so a bare
 // `/code-review --reviewer` after a run does not re-run the reviewer fan-out.
 // Same fire-and-forget dispatch shape as --fix: no turn lease, no timers.
 const MAX_REVIEWER_REPORT_CHARS = 8_000;
+
+const REVIEWER_COMMENTS_HEADER_PATTERN = /^#{1,6}[ \t]+Comments for the author/im;
+
+function hasPostTodoReviewerComments(ctx: ExtensionContext): boolean {
+  const entries = ctx.sessionManager.getBranch();
+  let todoIndex = -1;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index] as unknown as { type?: string; customType?: string };
+    if (entry.type === "custom" && entry.customType === REVIEW_TODO_ENTRY) {
+      todoIndex = index;
+      break;
+    }
+  }
+  if (todoIndex < 0) return false;
+  for (let index = todoIndex + 1; index < entries.length; index += 1) {
+    const entry = entries[index] as unknown as { type?: string; message?: unknown };
+    if (entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "assistant") continue;
+    const text = assistantMessageText(entry.message);
+    if (text !== undefined && REVIEWER_COMMENTS_HEADER_PATTERN.test(text)) return true;
+  }
+  return false;
+}
 
 export async function runReviewReviewerMode(
   pi: ExtensionAPI,
@@ -97,7 +120,7 @@ export async function runReviewReviewerMode(
     ctx.ui.notify("Last review reported no findings; nothing to comment on.", "info");
     return true;
   }
-  if (/^#{1,6}[ \t]+Comments for the author/im.test(lastReport)) {
+  if (REVIEWER_COMMENTS_HEADER_PATTERN.test(lastReport) || hasPostTodoReviewerComments(ctx)) {
     ctx.ui.notify("Last review already includes Comments for the author; nothing to generate.", "info");
     return true;
   }
