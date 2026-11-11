@@ -448,6 +448,25 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("fix the leak");
   });
 
+  test("bare --reviewer with a moved HEAD falls through to a fresh review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const completed = completedScopeState(repoRoot, 1);
+    writeFileSync(join(repoRoot, "extra.txt"), "extra\n");
+    runGit(repoRoot, "add", "extra.txt");
+    runGit(repoRoot, "commit", "-m", "extra");
+    const harness = createExtensionHarness(completed);
+    const report = "## Findings\n1. issue (blocking): fix the leak in b.txt\n";
+    const context = createReviewContext(repoRoot, harness, completed, () => true, [report]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--reviewer", context);
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).not.toContain("Generate reviewer comments");
+    expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
+  });
+
   test("combined --reviewer flags run a fresh review instead of reusing the report", async () => {
     for (const args of ["--reviewer --nits", "--reviewer --deep", "--reviewer --full"]) {
       const { repoRoot } = createReviewRepository();
