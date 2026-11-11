@@ -5355,6 +5355,26 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.activeTools()).toEqual(["bash"]);
   });
 
+  test("preserves truncated coverage in the shutdown interrupt detail", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeFileSync(join(repoRoot, "big.txt"), `${"x".repeat(72)}\n`.repeat(1000));
+    runGit(repoRoot, "add", "big.txt");
+    runGit(repoRoot, "commit", "-m", "big");
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const reviewDiff = harness.tools.get("review_diff");
+    if (!reviewDiff) throw new Error("review_diff was not registered.");
+    await reviewDiff.execute("tool-call", { path: "big.txt" }, undefined, undefined, context);
+    await harness.lifecycle.get("session_shutdown")?.(undefined, context);
+
+    const settled = harness.appendedStates.at(-1);
+    expect(settled).toMatchObject({ active: false, outcome: "incomplete" });
+    const details = (settled?.items ?? []).map((item) => item.detail ?? "").join("\n");
+    expect(details).toContain("Partial review_diff coverage");
+  });
+
   test("retries failed terminal persistence during session shutdown", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {

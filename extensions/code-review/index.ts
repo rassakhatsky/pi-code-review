@@ -880,6 +880,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     return finalizeReviewTodoState(result.state);
   };
 
+  const interruptReviewDiagnostic = (base: string) => {
+    // Interrupts clear the review turn before finalizing, so the aggregate
+    // coverage write in applyReviewCoverageFailures is skipped. Fold a
+    // truncated tail into the interrupt detail so --fix still refuses
+    // partial-coverage reports via isTruncationIncompleteReview.
+    const truncated = truncatedDiagnosticFrom(reviewCoverageDiagnostics());
+    return truncated === undefined ? base : `${base} ${truncated}`;
+  };
+
   const finishReviewTodo = (ctx: ExtensionContext, diagnostic?: string) => {
     if (!reviewTodoState?.active) return true;
     if (pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return false;
@@ -1003,7 +1012,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       : undefined;
 
     if (interruptionDiagnostic) {
-      state = markReviewIncomplete(state, interruptionDiagnostic);
+      state = markReviewIncomplete(state, interruptReviewDiagnostic(interruptionDiagnostic));
     }
     if (corruptionDiagnostic) state = markReviewIncomplete(state, corruptionDiagnostic);
 
@@ -1266,7 +1275,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       reviewNavigationBlockCount = 0;
       return;
     }
-    if (!finishReviewTodo(ctx, "Review was interrupted by session-tree navigation; rerun /code-review.")) {
+    if (!finishReviewTodo(ctx, interruptReviewDiagnostic("Review was interrupted by session-tree navigation; rerun /code-review."))) {
       return blockReviewNavigationOnce(ctx, "Checklist persistence keeps failing.");
     }
     reviewNavigationBlockCount = 0;
@@ -1499,7 +1508,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     reviewFixCommitBlockActive = false;
     if (reviewTodoState?.active) {
       reviewTurnActive = false;
-      const finished = finishReviewTodo(ctx, "Review was interrupted by session shutdown; rerun /code-review.");
+      const finished = finishReviewTodo(ctx, interruptReviewDiagnostic("Review was interrupted by session shutdown; rerun /code-review."));
       // Shutdown is the last chance to flush a terminal checklist state;
       // retry once before the extension runtime is disposed.
       if (!finished) retryPendingReviewTodoPersistence(ctx);
