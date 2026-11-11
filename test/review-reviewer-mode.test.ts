@@ -301,6 +301,25 @@ describe("review reviewer mode", () => {
     }
   });
 
+  test("reports nothing to comment when report text is zero despite a non-zero checklist count", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\nNo issues found.\n";
+      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 1);
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, state)).toBe(true);
+      expect(sent).toHaveLength(0);
+      expect(notifications.some((n) => n.message.includes("mismatch") && n.message.includes("using the report text"))).toBe(true);
+      expect(notifications.some((n) => n.message.includes("nothing to comment"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("dispatches when checklist says zero but report text has findings", async () => {
     const { root, git } = initRepo();
     try {
