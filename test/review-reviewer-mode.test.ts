@@ -258,7 +258,7 @@ describe("review reviewer mode", () => {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
       const report = "## Findings\nOnly prose without entries.\n";
-      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 1);
+      const { state } = stateWithReport(root, headSha, mainSha, report, 1);
       const unknown = { ...state, findingsCount: undefined };
       const sessionWithUnknown = {
         getBranch: () => [
@@ -266,7 +266,7 @@ describe("review reviewer mode", () => {
           { type: "custom", customType: "pi-code-review/todos", data: unknown },
         ],
       };
-      const { pi, ctx, notifications, sent } = harness();
+      const { pi, ctx, sent } = harness();
       ctx.cwd = root;
       (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionWithUnknown;
       expect(await runReviewReviewerMode(pi as never, ctx as never, unknown)).toBe(false);
