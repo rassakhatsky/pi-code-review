@@ -518,6 +518,35 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.some((n) => n.message.includes("ended incomplete"))).toBe(true);
   });
 
+  test("bare --reviewer with truncation-incomplete coverage falls through to a fresh review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const completed = completedScopeState(repoRoot, 1);
+    const truncated = {
+      ...completed,
+      outcome: "incomplete" as const,
+      items: completed.items.map((item) =>
+        item.id === "validate"
+          ? { ...item, status: "blocked" as const, detail: "Partial review_diff coverage: 1 file(s) truncated before the tail was fetched (b.txt)" }
+          : item,
+      ),
+    };
+    const harness = createExtensionHarness(truncated);
+    const report = "## Findings\n1. issue (blocking): fix the leak in b.txt\n";
+    const context = createReviewContext(repoRoot, harness, truncated, () => true, [report]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--reviewer", context);
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).not.toContain("Generate reviewer comments");
+    expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
+    expect(harness.notifications.some((n) => n.message.includes("incomplete diff coverage"))).toBe(true);
+    const truncatedBefore = await harness.lifecycle.get("before_agent_start")?.({ prompt: harness.sentMessages[0], systemPrompt: "base system" }, context);
+    const truncatedSystemPrompt = (truncatedBefore as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
+    expect(truncatedSystemPrompt).toContain("Reviewer-comment mode is enabled");
+  });
+
   test("bare --reviewer fallthrough branches run a fresh review", async () => {
     // Main-moved since review must fall through like HEAD-moved.
     {
