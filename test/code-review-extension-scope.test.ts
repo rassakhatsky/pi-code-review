@@ -495,7 +495,9 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).not.toContain("Generate reviewer comments");
     expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
-    expect(harness.sentMessages[0]).toContain("Reviewer-comment mode is enabled");
+    const movedHeadBefore = await harness.lifecycle.get("before_agent_start")?.({ prompt: harness.sentMessages[0], systemPrompt: "base system" }, context);
+    const movedHeadSystemPrompt = (movedHeadBefore as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
+    expect(movedHeadSystemPrompt).toContain("Reviewer-comment mode is enabled");
   });
 
   test("bare --reviewer fallthrough branches run a fresh review", async () => {
@@ -518,7 +520,9 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.sentMessages).toHaveLength(1);
       expect(harness.sentMessages[0]).not.toContain("Generate reviewer comments");
       expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
-      expect(harness.sentMessages[0]).toContain("Reviewer-comment mode is enabled");
+      const mainMovedBefore = await harness.lifecycle.get("before_agent_start")?.({ prompt: harness.sentMessages[0], systemPrompt: "base system" }, context);
+      const mainMovedSystemPrompt = (mainMovedBefore as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
+      expect(mainMovedSystemPrompt).toContain("Reviewer-comment mode is enabled");
     }
     // Missing report in a fresh session must fall through, not reuse.
     {
@@ -533,7 +537,9 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.sentMessages).toHaveLength(1);
       expect(harness.sentMessages[0]).not.toContain("Generate reviewer comments");
       expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
-      expect(harness.sentMessages[0]).toContain("Reviewer-comment mode is enabled");
+      const missingReportBefore = await harness.lifecycle.get("before_agent_start")?.({ prompt: harness.sentMessages[0], systemPrompt: "base system" }, context);
+      const missingReportSystemPrompt = (missingReportBefore as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
+      expect(missingReportSystemPrompt).toContain("Reviewer-comment mode is enabled");
     }
     // Unparsable Findings count with a set checklist count must fall through.
     {
@@ -549,7 +555,9 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.sentMessages).toHaveLength(1);
       expect(harness.sentMessages[0]).not.toContain("Generate reviewer comments");
       expect(harness.sentMessages[0]).toContain("Review the current branch against local main");
-      expect(harness.sentMessages[0]).toContain("Reviewer-comment mode is enabled");
+      const unparsableBefore = await harness.lifecycle.get("before_agent_start")?.({ prompt: harness.sentMessages[0], systemPrompt: "base system" }, context);
+      const unparsableSystemPrompt = (unparsableBefore as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
+      expect(unparsableSystemPrompt).toContain("Reviewer-comment mode is enabled");
     }
   });
 
