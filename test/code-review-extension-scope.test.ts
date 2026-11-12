@@ -500,6 +500,24 @@ describe("code review extension foreground lifecycle", () => {
     expect(movedHeadSystemPrompt).toContain("Reviewer-comment mode is enabled");
   });
 
+  test("bare --reviewer after an incomplete review reuses the report with a warning", async () => {
+    const { repoRoot } = createReviewRepository();
+    const completed = completedScopeState(repoRoot, 1);
+    const incomplete = { ...completed, outcome: "incomplete" as const };
+    const harness = createExtensionHarness(incomplete);
+    const report = "## Findings\n1. issue (blocking): fix the leak in b.txt\n";
+    const context = createReviewContext(repoRoot, harness, incomplete, () => true, [report]);
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--reviewer", context);
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("Generate reviewer comments");
+    expect(harness.sentMessages[0]).toContain("fix the leak");
+    expect(harness.notifications.some((n) => n.message.includes("ended incomplete"))).toBe(true);
+  });
+
   test("bare --reviewer fallthrough branches run a fresh review", async () => {
     // Main-moved since review must fall through like HEAD-moved.
     {
