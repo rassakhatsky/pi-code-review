@@ -216,6 +216,10 @@ describe("review reviewer mode", () => {
       expect(sent[0]).not.toContain("left unapplied");
       expect(sent[0]).toContain("no comments generated for omitted entries");
       expect(sent[0]).not.toContain("optional polish");
+      expect(sent[0]).toContain("fix leak 1");
+      expect(sent[0]).not.toContain("fix leak 30");
+      expect(sent[0].indexOf("fix leak 1")).toBeLessThan(sent[0].indexOf("fix leak 2"));
+      expect(sent[0]).toContain("of 30 finding entries");
       expect(notifications.some((n) => n.message.includes("finding entries"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
