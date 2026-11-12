@@ -177,6 +177,31 @@ describe("review reviewer mode", () => {
     }
   });
 
+  test("dispatches when post-todo follow-up has no reviewer comments", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak in topic.txt\n";
+      const { state } = stateWithReport(root, headSha, mainSha, report, 1);
+      const sessionWithPostTodoChat = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: state },
+          { type: "message", message: { role: "assistant", content: "Thanks, looking into it." } },
+        ],
+      };
+      const { pi, ctx, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionWithPostTodoChat;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, state)).toBe(true);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("fix the leak");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("dispatches reviewer comments from the last report", async () => {
     const { root, git } = initRepo();
     try {
