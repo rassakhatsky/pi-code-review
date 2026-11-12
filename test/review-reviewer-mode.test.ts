@@ -196,6 +196,61 @@ describe("review reviewer mode", () => {
     }
   });
 
+  test("dispatches when scope repoRoot is undefined via cwd fallback", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak in topic.txt\n";
+      const base = stateWithReport(root, headSha, mainSha, report, 1);
+      const state = { ...base.state, scope: { ...base.state.scope!, repoRoot: undefined } };
+      const sessionManager = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: state },
+        ],
+      };
+      const { pi, ctx, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, state)).toBe(true);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("fix the leak");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("falls through when scope repoRoot is undefined outside a git repo", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak in topic.txt\n";
+      const base = stateWithReport(root, headSha, mainSha, report, 1);
+      const state = { ...base.state, scope: { ...base.state.scope!, repoRoot: undefined } };
+      const sessionManager = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: "pi-code-review/todos", data: state },
+        ],
+      };
+      const outside = mkdtempSync(join(tmpdir(), "pi-reviewer-mode-nogit-"));
+      try {
+        const { pi, ctx, notifications, sent } = harness();
+        ctx.cwd = outside;
+        (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+        expect(await runReviewReviewerMode(pi as never, ctx as never, state)).toBe(false);
+        expect(sent).toHaveLength(0);
+        expect(notifications.some((n) => n.message.includes("fresh review"))).toBe(true);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("truncates large reports to Findings-only with comments trailer", async () => {
     const { root, git } = initRepo();
     try {
