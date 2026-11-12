@@ -33,7 +33,7 @@ const MAX_FIX_OVERVIEW_CHARS = 2_000;
 // coverage signal on the validate row. Those reviews stay unfixable even
 // though other incomplete states are fixable: the tail was never reviewed,
 // so applying fixes would mutate the tree from a partial report.
-function isTruncationIncompleteReview(state: ReviewTodoState): boolean {
+export function isTruncationIncompleteReview(state: ReviewTodoState): boolean {
   return state.items.some((item) => item.detail?.includes(REVIEW_DIFF_TRUNCATED_SIGNAL) ?? false);
 }
 
@@ -50,7 +50,7 @@ export function extractFixReportOverview(report: string): string | undefined {
   return Array.from(overview).length > MAX_FIX_OVERVIEW_CHARS ? `${truncateTextByCodePoints(overview, MAX_FIX_OVERVIEW_CHARS)}\n…` : overview;
 }
 
-async function readCurrentFixBaseline(repoRoot: string): Promise<{ headSha?: string; mainSha?: string }> {
+export async function readCurrentFixBaseline(repoRoot: string): Promise<{ headSha?: string; mainSha?: string }> {
   let headSha: string | undefined;
   let mainSha: string | undefined;
   try {
@@ -85,15 +85,17 @@ async function readWorkingTreeStatus(repoRoot: string, trackedOnly = false): Pro
 // Length-capped fix prompt that keeps whole finding entries instead of a
 // halved middle: capped-out entries are counted, so the fixer reports them
 // as unapplied rather than silently dropping a blocking fix.
-function buildTruncatedFixReport(report: string): { text: string; keptEntries: number; omittedEntries: number; unparsed: boolean } {
+export function buildTruncatedFixReport(report: string, options?: { includeOptional?: boolean; omittedTrailer?: string }): { text: string; keptEntries: number; omittedEntries: number; unparsed: boolean } {
   // Bound the overview scan: headings live at the head, so the first 64k
   // chars are plenty and the lazy regex never scans a huge tail.
   const overview = extractFixReportOverview(report.slice(0, 64 * 1024));
   const overviewText = overview ? `Code overview (from full report):\n${overview}\n\n` : "";
   const { findings, optional } = extractPublishedReviewSections(report);
+  const includeOptional = options?.includeOptional ?? true;
+  const omittedTrailer = options?.omittedTrailer ?? "report each as left unapplied with its subject";
   const blocks = [
     ...(findings === undefined ? [] : splitReviewEntryBlocks(findings, PUBLISHED_FINDINGS_ENTRY_PATTERN)),
-    ...(optional === undefined ? [] : splitReviewEntryBlocks(optional, PUBLISHED_OPTIONAL_ENTRY_PATTERN)),
+    ...(includeOptional && optional !== undefined ? splitReviewEntryBlocks(optional, PUBLISHED_OPTIONAL_ENTRY_PATTERN) : []),
   ].map((block) => block.trim()).filter((block) => block.length > 0);
   const totalChars = Array.from(report).length;
   if (blocks.length === 0) {
@@ -122,7 +124,7 @@ function buildTruncatedFixReport(report: string): { text: string; keptEntries: n
       omitted += 1;
     }
   }
-  const omittedNote = omitted > 0 ? `\n\n…(${omitted} of ${blocks.length} entries omitted for length; report each as left unapplied with its subject)` : "";
+  const omittedNote = omitted > 0 ? `\n\n…(${omitted} of ${blocks.length} entries omitted for length; ${omittedTrailer})` : "";
   return {
     text: `${overviewText}${kept.join("\n\n")}${omittedNote}\n\n(truncated from ${totalChars} chars)`,
     keptEntries: kept.length,
