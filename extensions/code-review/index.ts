@@ -79,6 +79,7 @@ import {
   assistantMessageText,
   runReviewFixMode,
 } from "../../internal/review-fix-mode.js";
+import { runReviewReviewerMode } from "../../internal/review-reviewer-mode.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -1554,7 +1555,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, reviewerReview, deepReview, fixReview, prNumber, mode, agent } = parsed;
+        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, prNumber, mode, agent } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1572,6 +1573,24 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             reviewFixCommitBlockActive = unstaged;
           });
           return;
+        }
+
+        // Bare --reviewer after a finished run reuses the last published
+        // report like --fix instead of re-running the reviewer fan-out.
+        // Combined flags still run a fresh review with comments enabled.
+        const isBareReviewerRerun = reviewerReview
+          && !fullReview
+          && !nitsReview
+          && !deepReview
+          && !quickReview
+          && prNumber === undefined
+          && mode === "full";
+        if (isBareReviewerRerun && reviewTodoState && !reviewTodoState.active
+          && (reviewTodoState.outcome === "complete" || reviewTodoState.outcome === "incomplete")
+          && reviewTodoState.scope) {
+          if (await runReviewReviewerMode(pi, ctx, reviewTodoState)) return;
+          // Unreusable report, baseline, or count: fall through to a fresh
+          // review with comments enabled instead of refusing like --fix.
         }
 
         let setupRepoRoot: string | undefined;
