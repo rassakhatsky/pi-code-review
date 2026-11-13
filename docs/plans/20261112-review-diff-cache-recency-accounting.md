@@ -45,10 +45,10 @@ Commit per task on `main` per repo convention. Each task's tests must pass befor
 
 ### Task 1: Raw-cache hit refreshes recency (LRU)
 
-- [ ] In the raw-cache hit path, `reviewDiffRawCache.delete(rawKey)` then `set(rawKey, entry)` before `rawEntry = entry` (mirror page-cache hit at ~1135)
-- [ ] Add a one-line comment: LRU, not FIFO — hot files must survive eviction during the 7-lens fanout
-- [ ] Typecheck: `bun run typecheck`
-- [ ] Lint: `bun run lint`
+- [x] In the raw-cache hit path, `reviewDiffRawCache.delete(rawKey)` then `set(rawKey, entry)` before `rawEntry = entry` (mirror page-cache hit at ~1135)
+- [x] Add a one-line comment: LRU, not FIFO — hot files must survive eviction during the 7-lens fanout
+- [x] Typecheck: `bun run typecheck`
+- [x] Lint: `bun run lint`
 
 ### Task 2: Count code points, not code units
 

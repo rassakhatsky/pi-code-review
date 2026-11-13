@@ -1143,6 +1143,11 @@ export function registerReviewGitScopeGuard(
       }
       const rawKey = reviewDiffRawCacheKey(cwd, baseline, scopedPath);
       let rawEntry = reviewDiffRawCache.get(rawKey);
+      if (rawEntry !== undefined) {
+        // LRU, not FIFO — hot files must survive eviction during the 7-lens fanout.
+        reviewDiffRawCache.delete(rawKey);
+        reviewDiffRawCache.set(rawKey, rawEntry);
+      }
       if (rawEntry === undefined) {
         let inflight = reviewDiffRawInflight.get(rawKey);
         if (inflight === undefined) {
