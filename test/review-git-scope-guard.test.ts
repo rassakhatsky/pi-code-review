@@ -1162,6 +1162,133 @@ describe("review Git scope guard", () => {
     }
   });
 
+  test("raw-cache hit refreshes recency", async () => {
+    // Raw cache is LRU: a raw hit via an uncached tail page must protect
+    // the hot entry from entry-cap eviction. Page hits return early and do
+    // not touch the raw cache, so the refresh has to go through a page miss.
+    const repository = mkdtempSync(join(tmpdir(), "pi-code-review-rawlru-"));
+    const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+    const fileCount = 205;
+    const changedFiles = Array.from({ length: fileCount }, (_, index) => `file-${index}.txt`);
+    const hotFile = "file-5.txt";
+    const largeContent = `${"x".repeat(72)}\n`.repeat(1000);
+
+    try {
+      runGit(["init", "-b", "main"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test User"]);
+      for (const file of changedFiles) writeFileSync(join(repository, file), "main\n");
+      runGit(["add", "."]);
+      runGit(["commit", "-m", "main"]);
+      const mainSha = runGit(["rev-parse", "HEAD"]);
+      runGit(["checkout", "-b", "feature"]);
+      for (const file of changedFiles) {
+        writeFileSync(join(repository, file), file === hotFile ? largeContent : "feature\n");
+      }
+      runGit(["commit", "-am", "feature"]);
+      const headSha = runGit(["rev-parse", "HEAD"]);
+
+      clearReviewDiffCache();
+      clearReviewDiffCoverage();
+      let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+      const pi = {
+        registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+          if (tool.name === "review_diff") reviewDiff = tool;
+        },
+        on() {},
+      } as unknown as ExtensionAPI;
+      const scope: ReviewDiffScope = { repoRoot: repository, mainSha, headSha, changedFiles };
+      registerReviewGitScopeGuard(pi, () => true, () => scope);
+      if (!reviewDiff) throw new Error("review_diff was not registered");
+
+      type Page = { content: Array<{ text: string }>; details: { truncated: boolean; nextOffset?: number; offset: number } };
+      let hotHead: Page | undefined;
+      for (const file of changedFiles) {
+        const page = await reviewDiff.execute("tool-call", { path: file }, undefined, undefined, { cwd: repository }) as Page;
+        if (file === hotFile) hotHead = page;
+      }
+      if (!hotHead?.details.truncated || hotHead.details.nextOffset === undefined) {
+        throw new Error("hot file fixture must be truncated with a tail page");
+      }
+      expect(reviewDiffCacheStats().rawEntries).toBeLessThanOrEqual(200);
+
+      // Tail page misses the page cache but hits the raw cache, refreshing
+      // raw recency without changing retained counts.
+      const afterFillRaw = reviewDiffCacheStats().rawChars;
+      const hotTail = await reviewDiff.execute("tool-call", { path: hotFile, offset: hotHead.details.nextOffset }, undefined, undefined, { cwd: repository }) as Page;
+      expect(reviewDiffCacheStats().rawChars).toBe(afterFillRaw);
+      expect(reviewDiffCacheStats().rawEntries).toBeLessThanOrEqual(200);
+      if (!hotTail.details.truncated || hotTail.details.nextOffset === undefined) {
+        throw new Error("hot file fixture must have a second tail page");
+      }
+
+      // Fetch an evicted tiny file to force one eviction per cache. LRU keeps
+      // the hot large raw (tiny-for-tiny swap, rawChars unchanged); FIFO
+      // without refresh evicts the hot large raw and rawChars drops.
+      const beforeEvict = reviewDiffCacheStats();
+      await reviewDiff.execute("tool-call", { path: changedFiles[0]! }, undefined, undefined, { cwd: repository });
+      const afterEvict = reviewDiffCacheStats();
+      expect(afterEvict.rawEntries).toBeLessThanOrEqual(200);
+      expect(afterEvict.rawChars).toBe(beforeEvict.rawChars);
+
+      // Hot raw survived: its next tail page is a raw hit with no growth.
+      // A FIFO eviction above would make this a miss that re-inserts the
+      // large raw and jumps rawChars.
+      await reviewDiff.execute("tool-call", { path: hotFile, offset: hotTail.details.nextOffset }, undefined, undefined, { cwd: repository });
+      expect(reviewDiffCacheStats().rawChars).toBe(afterEvict.rawChars);
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
+  test("review_diff cache accounting counts code points", async () => {
+    // Astral-plane characters are two UTF-16 code units but one code point;
+    // the 5M cap and stats must use code points so emoji-heavy diffs stay honest.
+    const repository = mkdtempSync(join(tmpdir(), "pi-code-review-codepoints-"));
+    const runGit = (args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+    const changedPath = "emoji.txt";
+    try {
+      runGit(["init", "-b", "main"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test User"]);
+      writeFileSync(join(repository, changedPath), "main\n");
+      runGit(["add", changedPath]);
+      runGit(["commit", "-m", "main"]);
+      const mainSha = runGit(["rev-parse", "HEAD"]);
+      runGit(["checkout", "-b", "feature"]);
+      writeFileSync(join(repository, changedPath), `${"feature \u{1F600}\u{1F389}\n"}`.repeat(200));
+      runGit(["commit", "-am", "feature"]);
+      const headSha = runGit(["rev-parse", "HEAD"]);
+      clearReviewDiffCache();
+      clearReviewDiffCoverage();
+      let reviewDiff: { execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+      const pi = {
+        registerTool(tool: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) {
+          if (tool.name === "review_diff") reviewDiff = tool;
+        },
+        on() {},
+      } as unknown as ExtensionAPI;
+      registerReviewGitScopeGuard(pi, () => true, () => ({ repoRoot: repository, mainSha, headSha, changedFiles: [changedPath] }));
+      if (!reviewDiff) throw new Error("review_diff was not registered");
+      const first = await reviewDiff.execute("tool-call", { path: changedPath }, undefined, undefined, { cwd: repository }) as { content: Array<{ text: string }> };
+      const pageText = first.content[0]?.text ?? "";
+      const expectedChars = Array.from(pageText).length;
+      // Fixture guard: astral chars must make code units and points differ,
+      // otherwise the test cannot catch a .length regression.
+      expect(pageText.length).toBeGreaterThan(expectedChars);
+      const rawDiff = execFileSync("git", ["diff", "--text", "--no-ext-diff", "--no-textconv", `${mainSha}...${headSha}`, "--", changedPath], { cwd: repository, encoding: "utf8" }) as unknown as string;
+      const expectedRawChars = Array.from(rawDiff).length;
+      expect(rawDiff.length).toBeGreaterThan(expectedRawChars);
+      const stats = reviewDiffCacheStats();
+      expect(stats.chars).toBe(expectedChars);
+      expect(stats.rawChars).toBe(expectedRawChars);
+      clearReviewDiffCache();
+      expect(reviewDiffCacheStats()).toEqual({ entries: 0, chars: 0, rawEntries: 0, rawChars: 0 });
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
   test("blocks only git commit for unstaged fix runs", () => {
     for (const command of [
       "git commit -m fix",

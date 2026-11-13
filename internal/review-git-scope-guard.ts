@@ -263,7 +263,7 @@ function paginateReviewDiffText(text: string, offset: number, cachedChars?: read
   return { text: `${prefix}${page}\n…truncated, ${Buffer.byteLength(text, "utf8")} bytes total — partial coverage: fetch next page with offset ${nextOffset}`, truncated: true, nextOffset, totalChars };
 }
 
-const reviewDiffCache = new Map<string, { text: string; truncated: boolean; nextOffset?: number; totalChars: number }>();
+const reviewDiffCache = new Map<string, { text: string; truncated: boolean; nextOffset?: number; totalChars: number; chars: number }>();
 let reviewDiffCacheChars = 0;
 // Coverage signal consumed at settlement: files that returned truncated:true
 // without a later truncated:false page are partial coverage, not full review.
@@ -1143,6 +1143,11 @@ export function registerReviewGitScopeGuard(
       }
       const rawKey = reviewDiffRawCacheKey(cwd, baseline, scopedPath);
       let rawEntry = reviewDiffRawCache.get(rawKey);
+      if (rawEntry !== undefined) {
+        // LRU, not FIFO — hot files must survive eviction during the 7-lens fanout.
+        reviewDiffRawCache.delete(rawKey);
+        reviewDiffRawCache.set(rawKey, rawEntry);
+      }
       if (rawEntry === undefined) {
         let inflight = reviewDiffRawInflight.get(rawKey);
         if (inflight === undefined) {
@@ -1156,14 +1161,14 @@ export function registerReviewGitScopeGuard(
             const entry = { text: fetched, chars: Array.from(fetched) };
             reviewDiffRawCache.delete(rawKey);
             reviewDiffRawCache.set(rawKey, entry);
-            reviewDiffRawChars += fetched.length;
+            reviewDiffRawChars += entry.chars.length;
             // shortcut: a single oversize entry exceeds the cap; keep the most-recent so tail pages reuse one git diff instead of re-running per page.
             while (reviewDiffRawCache.size > 1 && (reviewDiffRawCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffRawChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS)) {
               const oldest = reviewDiffRawCache.keys().next();
               if (oldest.done) break;
               const oldestRaw = reviewDiffRawCache.get(oldest.value);
               reviewDiffRawCache.delete(oldest.value);
-              if (oldestRaw !== undefined) reviewDiffRawChars -= oldestRaw.text.length;
+              if (oldestRaw !== undefined) reviewDiffRawChars -= oldestRaw.chars.length;
             }
             return entry;
           })();
@@ -1187,8 +1192,9 @@ export function registerReviewGitScopeGuard(
       const { text, truncated } = page;
       markReviewDiffCoverage(scopedPath, truncated, page.totalChars, offset, page.nextOffset);
       reviewDiffCache.delete(cacheKey);
-      reviewDiffCache.set(cacheKey, { text, truncated, ...(page.nextOffset !== undefined ? { nextOffset: page.nextOffset } : {}), totalChars: page.totalChars });
-      reviewDiffCacheChars += text.length;
+      const pageChars = Array.from(text).length;
+      reviewDiffCache.set(cacheKey, { text, truncated, ...(page.nextOffset !== undefined ? { nextOffset: page.nextOffset } : {}), totalChars: page.totalChars, chars: pageChars });
+      reviewDiffCacheChars += pageChars;
       // Bound total retained bytes, not just entries: 200 truncated
       // entries would otherwise hold ~6MB across consecutive reviews.
       while (reviewDiffCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffCacheChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS) {
@@ -1196,7 +1202,7 @@ export function registerReviewGitScopeGuard(
         if (oldest.done) break;
         const oldestEntry = reviewDiffCache.get(oldest.value);
         reviewDiffCache.delete(oldest.value);
-        if (oldestEntry !== undefined) reviewDiffCacheChars -= oldestEntry.text.length;
+        if (oldestEntry !== undefined) reviewDiffCacheChars -= oldestEntry.chars;
       }
       return {
         content: [{ type: "text", text }],
