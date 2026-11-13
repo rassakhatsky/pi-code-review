@@ -61,10 +61,10 @@ Commit per task on `main` per repo convention. Each task's tests must pass befor
 
 ### Task 3: Focused cache tests
 
-- [ ] Add test: raw-cache hit refreshes recency — fill raw cache past the entry cap with one hot key re-hit, assert the hot entry survives
-- [ ] Add test: accounting counts code points — content with astral-plane characters, assert `reviewDiffCacheStats()` chars equal code-point total and drop to 0 after eviction/clear
-- [ ] Run `bun test test/review-git-scope-guard.test.ts`
-- [ ] Run `bun run test:fast`
+- [x] Add test: raw-cache hit refreshes recency — fill raw cache past the entry cap with one hot key re-hit, assert the hot entry survives
+- [x] Add test: accounting counts code points — content with astral-plane characters, assert `reviewDiffCacheStats()` chars equal code-point total and drop to 0 after eviction/clear
+- [x] Run `bun test test/review-git-scope-guard.test.ts`
+- [x] Run `bun run test:fast`
 
 ### Task 4: Verify acceptance criteria
 
