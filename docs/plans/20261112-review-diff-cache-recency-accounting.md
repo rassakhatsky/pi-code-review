@@ -68,11 +68,11 @@ Commit per task on `main` per repo convention. Each task's tests must pass befor
 
 ### Task 4: Verify acceptance criteria
 
-- [ ] `bun run typecheck` passes
-- [ ] `bun run lint` passes
-- [ ] `bun test` passes (full suite)
-- [ ] `make ci` passes
-- [ ] README validation: no flag, command, or path changed — no docs update needed; confirm nothing user-visible in this diff
+- [x] `bun run typecheck` passes
+- [x] `bun run lint` passes
+- [x] `bun test` passes (full suite)
+- [x] `make ci` passes
+- [x] README validation: no flag, command, or path changed — no docs update needed; confirm nothing user-visible in this diff
 
 ## Post-Completion
 
