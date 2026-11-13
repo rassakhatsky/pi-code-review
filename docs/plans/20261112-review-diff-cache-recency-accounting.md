@@ -52,12 +52,12 @@ Commit per task on `main` per repo convention. Each task's tests must pass befor
 
 ### Task 2: Count code points, not code units
 
-- [ ] Raw insert: `reviewDiffRawChars += entry.chars.length` instead of `fetched.length`
-- [ ] Raw evict: subtract `oldestRaw.chars.length` instead of `oldestRaw.text.length`
-- [ ] Page insert: add per-entry code-point count (`Array.from(text).length` or reuse slice length) instead of `text.length`
-- [ ] Page evict: subtract the stored count
-- [ ] Typecheck: `bun run typecheck`
-- [ ] Lint: `bun run lint`
+- [x] Raw insert: `reviewDiffRawChars += entry.chars.length` instead of `fetched.length`
+- [x] Raw evict: subtract `oldestRaw.chars.length` instead of `oldestRaw.text.length`
+- [x] Page insert: add per-entry code-point count (`Array.from(text).length` or reuse slice length) instead of `text.length`
+- [x] Page evict: subtract the stored count
+- [x] Typecheck: `bun run typecheck`
+- [x] Lint: `bun run lint`
 
 ### Task 3: Focused cache tests
 
