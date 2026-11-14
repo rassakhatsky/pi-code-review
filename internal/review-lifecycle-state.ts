@@ -1,0 +1,101 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ReviewSubagentResult } from "./review-fanout-validation.js";
+import type { ReviewDiffScope } from "./review-git-scope-guard.js";
+import type { ReviewTodoState } from "./review-todos.js";
+
+export type PendingReviewPrompt = {
+  generation: string;
+  inputObserved: boolean;
+  candidateInvalidated: boolean;
+};
+
+export type PendingReviewTodoPersistence = {
+  context: ExtensionContext;
+  state: ReviewTodoState;
+  operation: string;
+  finalize: boolean;
+};
+
+// Mutable review lifecycle state, previously inline `let` bindings in the
+// extension entry. One instance per extension registration; create it inside
+// codeReviewExtension so concurrent harnesses never share state.
+export type ReviewLifecycleState = {
+  reviewScopeGuardActive: boolean;
+  reviewFixCommitBlockActive: boolean;
+  activeReviewScope: ReviewDiffScope | undefined;
+  reviewTodoState: ReviewTodoState | undefined;
+  reviewToolsBefore: string[] | undefined;
+  reviewTurnActive: boolean;
+  reviewNitsEnabled: boolean;
+  reviewDeepEnabled: boolean;
+  reviewReviewerEnabled: boolean;
+  pendingReviewPrompt: PendingReviewPrompt | undefined;
+  reviewPromptDispatchTimer: ReturnType<typeof setTimeout> | undefined;
+  reviewAgentEndSettlementTimer: ReturnType<typeof setTimeout> | undefined;
+  reviewAgentEndFailed: boolean;
+  reviewAgentEndFailureDiagnostic: string | undefined;
+  reviewAgentEndLastAssistantMessage: Record<string, unknown> | undefined;
+  reviewUnsupportedAsyncDiagnostic: string | undefined;
+  reviewToolFailureDiagnostic: string | undefined;
+  reviewSubagentResultDiagnostic: string | undefined;
+  reviewFailedSubagentResults: ReviewSubagentResult[];
+  reviewConcurrentSubagentDiagnostic: string | undefined;
+  reviewValidatedForegroundFanout: boolean;
+  reviewWorkflowRetryCount: number;
+  reviewWorkflowRetryEligible: boolean;
+  pendingReviewTodoPersistence: PendingReviewTodoPersistence | undefined;
+  reviewNavigationBlockCount: number;
+};
+
+export function createReviewLifecycleState(): ReviewLifecycleState {
+  return {
+    reviewScopeGuardActive: false,
+    reviewFixCommitBlockActive: false,
+    activeReviewScope: undefined,
+    reviewTodoState: undefined,
+    reviewToolsBefore: undefined,
+    reviewTurnActive: false,
+    reviewNitsEnabled: false,
+    reviewDeepEnabled: false,
+    reviewReviewerEnabled: false,
+    pendingReviewPrompt: undefined,
+    reviewPromptDispatchTimer: undefined,
+    reviewAgentEndSettlementTimer: undefined,
+    reviewAgentEndFailed: false,
+    reviewAgentEndFailureDiagnostic: undefined,
+    reviewAgentEndLastAssistantMessage: undefined,
+    reviewUnsupportedAsyncDiagnostic: undefined,
+    reviewToolFailureDiagnostic: undefined,
+    reviewSubagentResultDiagnostic: undefined,
+    reviewFailedSubagentResults: [],
+    reviewConcurrentSubagentDiagnostic: undefined,
+    reviewValidatedForegroundFanout: false,
+    reviewWorkflowRetryCount: 0,
+    reviewWorkflowRetryEligible: false,
+    pendingReviewTodoPersistence: undefined,
+    reviewNavigationBlockCount: 0,
+  };
+}
+
+export function clearReviewPromptDispatchTimer(state: ReviewLifecycleState): void {
+  if (state.reviewPromptDispatchTimer !== undefined) {
+    clearTimeout(state.reviewPromptDispatchTimer);
+    state.reviewPromptDispatchTimer = undefined;
+  }
+}
+
+// Per-turn diagnostics reset shared by release, session restore, and the
+// before_agent_start claim. Covers exactly the fields all three cleared
+// before; per-site extras (failed receipts, retry count, intent flags) stay
+// at their call sites so retry and re-review behavior cannot drift.
+export function clearReviewTurnDiagnostics(state: ReviewLifecycleState): void {
+  state.reviewAgentEndFailed = false;
+  state.reviewAgentEndFailureDiagnostic = undefined;
+  state.reviewAgentEndLastAssistantMessage = undefined;
+  state.reviewUnsupportedAsyncDiagnostic = undefined;
+  state.reviewToolFailureDiagnostic = undefined;
+  state.reviewSubagentResultDiagnostic = undefined;
+  state.reviewConcurrentSubagentDiagnostic = undefined;
+  state.reviewValidatedForegroundFanout = false;
+  state.reviewWorkflowRetryEligible = false;
+}

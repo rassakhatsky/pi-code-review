@@ -16,7 +16,9 @@ import {
 } from "../../internal/review-agent-assets.js";
 export { sweepReviewAgentTempFiles, writeReviewAgentAssetIfChanged };
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { REVIEW_DIFF_TRUNCATED_SIGNAL, clearReviewDiffCoverage, formatReviewDiffTruncatedDiagnostic, getReviewDiffIncompleteFiles, registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
+import { registerReviewGitScopeGuard } from "../../internal/review-git-scope-guard.js";
+import { REVIEW_DIFF_TRUNCATED_SIGNAL, clearReviewDiffCoverage, formatReviewDiffTruncatedDiagnostic, getReviewDiffIncompleteFiles } from "../../internal/review-diff-cache.js";
+import type { ReviewDiffScope } from "../../internal/review-git-scope.js";
 import {
   buildReviewMessage,
   COMMAND_MARKER,
@@ -57,7 +59,6 @@ import {
   NO_REVIEW_FAILURE_REASON,
   REVIEW_SUBAGENT_FAILURE_STATES,
   REVIEW_SUBAGENT_SUCCESS_STATES,
-  type ReviewSubagentResult,
 } from "../../internal/review-fanout-validation.js";
 import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
 import {
@@ -80,6 +81,17 @@ import {
   runReviewFixMode,
 } from "../../internal/review-fix-mode.js";
 import { runReviewReviewerMode } from "../../internal/review-reviewer-mode.js";
+import {
+  clearReviewPromptDispatchTimer,
+  clearReviewTurnDiagnostics,
+  createReviewLifecycleState,
+} from "../../internal/review-lifecycle-state.js";
+import { createReviewDispatch } from "../../internal/review-dispatch.js";
+export {
+  REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
+  REVIEW_PROMPT_DISPATCH_TIMEOUT_MS,
+  REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS,
+} from "../../internal/review-dispatch.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -93,20 +105,6 @@ const STALE_REVIEW_AGENT_DIR_MS = 7 * 24 * 60 * 60 * 1000;
 // Crash-leftover sweep must only match atomic-write temps; anything else is
 // a real asset. Shared predicate in review-atomic-file keeps the producer
 // and all sweeps from drifting.
-const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
-// Scale for the review settlement timeouts, so the timing-sensitive tests
-// can run fast (PI_CODE_REVIEW_TIMEOUT_SCALE=0.02 bun test). Defaults to 1.
-function reviewTimeoutScale(): number {
-  const parsed = Number(process.env.PI_CODE_REVIEW_TIMEOUT_SCALE);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
-}
-const REVIEW_TIMEOUT_SCALE = reviewTimeoutScale();
-export const REVIEW_PROMPT_DISPATCH_TIMEOUT_MS = Math.max(1, Math.round(6_000 * REVIEW_TIMEOUT_SCALE));
-export const REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
-export const REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
-// Post-deadline 25ms busy-polls before a never-idle agent fails closed
-// instead of rescheduling forever (8 polls ≈ 200ms of extra grace).
-const MAX_AGENT_END_POST_DEADLINE_CHECKS = 8;
 const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
 const REVIEW_SCOPE_GUARD_BRIDGE_FILENAME = "review-git-scope-guard.ts";
 const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("../../internal/review-git-scope-guard.ts", import.meta.url));
@@ -195,13 +193,6 @@ function reviewGenerationRuntimeAgents(generation: string | undefined): Record<s
     reviewGenerationAssets(generation).agents.map(({ name, runtimeName }) => [name, runtimeName]),
   );
 }
-
-type PendingReviewTodoPersistence = {
-  context: ExtensionContext;
-  state: ReviewTodoState;
-  operation: string;
-  finalize: boolean;
-};
 
 type PreparedReview =
   | { kind: "skip"; message: string }
@@ -315,36 +306,7 @@ async function ensureProjectReviewAgents(
 }
 
 export default function codeReviewExtension(pi: ExtensionAPI) {
-  let reviewScopeGuardActive = false;
-  // Commit block for unstaged `--fix` runs: set when an unstaged fix is
-  // dispatched, cleared when its turn settles or the session moves on.
-  let reviewFixCommitBlockActive = false;
-  let activeReviewScope: ReviewDiffScope | undefined;
-  let reviewTodoState: ReviewTodoState | undefined;
-  let reviewToolsBefore: string[] | undefined;
-  let reviewTurnActive = false;
-  let reviewNitsEnabled = false;
-  let reviewDeepEnabled = false;
-  let reviewReviewerEnabled = false;
-  let pendingReviewPrompt: {
-    generation: string;
-    inputObserved: boolean;
-    candidateInvalidated: boolean;
-  } | undefined;
-  let reviewPromptDispatchTimer: ReturnType<typeof setTimeout> | undefined;
-  let reviewAgentEndSettlementTimer: ReturnType<typeof setTimeout> | undefined;
-  let reviewAgentEndFailed = false;
-  let reviewAgentEndFailureDiagnostic: string | undefined;
-  let reviewAgentEndLastAssistantMessage: Record<string, unknown> | undefined;
-  let reviewUnsupportedAsyncDiagnostic: string | undefined;
-  let reviewToolFailureDiagnostic: string | undefined;
-  let reviewSubagentResultDiagnostic: string | undefined;
-  let reviewFailedSubagentResults: ReviewSubagentResult[] = [];
-  let reviewConcurrentSubagentDiagnostic: string | undefined;
-  let reviewValidatedForegroundFanout = false;
-  let reviewWorkflowRetryCount = 0;
-  let reviewWorkflowRetryEligible = false;
-  let pendingReviewTodoPersistence: PendingReviewTodoPersistence | undefined;
+  const lifecycle = createReviewLifecycleState();
 
   const pruneStaleReviewAgentDirectories = (state: ReviewTodoState | undefined) => {
     const repoRoot = state?.scope?.repoRoot;
@@ -410,19 +372,19 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       .replaceAll("$RUNTIME_SCALE_LEAN_REVIEWER", runtimeAgentName("scale-lean-reviewer"))
       .replaceAll("$REVIEWER_STATES_JSON", JSON.stringify({ failure: [...REVIEW_SUBAGENT_FAILURE_STATES], success: [...REVIEW_SUBAGENT_SUCCESS_STATES] }))
       .replaceAll("$REVIEWER_LENSES_JSON", JSON.stringify(Object.fromEntries(REVIEW_AGENT_SPECS.map((spec) => [spec.name, spec.description]))))
-      .replaceAll("$NITS_MODE_DIRECTIVE", reviewNitsEnabled
+      .replaceAll("$NITS_MODE_DIRECTIVE", lifecycle.reviewNitsEnabled
         ? "Nitpicks are enabled for this review (--nits): a precise, local style preference may appear as `nitpick (non-blocking)` under Optional feedback."
         : "Nitpicks are disabled for this review: do not emit any `nitpick (non-blocking)` comment. If a style preference is unusually useful, precise, and local, report it as `suggestion (non-blocking)` instead, or drop it.")
-      .replaceAll("$DEEP_MODE_DIRECTIVE", reviewDeepEnabled
+      .replaceAll("$DEEP_MODE_DIRECTIVE", lifecycle.reviewDeepEnabled
         ? "Deep mode is enabled for this review (--deep): for each candidate finding, run a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it."
         : "Deep mode is disabled for this review: run a bounded history lookup only when a candidate finding's origin in the committed diff is genuinely ambiguous.")
-      .replaceAll("$REVIEWER_MODE_DIRECTIVE", reviewReviewerEnabled ? REVIEWER_MODE_ON : REVIEWER_MODE_OFF);
+      .replaceAll("$REVIEWER_MODE_DIRECTIVE", lifecycle.reviewReviewerEnabled ? REVIEWER_MODE_ON : REVIEWER_MODE_OFF);
   };
 
   const captureReviewScope = (
     scope: Pick<ReviewScope, "repoRoot" | "branch" | "mergeBase" | "mainSha" | "headSha" | "changedFiles" | "changedFilesTruncated">,
   ): ReviewDiffScope => {
-    activeReviewScope = Object.freeze({
+    lifecycle.activeReviewScope = Object.freeze({
       repoRoot: scope.repoRoot,
       branch: scope.branch,
       mergeBase: scope.mergeBase,
@@ -431,7 +393,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       changedFiles: Object.freeze([...scope.changedFiles]),
       ...(scope.changedFilesTruncated !== undefined ? { changedFilesTruncated: scope.changedFilesTruncated } : {}),
     });
-    return activeReviewScope;
+    return lifecycle.activeReviewScope;
   };
 
   const prepareReview = async (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName, fullReview = false, prNumber?: number, currentBranch?: string): Promise<PreparedReview> => {
@@ -482,17 +444,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
     // A single-lens review does not cover the seven lenses, so it cannot satisfy a full re-review.
     const previousCompleted = mode === "full"
-      && reviewTodoState
-      && reviewTodoState.mode === "full"
-      && !reviewTodoState.active
-      && reviewTodoState.outcome === "complete"
-      && reviewTodoState.scope
-      ? reviewTodoState
+      && lifecycle.reviewTodoState
+      && lifecycle.reviewTodoState.mode === "full"
+      && !lifecycle.reviewTodoState.active
+      && lifecycle.reviewTodoState.outcome === "complete"
+      && lifecycle.reviewTodoState.scope
+      ? lifecycle.reviewTodoState
       : undefined;
 
     if (mode === "full" && !fullReview && prNumber === undefined && previousCompleted?.scope) {
       const previousScope = previousCompleted.scope;
-      const currentIntent = { nits: reviewNitsEnabled, deep: reviewDeepEnabled, reviewer: reviewReviewerEnabled };
+      const currentIntent = { nits: lifecycle.reviewNitsEnabled, deep: lifecycle.reviewDeepEnabled, reviewer: lifecycle.reviewReviewerEnabled };
       // A prior run under different intent flags never satisfies a plain re-review.
       const intentMatches = reviewIntentMatches(previousCompleted.reviewIntent, currentIntent);
       if (intentMatches && reviewScopeIdentity(previousScope) === reviewScopeIdentity(scope)) {
@@ -545,9 +507,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const state = {
       ...baseState,
       reviewIntent: {
-        nits: reviewNitsEnabled,
-        deep: reviewDeepEnabled,
-        ...(reviewReviewerEnabled ? { reviewer: true } : {}),
+        nits: lifecycle.reviewNitsEnabled,
+        deep: lifecycle.reviewDeepEnabled,
+        ...(lifecycle.reviewReviewerEnabled ? { reviewer: true } : {}),
         ...(prNumber !== undefined ? { prNumber } : {}),
       },
     };
@@ -578,9 +540,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     };
   };
 
-  registerReviewGitScopeGuard(pi, () => reviewScopeGuardActive, () => activeReviewScope, () => reviewFixCommitBlockActive);
+  registerReviewGitScopeGuard(pi, () => lifecycle.reviewScopeGuardActive, () => lifecycle.activeReviewScope, () => lifecycle.reviewFixCommitBlockActive);
 
-  const persistReviewTodo = (state: ReviewTodoState | undefined = reviewTodoState) => {
+  const persistReviewTodo = (state: ReviewTodoState | undefined = lifecycle.reviewTodoState) => {
     if (state) pi.appendEntry(REVIEW_TODO_ENTRY, state);
   };
 
@@ -595,7 +557,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const updateReviewTodoStateInMemory = (ctx: ExtensionContext, state: ReviewTodoState) => {
-    reviewTodoState = state;
+    lifecycle.reviewTodoState = state;
     renderReviewTodo(ctx, state);
   };
 
@@ -615,7 +577,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     } catch (error) {
       if (!options.retainOnFailure && !options.finalize) throw error;
 
-      pendingReviewTodoPersistence = {
+      lifecycle.pendingReviewTodoPersistence = {
         context: ctx,
         state,
         operation,
@@ -627,13 +589,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       return { persisted: false, error: diagnostic };
     }
 
-    pendingReviewTodoPersistence = undefined;
+    lifecycle.pendingReviewTodoPersistence = undefined;
     updateReviewTodoStateInMemory(ctx, state);
     return { persisted: true };
   };
 
   const retryPendingReviewTodoPersistence = (ctx?: ExtensionContext) => {
-    const pending = pendingReviewTodoPersistence;
+    const pending = lifecycle.pendingReviewTodoPersistence;
     if (!pending) return true;
 
     const retryContext = ctx ?? pending.context;
@@ -654,7 +616,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       } else {
         const diagnostic = `Checklist persistence failed during ${pending.operation} retry: ${reviewPersistenceErrorMessage(error)}`;
         const terminalState = markReviewIncomplete(pending.state, diagnostic);
-        pendingReviewTodoPersistence = {
+        lifecycle.pendingReviewTodoPersistence = {
           ...pending,
           state: terminalState,
           operation: "the incomplete review state",
@@ -673,34 +635,27 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       return false;
     }
 
-    pendingReviewTodoPersistence = undefined;
+    lifecycle.pendingReviewTodoPersistence = undefined;
     updateReviewTodoStateInMemory(retryContext, pending.state);
     if (pending.finalize) releaseReviewTodo();
     return true;
   };
 
   const activateReviewTools = () => {
-    if (reviewToolsBefore === undefined) {
-      reviewToolsBefore = removeReviewOnlyTools(pi.getActiveTools());
+    if (lifecycle.reviewToolsBefore === undefined) {
+      lifecycle.reviewToolsBefore = removeReviewOnlyTools(pi.getActiveTools());
     }
     const activeTools = removeReviewOnlyTools(pi.getActiveTools());
     pi.setActiveTools([...activeTools, ...REVIEW_ONLY_TOOL_NAMES]);
   };
 
   const restoreReviewTools = () => {
-    if (reviewToolsBefore !== undefined) {
-      pi.setActiveTools(reviewToolsBefore);
-      reviewToolsBefore = undefined;
+    if (lifecycle.reviewToolsBefore !== undefined) {
+      pi.setActiveTools(lifecycle.reviewToolsBefore);
+      lifecycle.reviewToolsBefore = undefined;
       return;
     }
     pi.setActiveTools(removeReviewOnlyTools(pi.getActiveTools()));
-  };
-
-  const clearReviewPromptDispatchTimer = () => {
-    if (reviewPromptDispatchTimer !== undefined) {
-      clearTimeout(reviewPromptDispatchTimer);
-      reviewPromptDispatchTimer = undefined;
-    }
   };
 
   // A finished generation is never needed again: generation keys are unique
@@ -720,43 +675,35 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const releaseReviewTodo = () => {
-    const finishedState = reviewTodoState;
+    const finishedState = lifecycle.reviewTodoState;
     pruneStaleReviewAgentDirectories(finishedState);
     removeFinishedReviewAgentDirectory(finishedState);
-    clearReviewPromptDispatchTimer();
-    if (reviewAgentEndSettlementTimer !== undefined) {
-      clearTimeout(reviewAgentEndSettlementTimer);
-      reviewAgentEndSettlementTimer = undefined;
+    clearReviewPromptDispatchTimer(lifecycle);
+    if (lifecycle.reviewAgentEndSettlementTimer !== undefined) {
+      clearTimeout(lifecycle.reviewAgentEndSettlementTimer);
+      lifecycle.reviewAgentEndSettlementTimer = undefined;
     }
-    pendingReviewPrompt = undefined;
-    reviewAgentEndFailed = false;
-    reviewAgentEndFailureDiagnostic = undefined;
-    reviewAgentEndLastAssistantMessage = undefined;
-    reviewUnsupportedAsyncDiagnostic = undefined;
-    reviewToolFailureDiagnostic = undefined;
-    reviewSubagentResultDiagnostic = undefined;
-    reviewFailedSubagentResults = [];
-    reviewConcurrentSubagentDiagnostic = undefined;
-    reviewValidatedForegroundFanout = false;
-    reviewWorkflowRetryCount = 0;
-    reviewWorkflowRetryEligible = false;
-    reviewTurnActive = false;
-    reviewNitsEnabled = false;
-    reviewDeepEnabled = false;
-    reviewReviewerEnabled = false;
-    reviewScopeGuardActive = false;
-    activeReviewScope = undefined;
+    lifecycle.pendingReviewPrompt = undefined;
+    clearReviewTurnDiagnostics(lifecycle);
+    lifecycle.reviewFailedSubagentResults = [];
+    lifecycle.reviewWorkflowRetryCount = 0;
+    lifecycle.reviewTurnActive = false;
+    lifecycle.reviewNitsEnabled = false;
+    lifecycle.reviewDeepEnabled = false;
+    lifecycle.reviewReviewerEnabled = false;
+    lifecycle.reviewScopeGuardActive = false;
+    lifecycle.activeReviewScope = undefined;
     clearReviewDiffCoverage();
     restoreReviewTools();
   };
 
-  const reviewIsInProgress = () => reviewTodoState?.active === true || pendingReviewTodoPersistence?.finalize === true;
+  const reviewIsInProgress = () => lifecycle.reviewTodoState?.active === true || lifecycle.pendingReviewTodoPersistence?.finalize === true;
 
   const notifyIfReviewIsInProgress = (ctx: ExtensionContext) => {
     // A failed terminal append must be retried before deciding whether a new
     // command can start. Otherwise a durable finalization failure looks like
     // an unrelated active review forever.
-    if (pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return true;
+    if (lifecycle.pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return true;
     if (!reviewIsInProgress()) return false;
     ctx.ui.notify("A code review is already in progress. Wait until it finishes before starting another review.", "warning");
     return true;
@@ -764,14 +711,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
   const beginReviewTodo = (ctx: ExtensionContext, state: ReviewTodoState) => {
     if (reviewIsInProgress()) throw new Error("Cannot start a review while another review is in progress.");
-    if (!activeReviewScope) throw new Error("Cannot start a review without a resolved scope.");
+    if (!lifecycle.activeReviewScope) throw new Error("Cannot start a review without a resolved scope.");
     clearReviewDiffCoverage();
-    reviewWorkflowRetryCount = 0;
+    lifecycle.reviewWorkflowRetryCount = 0;
     setReviewTodoState(ctx, state);
     try {
       activateReviewTools();
     } catch (error) {
-      reviewTodoState = undefined;
+      lifecycle.reviewTodoState = undefined;
       renderReviewTodo(ctx, undefined);
       restoreReviewTools();
       throw error;
@@ -786,12 +733,12 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const truncatedDiagnostic = formatReviewDiffTruncatedDiagnostic(incomplete);
     const diagnostics = [
       truncatedDiagnostic,
-      reviewUnsupportedAsyncDiagnostic,
-      reviewToolFailureDiagnostic,
-      reviewSubagentResultDiagnostic,
-      !reviewValidatedForegroundFanout ? reviewConcurrentSubagentDiagnostic : undefined,
+      lifecycle.reviewUnsupportedAsyncDiagnostic,
+      lifecycle.reviewToolFailureDiagnostic,
+      lifecycle.reviewSubagentResultDiagnostic,
+      !lifecycle.reviewValidatedForegroundFanout ? lifecycle.reviewConcurrentSubagentDiagnostic : undefined,
     ].filter((diagnostic): diagnostic is string => typeof diagnostic === "string" && diagnostic.length > 0);
-    if (!reviewValidatedForegroundFanout && diagnostics.length === 0) {
+    if (!lifecycle.reviewValidatedForegroundFanout && diagnostics.length === 0) {
       diagnostics.push("No validated foreground reviewer fan-out result; use the documented fallback.");
     }
     return [...new Set(diagnostics)];
@@ -804,7 +751,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     let nextState = state;
     const expectedReviewerKeys = new Set(expectedReviewReviewerKeys(state));
     const unmappedFailureKeys: string[] = [];
-    for (const failedResult of reviewFailedSubagentResults) {
+    for (const failedResult of lifecycle.reviewFailedSubagentResults) {
       const reviewerId = typeof failedResult.key === "string" ? failedResult.key : undefined;
       if (!reviewerId || !expectedReviewerKeys.has(reviewerId)) {
         unmappedFailureKeys.push(reviewerId ?? "(missing reviewer key)");
@@ -829,7 +776,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     // the truncated-coverage signal and letting --fix proceed on a partial
     // report. Truncated coverage sorts first so the 500-char detail cap
     // cannot amputate the fail-closed signal.
-    if (!reviewValidatedForegroundFanout && reviewTurnActive) {
+    if (!lifecycle.reviewValidatedForegroundFanout && lifecycle.reviewTurnActive) {
       const aggregateDiagnostics = [
         truncatedDiagnosticFrom(diagnostics),
         ...diagnostics.filter((diagnostic) => diagnostic !== truncatedDiagnosticFrom(diagnostics)),
@@ -851,7 +798,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     // complete outcome would misreport blind-spot coverage and let the
     // unchanged-diff skip and --fix treat it as fully reviewed. Gate on the
     // coverage signal itself; the diagnostic string is display-only.
-    if (reviewValidatedForegroundFanout && reviewTurnActive && getReviewDiffIncompleteFiles().length > 0) {
+    if (lifecycle.reviewValidatedForegroundFanout && lifecycle.reviewTurnActive && getReviewDiffIncompleteFiles().length > 0) {
       const truncatedDiagnostic = truncatedDiagnosticFrom(diagnostics)
         ?? formatReviewDiffTruncatedDiagnostic(getReviewDiffIncompleteFiles());
       if (truncatedDiagnostic !== undefined) {
@@ -892,11 +839,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const finishReviewTodo = (ctx: ExtensionContext, diagnostic?: string) => {
-    if (!reviewTodoState?.active) return true;
-    if (pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return false;
-    if (!reviewTodoState?.active) return true;
+    if (!lifecycle.reviewTodoState?.active) return true;
+    if (lifecycle.pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return false;
+    if (!lifecycle.reviewTodoState?.active) return true;
 
-    let state = reviewTodoState;
+    let state = lifecycle.reviewTodoState;
     if (diagnostic) {
       state = markReviewIncomplete(state, diagnostic);
       // Keep the active in-memory state until the terminal append succeeds.
@@ -940,7 +887,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         finalState,
         `Checklist persistence failed during the final review state: ${persistence.error ?? "unknown error"}`,
       );
-      // Keep pendingReviewTodoPersistence.state as the intended durable
+      // Keep lifecycle.pendingReviewTodoPersistence.state as the intended durable
       // terminal result, but show a terminal incomplete fallback until it can
       // be persisted successfully.
       updateReviewTodoStateInMemory(ctx, fallbackState);
@@ -953,9 +900,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const finishReviewAfterTerminalFailure = (ctx: ExtensionContext, explicitDiagnostic?: string) => {
-    if (!reviewTodoState?.active) return;
+    if (!lifecycle.reviewTodoState?.active) return;
     const diagnostics = [
-      reviewAgentEndFailureDiagnostic,
+      lifecycle.reviewAgentEndFailureDiagnostic,
       ...reviewCoverageDiagnostics(),
     ].filter((diagnostic): diagnostic is string => typeof diagnostic === "string" && diagnostic.length > 0);
     const diagnostic = explicitDiagnostic
@@ -969,33 +916,25 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const restoreReviewSession = (ctx: ExtensionContext) => {
-    if (pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return;
-    reviewTurnActive = false;
-    reviewScopeGuardActive = false;
-    reviewFixCommitBlockActive = false;
-    activeReviewScope = undefined;
-    pendingReviewPrompt = undefined;
-    clearReviewPromptDispatchTimer();
-    if (reviewAgentEndSettlementTimer !== undefined) {
-      clearTimeout(reviewAgentEndSettlementTimer);
-      reviewAgentEndSettlementTimer = undefined;
+    if (lifecycle.pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return;
+    lifecycle.reviewTurnActive = false;
+    lifecycle.reviewScopeGuardActive = false;
+    lifecycle.reviewFixCommitBlockActive = false;
+    lifecycle.activeReviewScope = undefined;
+    lifecycle.pendingReviewPrompt = undefined;
+    clearReviewPromptDispatchTimer(lifecycle);
+    if (lifecycle.reviewAgentEndSettlementTimer !== undefined) {
+      clearTimeout(lifecycle.reviewAgentEndSettlementTimer);
+      lifecycle.reviewAgentEndSettlementTimer = undefined;
     }
-    reviewAgentEndFailed = false;
-    reviewAgentEndFailureDiagnostic = undefined;
-    reviewAgentEndLastAssistantMessage = undefined;
-    reviewUnsupportedAsyncDiagnostic = undefined;
-    reviewToolFailureDiagnostic = undefined;
-    reviewSubagentResultDiagnostic = undefined;
-    reviewFailedSubagentResults = [];
-    reviewConcurrentSubagentDiagnostic = undefined;
-    reviewValidatedForegroundFanout = false;
-    reviewWorkflowRetryCount = 0;
-    reviewWorkflowRetryEligible = false;
+    clearReviewTurnDiagnostics(lifecycle);
+    lifecycle.reviewFailedSubagentResults = [];
+    lifecycle.reviewWorkflowRetryCount = 0;
     restoreReviewTools();
 
     const restored = restoreReviewTodoStateResult(ctx);
     if (restored.kind === "missing") {
-      reviewTodoState = undefined;
+      lifecycle.reviewTodoState = undefined;
       renderReviewTodo(ctx, undefined);
       return;
     }
@@ -1003,7 +942,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const corruptionDiagnostic = restored.kind === "corrupt" ? restored.diagnostic : undefined;
     let state = restored.state;
     if (!state) {
-      reviewTodoState = undefined;
+      lifecycle.reviewTodoState = undefined;
       renderReviewTodo(ctx, undefined);
       if (corruptionDiagnostic) ctx.ui.notify(corruptionDiagnostic, "error");
       return;
@@ -1034,173 +973,16 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     }
     if (interruptionDiagnostic) ctx.ui.notify(interruptionDiagnostic, "warning");
     if (corruptionDiagnostic) ctx.ui.notify(corruptionDiagnostic, "error");
-    renderReviewTodo(ctx, reviewTodoState);
+    renderReviewTodo(ctx, lifecycle.reviewTodoState);
   };
 
-  const settleReviewPromptDispatch = (
-    ctx: ExtensionContext,
-    generation: string,
-    diagnostic?: string,
-  ) => {
-    const pending = pendingReviewPrompt;
-    if (
-      !pending
-      || pending.generation !== generation
-      || reviewTurnActive
-      || reviewTodoState?.active !== true
-    ) return;
-
-    clearReviewPromptDispatchTimer();
-    pendingReviewPrompt = undefined;
-    finishReviewAfterTerminalFailure(
-      ctx,
-      diagnostic ?? "review prompt dispatch completed without starting a review turn",
-    );
-  };
-
-  const observeReviewPromptDispatch = (
-    ctx: ExtensionContext,
-    generation: string,
-    dispatch: Promise<void>,
-  ) => {
-    void dispatch.then(
-      () => settleReviewPromptDispatch(ctx, generation),
-      (error) => settleReviewPromptDispatch(
-        ctx,
-        generation,
-        `review prompt dispatch failed: ${error instanceof Error ? error.message : String(error)}`,
-      ),
-    );
-  };
-
-  const scheduleReviewPromptDispatchTimeout = (ctx: ExtensionContext, generation: string) => {
-    clearReviewPromptDispatchTimer();
-    if (!pendingReviewPrompt || pendingReviewPrompt.generation !== generation) return;
-    reviewPromptDispatchTimer = setTimeout(() => {
-      reviewPromptDispatchTimer = undefined;
-      const pending = pendingReviewPrompt;
-      // A correlated input has been accepted, but before_agent_start may still
-      // be delayed by another extension. Give that hook one additional bounded
-      // grace period, then fail closed if it never claims the review turn.
-      if (pending?.generation === generation && pending.inputObserved) {
-        reviewPromptDispatchTimer = setTimeout(() => {
-          reviewPromptDispatchTimer = undefined;
-          settleReviewPromptDispatch(
-            ctx,
-            generation,
-            "review prompt dispatch timed out after input was observed without starting a review turn",
-          );
-        }, REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS);
-        return;
-      }
-      settleReviewPromptDispatch(ctx, generation, "review prompt dispatch timed out before starting a review turn");
-    }, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS);
-  };
-
-  const scheduleReviewAgentEndSettlement = (ctx: ExtensionContext) => {
-    if (reviewAgentEndSettlementTimer !== undefined) return;
-
-    const deadline = Date.now() + REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS;
-    // Bound the busy-poll so a never-idle agent fails closed instead of
-    // rescheduling forever past the deadline.
-    let postDeadlineChecks = 0;
-    const check = () => {
-      reviewAgentEndSettlementTimer = undefined;
-      if (!reviewAgentEndFailed || !reviewTurnActive) return;
-
-      const idle = typeof ctx.isIdle !== "function" || ctx.isIdle();
-      if (!idle) {
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) {
-          postDeadlineChecks += 1;
-          if (postDeadlineChecks > MAX_AGENT_END_POST_DEADLINE_CHECKS) {
-            reviewAgentEndFailed = false;
-            reviewTurnActive = false;
-            finishReviewAfterTerminalFailure(ctx, "review agent stayed busy past the settlement grace period");
-            return;
-          }
-        }
-        // The deadline is only a polling grace period. A busy agent may still be
-        // in an automatic retry, so never release review state while it is busy.
-        reviewAgentEndSettlementTimer = setTimeout(check, remaining > 0 ? Math.min(25, remaining) : 25);
-        return;
-      }
-
-      reviewAgentEndFailed = false;
-      reviewTurnActive = false;
-      finishReviewAfterTerminalFailure(ctx);
-    };
-
-    reviewAgentEndSettlementTimer = setTimeout(check, 0);
-  };
-
-  const retryReviewWorkflow = (ctx: ExtensionContext) => {
-    if (
-      reviewValidatedForegroundFanout
-      || !reviewWorkflowRetryEligible
-      || reviewSubagentResultDiagnostic === undefined
-      || reviewWorkflowRetryCount >= MAX_FOREGROUND_WORKFLOW_RETRIES
-    ) return false;
-
-    const state = reviewTodoState;
-    const generation = reviewGenerationForState(state);
-    if (!state || !generation) return false;
-
-    const retryTodo = applyReviewTodoAction(state, {
-      action: "start",
-      id: "validate",
-      detail: `Retrying the foreground reviewer workflow (${reviewWorkflowRetryCount + 1}/${MAX_FOREGROUND_WORKFLOW_RETRIES})`,
-    });
-    if (retryTodo.state === state) return false;
-    const persistence = setReviewTodoState(ctx, retryTodo.state, {
-      operation: "the reviewer workflow retry state",
-      retainOnFailure: true,
-    });
-    if (!persistence.persisted) {
-      finishReviewAfterTerminalFailure(
-        ctx,
-        `Unable to persist the reviewer workflow retry state: ${persistence.error ?? "unknown error"}`,
-      );
-      return false;
-    }
-
-    reviewWorkflowRetryCount += 1;
-    reviewTurnActive = false;
-    reviewScopeGuardActive = false;
-    reviewAgentEndFailed = false;
-    reviewAgentEndFailureDiagnostic = undefined;
-    reviewAgentEndLastAssistantMessage = undefined;
-    pendingReviewPrompt = {
-      generation,
-      inputObserved: false,
-      candidateInvalidated: false,
-    };
-
-    const retryMessage = [
-      reviewCorrelationMarker(generation),
-      reviewDispatchMarker(generation),
-      "The previous reviewer result was not recognized as the package-owned foreground workflow.",
-      "Retry the exact file-backed workflow once with async: false. Do not call individual reviewers directly.",
-      "If the retry still fails, preserve any mapped reviewer results, mark only the unavailable reviewer or validation step, and publish a partial report.",
-    ].join("\n");
-
-    try {
-      // Declared return type is void; the runtime may still hand back a promise.
-      // SAFETY: the cast only probes for a thenable (`typeof dispatch?.then`) and never assumes one; a void return stays undefined.
-      const dispatch = pi.sendUserMessage(retryMessage) as unknown as Promise<void> | undefined;
-      scheduleReviewPromptDispatchTimeout(ctx, generation);
-      if (typeof dispatch?.then === "function") {
-        observeReviewPromptDispatch(ctx, generation, dispatch);
-      }
-    } catch (error) {
-      pendingReviewPrompt = undefined;
-      finishReviewAfterTerminalFailure(
-        ctx,
-        `review workflow retry dispatch failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    return true;
-  };
+  const reviewDispatch = createReviewDispatch({
+    lifecycle,
+    finishAfterTerminalFailure: (ctx, diagnostic) => finishReviewAfterTerminalFailure(ctx, diagnostic),
+    generationForState: (state) => reviewGenerationForState(state),
+    persistTodoState: (ctx, state, options) => setReviewTodoState(ctx, state, options),
+    sendUserMessage: (message) => pi.sendUserMessage(message),
+  });
 
   pi.registerTool({
     name: REVIEW_TODO_TOOL_NAME,
@@ -1210,7 +992,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     parameters: REVIEW_TODO_PARAMS,
     executionMode: "sequential",
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const state = reviewTodoState;
+      const state = lifecycle.reviewTodoState;
       if (!state || !state.active) {
         return {
           content: [{ type: "text", text: "No code review checklist is active." }],
@@ -1255,32 +1037,31 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   // the user on this tree point forever. After bounded retries the in-memory
   // state is already terminal, so allow navigation and let restore retry
   // the pending append later.
-  let reviewNavigationBlockCount = 0;
   const blockReviewNavigationOnce = (ctx: ExtensionContext, reason: string) => {
-    reviewNavigationBlockCount += 1;
-    if (reviewNavigationBlockCount < 3) return { cancel: true };
-    reviewNavigationBlockCount = 0;
+    lifecycle.reviewNavigationBlockCount += 1;
+    if (lifecycle.reviewNavigationBlockCount < 3) return { cancel: true };
+    lifecycle.reviewNavigationBlockCount = 0;
     ctx.ui.notify(`${reason} Proceeding without a durable checklist; the pending state will retry on restore.`, "error");
     return undefined;
   };
 
   pi.on("session_before_tree", async (_event, ctx) => {
-    reviewTurnActive = false;
-    reviewFixCommitBlockActive = false;
+    lifecycle.reviewTurnActive = false;
+    lifecycle.reviewFixCommitBlockActive = false;
     // Resolve any failed append before the session leaf changes. Restoration
     // can leave a terminal state inactive in memory while its append is still
     // pending, so the active flag alone is not a navigation barrier.
-    if (pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) {
+    if (lifecycle.pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) {
       return blockReviewNavigationOnce(ctx, "Checklist persistence keeps failing.");
     }
-    if (!reviewTodoState?.active) {
-      reviewNavigationBlockCount = 0;
+    if (!lifecycle.reviewTodoState?.active) {
+      lifecycle.reviewNavigationBlockCount = 0;
       return;
     }
     if (!finishReviewTodo(ctx, interruptReviewDiagnostic("Review was interrupted by session-tree navigation; rerun /code-review."))) {
       return blockReviewNavigationOnce(ctx, "Checklist persistence keeps failing.");
     }
-    reviewNavigationBlockCount = 0;
+    lifecycle.reviewNavigationBlockCount = 0;
   });
 
   pi.on("session_tree", async (_event, ctx) => {
@@ -1288,7 +1069,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   });
 
   pi.on("input", (event) => {
-    const dispatchedReview = pendingReviewPrompt;
+    const dispatchedReview = lifecycle.pendingReviewPrompt;
     if (!dispatchedReview) return;
 
     if (event.source !== "extension") {
@@ -1325,7 +1106,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       : (event as { prompt?: unknown }).prompt;
     if (typeof triggerPrompt !== "string") return {};
 
-    const dispatchedReview = pendingReviewPrompt;
+    const dispatchedReview = lifecycle.pendingReviewPrompt;
     const dispatchMarker = dispatchedReview ? reviewDispatchMarker(dispatchedReview.generation) : undefined;
     const correlationMarker = dispatchedReview ? reviewCorrelationMarker(dispatchedReview.generation) : undefined;
     const hasDispatchMarker = dispatchMarker !== undefined && triggerPrompt.includes(dispatchMarker);
@@ -1337,9 +1118,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       && dispatchedReview.inputObserved
       && !hasForeignReviewMarker
       && (!dispatchedReview.candidateInvalidated || hasDispatchMarker)
-      && reviewTodoState?.active === true
-      && activeReviewScope !== undefined
-      && reviewGenerationForState(reviewTodoState) === dispatchedReview.generation;
+      && lifecycle.reviewTodoState?.active === true
+      && lifecycle.activeReviewScope !== undefined
+      && reviewGenerationForState(lifecycle.reviewTodoState) === dispatchedReview.generation;
 
     if (!isActiveReviewPrompt) {
       // A one-shot input lease correlates transformed prompts after a matching
@@ -1348,46 +1129,35 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       return {};
     }
 
-    clearReviewPromptDispatchTimer();
-    pendingReviewPrompt = undefined;
-    if (reviewAgentEndSettlementTimer !== undefined) {
-      clearTimeout(reviewAgentEndSettlementTimer);
-      reviewAgentEndSettlementTimer = undefined;
-    }
-    reviewAgentEndFailed = false;
-    reviewAgentEndFailureDiagnostic = undefined;
-    reviewAgentEndLastAssistantMessage = undefined;
-    reviewUnsupportedAsyncDiagnostic = undefined;
-    reviewToolFailureDiagnostic = undefined;
-    reviewSubagentResultDiagnostic = undefined;
-    reviewConcurrentSubagentDiagnostic = undefined;
-    reviewValidatedForegroundFanout = false;
-    reviewWorkflowRetryEligible = false;
-    reviewTurnActive = true;
-    reviewScopeGuardActive = true;
+    clearReviewPromptDispatchTimer(lifecycle);
+    lifecycle.pendingReviewPrompt = undefined;
+    reviewDispatch.clearSettlementTimer();
+    clearReviewTurnDiagnostics(lifecycle);
+    lifecycle.reviewTurnActive = true;
+    lifecycle.reviewScopeGuardActive = true;
     return {
-      systemPrompt: `${event.systemPrompt}\n\n${reviewWorkflowPromptForState(reviewTodoState)}`,
+      systemPrompt: `${event.systemPrompt}\n\n${reviewWorkflowPromptForState(lifecycle.reviewTodoState)}`,
     };
   });
 
   pi.on("tool_result", (event) => {
-    if (!reviewTurnActive || event.toolName !== "subagent") return;
+    if (!lifecycle.reviewTurnActive || event.toolName !== "subagent") return;
     const input = isRecord(event.input) ? event.input : {};
     const details = isRecord(event.details) ? event.details : {};
     const hasExplicitAsyncMode = input.async === true
       || typeof details.asyncId === "string"
       || typeof details.asyncDir === "string"
       || details.mode === "async";
-    const failedSubagentResults = reviewSubagentResultFailures(details, expectedReviewReviewerKeys(reviewTodoState));
+    const failedSubagentResults = reviewSubagentResultFailures(details, expectedReviewReviewerKeys(lifecycle.reviewTodoState));
     const hasWorkflowResults = details.mode === "workflow" && Array.isArray(details.results);
-    if (!reviewValidatedForegroundFanout && hasWorkflowResults && failedSubagentResults.length > 0) {
-      reviewFailedSubagentResults = mergeReviewSubagentResultFailures(
-        reviewFailedSubagentResults,
+    if (!lifecycle.reviewValidatedForegroundFanout && hasWorkflowResults && failedSubagentResults.length > 0) {
+      lifecycle.reviewFailedSubagentResults = mergeReviewSubagentResultFailures(
+        lifecycle.reviewFailedSubagentResults,
         failedSubagentResults,
       );
     }
     if (hasExplicitAsyncMode) {
-      reviewUnsupportedAsyncDiagnostic = "Detached reviewer runs are unsupported; rerun the review with foreground reviewer calls (async: false).";
+      lifecycle.reviewUnsupportedAsyncDiagnostic = "Detached reviewer runs are unsupported; rerun the review with foreground reviewer calls (async: false).";
     }
     if (!event.isError) {
       if (hasExplicitAsyncMode) return;
@@ -1395,41 +1165,41 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const validation = validateReviewSubagentFanout(
         input,
         details,
-        reviewTodoState,
-        activeReviewScope,
-        reviewGenerationRuntimeAgents(reviewGenerationForState(reviewTodoState)),
+        lifecycle.reviewTodoState,
+        lifecycle.activeReviewScope,
+        reviewGenerationRuntimeAgents(reviewGenerationForState(lifecycle.reviewTodoState)),
         WORKFLOW_SCRIPT_PATH,
       );
       if (!validation.valid) {
-        reviewSubagentResultDiagnostic = validation.diagnostic;
-        reviewWorkflowRetryEligible = true;
+        lifecycle.reviewSubagentResultDiagnostic = validation.diagnostic;
+        lifecycle.reviewWorkflowRetryEligible = true;
         return;
       }
 
-      reviewFailedSubagentResults = failedSubagentResults;
+      lifecycle.reviewFailedSubagentResults = failedSubagentResults;
       // A later valid workflow result supersedes a transient malformed result
       // from an earlier retry. Do not leave the old diagnostic sticky.
-      reviewSubagentResultDiagnostic = formatReviewSubagentResultFailureDiagnostic(details, expectedReviewReviewerKeys(reviewTodoState));
-      reviewWorkflowRetryEligible = false;
+      lifecycle.reviewSubagentResultDiagnostic = formatReviewSubagentResultFailureDiagnostic(details, expectedReviewReviewerKeys(lifecycle.reviewTodoState));
+      lifecycle.reviewWorkflowRetryEligible = false;
       // A validated foreground workflow may finish after another top-level
       // call was rejected by the one-call-per-turn guard. Keep the active
       // result; the rejected call must not abort its settlement.
-      reviewValidatedForegroundFanout = true;
-      reviewConcurrentSubagentDiagnostic = undefined;
-      reviewToolFailureDiagnostic = undefined;
+      lifecycle.reviewValidatedForegroundFanout = true;
+      lifecycle.reviewConcurrentSubagentDiagnostic = undefined;
+      lifecycle.reviewToolFailureDiagnostic = undefined;
       return;
     }
 
     const diagnostic = formatReviewToolFailureDiagnostic(event.content, event.details);
     if (diagnostic.includes(SUBAGENT_CALL_IN_PROGRESS_DIAGNOSTIC)) {
-      reviewConcurrentSubagentDiagnostic = diagnostic;
+      lifecycle.reviewConcurrentSubagentDiagnostic = diagnostic;
       return;
     }
-    reviewToolFailureDiagnostic = diagnostic;
+    lifecycle.reviewToolFailureDiagnostic = diagnostic;
   });
 
   pi.on("agent_end", async (event, ctx) => {
-    if (!reviewTurnActive) return;
+    if (!lifecycle.reviewTurnActive) return;
 
     const messages: unknown[] = Array.isArray(event.messages) ? [...event.messages] : [];
     const lastAssistantMessage = [...messages].reverse().find((message) => isRecord(message) && message.role === "assistant");
@@ -1451,50 +1221,44 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
               : stopReason === "error"
                 ? "agent turn failed"
                 : `agent turn ended with unexpected stop reason '${stopReason}'`;
-    reviewAgentEndFailureDiagnostic = stopReason === "stop"
+    lifecycle.reviewAgentEndFailureDiagnostic = stopReason === "stop"
       ? undefined
       : (endDiagnostic ?? terminalFailureDiagnostic)?.replace(/\s+/g, " ").trim();
-    reviewAgentEndFailed = stopReason !== "stop";
-    reviewAgentEndLastAssistantMessage = isRecord(lastAssistantMessage) ? lastAssistantMessage : undefined;
-    if (reviewAgentEndFailed) {
-      scheduleReviewAgentEndSettlement(ctx);
+    lifecycle.reviewAgentEndFailed = stopReason !== "stop";
+    lifecycle.reviewAgentEndLastAssistantMessage = isRecord(lastAssistantMessage) ? lastAssistantMessage : undefined;
+    if (lifecycle.reviewAgentEndFailed) {
+      reviewDispatch.scheduleReviewAgentEndSettlement(ctx);
       return;
     }
 
-    if (reviewAgentEndSettlementTimer !== undefined) {
-      clearTimeout(reviewAgentEndSettlementTimer);
-      reviewAgentEndSettlementTimer = undefined;
-    }
-    reviewAgentEndFailureDiagnostic = undefined;
+    reviewDispatch.clearSettlementTimer();
+    lifecycle.reviewAgentEndFailureDiagnostic = undefined;
   });
 
   const completePublishedReportTodo = (message: Record<string, unknown> | undefined) => {
-    if (!reviewTodoState?.active) return;
-    reviewTodoState = correctPublishedReportTodoCount(reviewTodoState, assistantMessageText(message)).state;
+    if (!lifecycle.reviewTodoState?.active) return;
+    lifecycle.reviewTodoState = correctPublishedReportTodoCount(lifecycle.reviewTodoState, assistantMessageText(message)).state;
   };
 
   pi.on("agent_settled", async (_event, ctx) => {
     // An unstaged fix turn ends here; its commit block must not leak into later turns.
-    reviewFixCommitBlockActive = false;
-    if (!reviewTurnActive) return;
+    lifecycle.reviewFixCommitBlockActive = false;
+    if (!lifecycle.reviewTurnActive) return;
 
-    if (reviewAgentEndFailed) {
-      if (reviewAgentEndSettlementTimer !== undefined) {
-        clearTimeout(reviewAgentEndSettlementTimer);
-        reviewAgentEndSettlementTimer = undefined;
-      }
-      reviewAgentEndFailed = false;
-      reviewTurnActive = false;
+    if (lifecycle.reviewAgentEndFailed) {
+      reviewDispatch.clearSettlementTimer();
+      lifecycle.reviewAgentEndFailed = false;
+      lifecycle.reviewTurnActive = false;
       finishReviewAfterTerminalFailure(ctx);
       return;
     }
 
-    if (!reviewAgentEndLastAssistantMessage) return;
+    if (!lifecycle.reviewAgentEndLastAssistantMessage) return;
 
-    const lastAssistantMessage = reviewAgentEndLastAssistantMessage;
-    reviewAgentEndFailureDiagnostic = undefined;
-    if (retryReviewWorkflow(ctx)) return;
-    completePublishedReportTodo(reviewAgentEndLastAssistantMessage);
+    const lastAssistantMessage = lifecycle.reviewAgentEndLastAssistantMessage;
+    lifecycle.reviewAgentEndFailureDiagnostic = undefined;
+    if (reviewDispatch.retryReviewWorkflow(ctx)) return;
+    completePublishedReportTodo(lifecycle.reviewAgentEndLastAssistantMessage);
 
     // Reviewer coverage failures are represented by individual checklist rows
     // and a warning note. They must not turn a cleanly stopped parent turn
@@ -1507,9 +1271,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    reviewFixCommitBlockActive = false;
-    if (reviewTodoState?.active) {
-      reviewTurnActive = false;
+    lifecycle.reviewFixCommitBlockActive = false;
+    if (lifecycle.reviewTodoState?.active) {
+      lifecycle.reviewTurnActive = false;
       const finished = finishReviewTodo(ctx, interruptReviewDiagnostic("Review was interrupted by session shutdown; rerun /code-review."));
       // Shutdown is the last chance to flush a terminal checklist state;
       // retry once before the extension runtime is disposed.
@@ -1562,15 +1326,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
         // No turn is active here (a busy agent returned above), so any set
         // commit block is stale from a dropped fix dispatch; reset it.
-        reviewFixCommitBlockActive = false;
+        lifecycle.reviewFixCommitBlockActive = false;
         if (notifyIfReviewIsInProgress(ctx)) return;
-        reviewNitsEnabled = nitsReview;
-        reviewDeepEnabled = deepReview;
-        reviewReviewerEnabled = reviewerReview;
+        lifecycle.reviewNitsEnabled = nitsReview;
+        lifecycle.reviewDeepEnabled = deepReview;
+        lifecycle.reviewReviewerEnabled = reviewerReview;
 
         if (fixReview) {
-          await runReviewFixMode(pi, ctx, reviewTodoState, (unstaged) => {
-            reviewFixCommitBlockActive = unstaged;
+          await runReviewFixMode(pi, ctx, lifecycle.reviewTodoState, (unstaged) => {
+            lifecycle.reviewFixCommitBlockActive = unstaged;
           });
           return;
         }
@@ -1585,10 +1349,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           && !quickReview
           && prNumber === undefined
           && mode === "full";
-        if (isBareReviewerRerun && reviewTodoState && !reviewTodoState.active
-          && (reviewTodoState.outcome === "complete" || reviewTodoState.outcome === "incomplete")
-          && reviewTodoState.scope) {
-          if (await runReviewReviewerMode(pi, ctx, reviewTodoState)) return;
+        if (isBareReviewerRerun && lifecycle.reviewTodoState && !lifecycle.reviewTodoState.active
+          && (lifecycle.reviewTodoState.outcome === "complete" || lifecycle.reviewTodoState.outcome === "incomplete")
+          && lifecycle.reviewTodoState.scope) {
+          if (await runReviewReviewerMode(pi, ctx, lifecycle.reviewTodoState)) return;
           // Unreusable report, baseline, or count: fall through to a fresh
           // review with comments enabled instead of refusing like --fix.
         }
@@ -1654,8 +1418,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           // `git branch --show-current` spawn on the hot path.
           preparedReview = await prepareReview(ctx, mode, agent, fullReview, prNumber, setupBranch);
         } catch (error) {
-          reviewScopeGuardActive = false;
-          activeReviewScope = undefined;
+          lifecycle.reviewScopeGuardActive = false;
+          lifecycle.activeReviewScope = undefined;
           ctx.ui.notify(
             `Unable to prepare code review: ${error instanceof Error ? error.message : String(error)}`,
             "error",
@@ -1674,8 +1438,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         try {
           beginReviewTodo(ctx, preparedReview.state);
         } catch (error) {
-          reviewScopeGuardActive = false;
-          activeReviewScope = undefined;
+          lifecycle.reviewScopeGuardActive = false;
+          lifecycle.activeReviewScope = undefined;
           restoreReviewTools();
           ctx.ui.notify(
             `Unable to start code review: ${error instanceof Error ? error.message : String(error)}`,
@@ -1689,7 +1453,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           finishReviewAfterTerminalFailure(ctx, "review generation identity was unavailable");
           return;
         }
-        pendingReviewPrompt = {
+        lifecycle.pendingReviewPrompt = {
           generation,
           inputObserved: false,
           candidateInvalidated: false,
@@ -1704,13 +1468,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           // extension-visible error lifecycle, so the original asynchronous
           // failure cannot be preserved here. Observe a returned promise when
           // available, but always retain the intentional bounded cleanup fallback.
-          scheduleReviewPromptDispatchTimeout(ctx, generation);
+          reviewDispatch.scheduleReviewPromptDispatchTimeout(ctx, generation);
           if (typeof dispatch?.then === "function") {
-            observeReviewPromptDispatch(ctx, generation, dispatch);
+            reviewDispatch.observeReviewPromptDispatch(ctx, generation, dispatch);
           }
         } catch (error) {
-          pendingReviewPrompt = undefined;
-          reviewTurnActive = false;
+          lifecycle.pendingReviewPrompt = undefined;
+          lifecycle.reviewTurnActive = false;
           finishReviewAfterTerminalFailure(ctx, `review prompt dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
         }
       },
