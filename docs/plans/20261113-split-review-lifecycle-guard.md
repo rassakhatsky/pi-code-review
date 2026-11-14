@@ -42,11 +42,11 @@ Keep these exports stable: `review_todo` tool name, `review_diff` tool name and 
 
 ### Task 2: Extract prompt dispatch and settlement timers
 
-- [ ] Move dispatch timeout and settlement polling into own module
-- [ ] Keep `before_agent_start` and `agent_settled` handlers calling into it
-- [ ] Preserve bounded retry and fail-closed settlement behavior
-- [ ] Run `bun run typecheck`
-- [ ] Run `bun run test:fast` green before Task 3
+- [x] Move dispatch timeout and settlement polling into own module
+- [x] Keep `before_agent_start` and `agent_settled` handlers calling into it
+- [x] Preserve bounded retry and fail-closed settlement behavior
+- [x] Run `bun run typecheck`
+- [x] Run `bun run test:fast` green before Task 3
 
 ### Task 3: Split guard shell parser from git taxonomy
 
