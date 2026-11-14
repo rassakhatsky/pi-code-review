@@ -66,11 +66,11 @@ Keep these exports stable: `review_todo` tool name, `review_diff` tool name and 
 
 ### Task 5: Verify acceptance criteria
 
-- [ ] Run `bun run typecheck`
-- [ ] Run `bun run lint`
-- [ ] Run `bun test` full suite green
-- [ ] Confirm public exports and tool behaviors unchanged
-- [ ] Confirm no new dependencies and no behavior change
+- [x] Run `bun run typecheck`
+- [x] Run `bun run lint`
+- [x] Run `bun test` full suite green
+- [x] Confirm public exports and tool behaviors unchanged
+- [x] Confirm no new dependencies and no behavior change
 
 ## Post-Completion
 
