@@ -16,7 +16,9 @@ import {
 } from "../../internal/review-agent-assets.js";
 export { sweepReviewAgentTempFiles, writeReviewAgentAssetIfChanged };
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { REVIEW_DIFF_TRUNCATED_SIGNAL, clearReviewDiffCoverage, formatReviewDiffTruncatedDiagnostic, getReviewDiffIncompleteFiles, registerReviewGitScopeGuard, type ReviewDiffScope } from "../../internal/review-git-scope-guard.js";
+import { registerReviewGitScopeGuard } from "../../internal/review-git-scope-guard.js";
+import { REVIEW_DIFF_TRUNCATED_SIGNAL, clearReviewDiffCoverage, formatReviewDiffTruncatedDiagnostic, getReviewDiffIncompleteFiles } from "../../internal/review-diff-cache.js";
+import type { ReviewDiffScope } from "../../internal/review-git-scope.js";
 import {
   buildReviewMessage,
   COMMAND_MARKER,

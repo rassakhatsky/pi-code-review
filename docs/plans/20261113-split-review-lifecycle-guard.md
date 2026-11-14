@@ -58,11 +58,11 @@ Keep these exports stable: `review_todo` tool name, `review_diff` tool name and 
 
 ### Task 4: Split review_diff cache and rewire guard bridge
 
-- [ ] Move paged `review_diff` cache and coverage accounting into diff-cache module
-- [ ] Keep `registerReviewGitScopeGuard` as thin bridge with same tool behavior
-- [ ] Rewire `index.ts` scope-guard bridge to new modules
-- [ ] Run `bun run typecheck`
-- [ ] Run `bun run test:fast` green before Task 5
+- [x] Move paged `review_diff` cache and coverage accounting into diff-cache module
+- [x] Keep `registerReviewGitScopeGuard` as thin bridge with same tool behavior
+- [x] Rewire `index.ts` scope-guard bridge to new modules
+- [x] Run `bun run typecheck`
+- [x] Run `bun run test:fast` green before Task 5
 
 ### Task 5: Verify acceptance criteria
 
