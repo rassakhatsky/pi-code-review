@@ -50,11 +50,11 @@ Keep these exports stable: `review_todo` tool name, `review_diff` tool name and 
 
 ### Task 3: Split guard shell parser from git taxonomy
 
-- [ ] Move shell tokenizer and parser (`shellWords`, `shellSegments`, wrapper and executable checks) into shell-parse module
-- [ ] Move git taxonomy and scope violation checks into git-scope module
-- [ ] Keep `reviewGitScopeViolation` and `reviewBashScopeViolation` signatures stable
-- [ ] Run `bun run typecheck`
-- [ ] Run `bun run test:fast` green before Task 4
+- [x] Move shell tokenizer and parser (`shellWords`, `shellSegments`, wrapper and executable checks) into shell-parse module
+- [x] Move git taxonomy and scope violation checks into git-scope module
+- [x] Keep `reviewGitScopeViolation` and `reviewBashScopeViolation` signatures stable
+- [x] Run `bun run typecheck`
+- [x] Run `bun run test:fast` green before Task 4
 
 ### Task 4: Split review_diff cache and rewire guard bridge
 
