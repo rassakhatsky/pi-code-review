@@ -112,7 +112,7 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
     if (!byId.has(label) && !byId.has(entry.id)) byId.set(label, entry);
   }
   const ids = [REVIEW_MODEL_INHERIT_ID, ...[...byId.keys()].sort()];
-  if (skipped > 0 && byId.size > 0 && ctx.hasUI) {
+  if (skipped > 0 && ctx.hasUI) {
     ctx.ui.notify(`Skipped ${skipped} malformed model catalogue entries; offering the remaining models only.`, "warning");
   }
   if (sanitized > 0 && ctx.hasUI) {
