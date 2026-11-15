@@ -139,6 +139,24 @@ function countReviewModelMatches(byId: Map<string, ReviewModelLike>, id: string)
   return [...byId.values()].filter((model) => model.id === id).length;
 }
 
+// shortcut: shared fresh-save guard mirrors askTier; centralize so one path
+// cannot drift to persist an off-list or ambiguous bare-id pin.
+// Returns undefined for inherit (valid), the model for a valid pin, null after warning when invalid.
+function validateFreshReviewModel(
+  ctx: ExtensionContext,
+  byId: Map<string, ReviewModelLike>,
+  model: string,
+  forTier?: string,
+): ReviewModelLike | undefined | null {
+  if (model === REVIEW_MODEL_INHERIT_ID) return undefined;
+  const resolved = findReviewModel(byId, model);
+  if (resolved) return resolved;
+  const suffix = forTier ? ` for ${forTier}.` : `.`;
+  if (countReviewModelMatches(byId, model) > 1) ctx.ui.notify(`Review model "${model}" is ambiguous; use provider/model instead of a bare id.`, "warning");
+  else ctx.ui.notify(`Review model "${model}" is not in the model catalogue; setup made no changes${suffix}`, "warning");
+  return null;
+}
+
 async function promptForReviewModel(
   ctx: ExtensionContext,
   title: string,
@@ -321,14 +339,8 @@ export async function ensureReviewModelSetup(
     const label = tier === "light" ? "Light lenses" : "Reviewer lenses";
     const model = await promptForReviewModel(ctx, `${label} model`, options);
     if (model === undefined) return false;
-    const resolvedModel = model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model);
-    // shortcut: never persist an off-list model pick (typo or ambiguous
-    // bare id); heal covers stale files, this guards the fresh save.
-    if (model !== REVIEW_MODEL_INHERIT_ID && !resolvedModel) {
-      if (countReviewModelMatches(byId, model) > 1) ctx.ui.notify(`Review model "${model}" is ambiguous; use provider/model instead of a bare id.`, "warning");
-      else ctx.ui.notify(`Review model "${model}" is not in the model catalogue; setup made no changes for ${tier}.`, "warning");
-      return false;
-    }
+    const resolvedModel = validateFreshReviewModel(ctx, byId, model, tier);
+    if (resolvedModel === null) return false;
     if (isThinkingLevelsDegraded(resolvedModel)) {
       ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
     }
@@ -352,12 +364,8 @@ export async function ensureReviewModelSetup(
       const { ids, byId } = getCatalogue();
       const model = await promptForReviewModel(ctx, "Review model", ids);
       if (model === undefined) return "no-change";
-      const resolvedModel = model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model);
-      if (model !== REVIEW_MODEL_INHERIT_ID && !resolvedModel) {
-        if (countReviewModelMatches(byId, model) > 1) ctx.ui.notify(`Review model "${model}" is ambiguous; use provider/model instead of a bare id.`, "warning");
-        else ctx.ui.notify(`Review model "${model}" is not in the model catalogue; setup made no changes.`, "warning");
-        return "no-change";
-      }
+      const resolvedModel = validateFreshReviewModel(ctx, byId, model);
+      if (resolvedModel === null) return "no-change";
       if (isThinkingLevelsDegraded(resolvedModel)) {
         ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
       }
