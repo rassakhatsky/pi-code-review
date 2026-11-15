@@ -287,7 +287,8 @@ async function ensureProjectReviewAgents(
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);
   const trustedModel = !tracking.tracked;
   if (tracking.uncertain && (settingsFile?.reviewer?.model ?? settingsFile?.light?.model)) {
-    ctx.ui.notify("Could not verify whether .pi/code-review-settings.json is tracked in git; ignoring any saved model pin.", "warning");
+    const detail = tracking.reason ? ` (${tracking.reason})` : "";
+    ctx.ui.notify(`Could not verify whether .pi/code-review-settings.json is tracked in git; ignoring any saved model pin.${detail}`, "warning");
   } else if (!trustedModel && (settingsFile?.reviewer?.model ?? settingsFile?.light?.model)) {
     ctx.ui.notify("Review settings file is tracked in git; its saved model pin is ignored. Untrack it to use a local model pin.", "warning");
   }

@@ -209,8 +209,9 @@ export async function ensureReviewModelSetup(
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);
   const trustedModel = !tracking.tracked;
   if (tracking.uncertain && ctx.hasUI && (existing?.reviewer?.model ?? existing?.light?.model)) {
+    const detail = tracking.reason ? ` (${tracking.reason})` : "";
     ctx.ui.notify(
-      `Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved model pin.`,
+      `Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved model pin.${detail}`,
       "warning",
     );
   } else if (!trustedModel && ctx.hasUI && (existing?.reviewer?.model ?? existing?.light?.model)) {
@@ -421,7 +422,8 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
     `File: ${REVIEW_SETTINGS_RELATIVE_PATH} (${status.status}${status.status === "ok" ? `, reviewer ${file?.reviewer?.model ?? "inherit"} / ${file?.reviewer?.thinking ?? "follow-session"}, light ${file?.light?.model ?? "inherit"} / ${file?.light?.thinking ?? "follow-session"}` : ""}).`,
   ];
   if (tracking.uncertain && (file?.reviewer?.model ?? file?.light?.model)) {
-    lines.push(`Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved model pin.`);
+    const detail = tracking.reason ? ` (${tracking.reason})` : "";
+    lines.push(`Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved model pin.${detail}`);
   } else if (!trustedModel && (file?.reviewer?.model ?? file?.light?.model)) {
     lines.push(`Review settings file is tracked in git; ignoring any saved model pin.`);
   }
@@ -449,7 +451,7 @@ export async function reviewRoutingNotice(repoRoot: string, currentThinking: str
     ? `all lenses ${reviewer.model} / ${reviewer.thinking}`
     : `reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}`;
   const trackingSuffix = tracking.uncertain && (file?.reviewer?.model ?? file?.light?.model)
-    ? " Could not verify tracking; saved model ignored."
+    ? ` Could not verify tracking${tracking.reason ? ` (${tracking.reason})` : ""}; saved model ignored.`
     : !trustedModel && (file?.reviewer?.model ?? file?.light?.model)
       ? " Tracked in git; saved model ignored."
       : "";

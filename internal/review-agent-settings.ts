@@ -104,7 +104,8 @@ export function readReviewSettingsFile(repoRoot: string): ReviewSettingsFile | u
 }
 
 export type ReviewSettingsTracking =
-  | { tracked: true; uncertain: boolean }
+  | { tracked: true; uncertain: true; reason?: string }
+  | { tracked: true; uncertain: false }
   | { tracked: false; uncertain: false };
 
 export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<ReviewSettingsTracking> {
@@ -120,7 +121,8 @@ export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<
       ?? (error as { status?: number; code?: number })?.code;
     if (code === 1) return { tracked: false, uncertain: false };
     if (!existsSync(join(repoRoot, ".git"))) return { tracked: false, uncertain: false };
-    return { tracked: true, uncertain: true };
+    const reason = error instanceof Error ? error.message : String(error);
+    return { tracked: true, uncertain: true, reason };
   }
 }
 

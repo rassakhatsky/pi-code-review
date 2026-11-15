@@ -355,7 +355,7 @@ describe("review agent settings", () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
     mkdirSync(join(repoRoot, ".git"), { recursive: true });
     writeReviewSettingsFile(repoRoot, { reviewer: { model: "repo/pinned-model", thinking: "low" } });
-    expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual({ tracked: true, uncertain: true });
+    expect(await getReviewSettingsTrackingAsync(repoRoot)).toMatchObject({ tracked: true, uncertain: true });
     const file = readReviewSettingsFile(repoRoot);
     expect(resolveReviewAgentSettings({}, "high", "reviewer", file, false)).toEqual({
       model: "inherit",

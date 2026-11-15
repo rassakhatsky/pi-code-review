@@ -741,7 +741,7 @@ describe("review model setup", () => {
       join(repoRoot, ".pi", "code-review-settings.json"),
       JSON.stringify({ reviewer: { model: "repo/pinned-model", thinking: "low" } }),
     );
-    expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual({ tracked: true, uncertain: true });
+    expect(await getReviewSettingsTrackingAsync(repoRoot)).toMatchObject({ tracked: true, uncertain: true });
     const warnings: string[] = [];
     const ctx = {
       hasUI: true,
