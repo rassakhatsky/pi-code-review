@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureReviewModelSetup, formatReviewCurrentConfig, isThinkingLevelsDegraded, reviewRoutingNotice, thinkingLevelsForModel } from "../internal/review-model-setup.ts";
+import { getReviewSettingsTrackingAsync, readReviewSettingsFile, resolveReviewAgentSettings } from "../internal/review-agent-settings.ts";
 
 const saved: Record<string, string | undefined> = {};
 for (const key of [
@@ -678,6 +679,35 @@ describe("review model setup", () => {
     } as unknown as ExtensionContext;
     expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("saved");
     expect(warnings.some((w) => w.includes("unable to update git exclude"))).toBe(true);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("uncertain tracking warns and ignores saved model but keeps thinking", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".git"), { recursive: true });
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ reviewer: { model: "repo/pinned-model", thinking: "low" } }),
+    );
+    expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual({ tracked: true, uncertain: true });
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }] },
+      ui: {
+        select: async () => { throw new Error("uncertain pin must not re-prompt"); },
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], "off")).toBe("no-change");
+    expect(warnings.some((w) => w.includes("Could not verify whether"))).toBe(true);
+    const file = readReviewSettingsFile(repoRoot);
+    expect(resolveReviewAgentSettings({}, "off", "reviewer", file, false)).toEqual({
+      model: "inherit",
+      thinking: "low",
+    });
     rmSync(repoRoot, { recursive: true, force: true });
   });
 });
