@@ -73,6 +73,26 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("save-error when settings cannot be written", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    writeFileSync(join(repoRoot, ".pi"), "blocking file");
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [] },
+      ui: {
+        select: async (title: string) =>
+          title.includes("model") ? "inherit" : "Follow session (/thinking)",
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    const result = await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
+    expect(result).toBe("save-error");
+    expect(warnings.some((w) => w.includes("Unable to save review model settings"))).toBe(true);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("stores a follow-session choice without re-prompting", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
@@ -342,7 +362,6 @@ describe("review model setup", () => {
     const didSave = await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true);
     expect(prompts).toBe(0);
     expect(didSave).toBe("no-change");
-    const { existsSync } = await import("node:fs");
     expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
     delete process.env.PI_REVIEW_MODEL;
     rmSync(repoRoot, { recursive: true, force: true });
