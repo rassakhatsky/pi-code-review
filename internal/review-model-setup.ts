@@ -26,7 +26,7 @@ export type ReviewModelSetupResult = "saved" | "no-change" | "save-error";
 
 // Minimal structural view of a catalogue entry: only what setup needs to
 // offer models and their supported thinking levels.
-type ReviewModelLike = {
+export type ReviewModelLike = {
   id: string;
   provider: string;
   reasoning: boolean;
