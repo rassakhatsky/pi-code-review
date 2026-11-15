@@ -69,7 +69,13 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
 }
 
 function findReviewModel(byId: Map<string, ReviewModelLike>, id: string): ReviewModelLike | undefined {
-  return byId.get(id) ?? [...byId.values()].find((model) => model.id === id);
+  const direct = byId.get(id);
+  if (direct) return direct;
+  const matches = [...byId.values()].filter((model) => model.id === id);
+  // Ambiguous bare ids must not silently pick one provider: require the
+  // qualified provider/model id instead.
+  if (matches.length === 1) return matches[0];
+  return undefined;
 }
 
 async function promptForReviewModel(
@@ -153,7 +159,9 @@ export async function ensureReviewModelSetup(
         const unknown = needsModelCheck.filter((tier) => {
           const saved = existing[tier]?.model?.trim() ?? "";
           if (!saved || saved === REVIEW_MODEL_INHERIT_ID) return false;
-          return !byId.has(saved) && ![...byId.values()].some((m) => m.id === saved);
+          if (byId.has(saved)) return false;
+          // Unambiguous bare ids resolve; typos (0 matches) and collisions (>1) re-prompt.
+          return [...byId.values()].filter((m) => m.id === saved).length !== 1;
         });
         if (unknown.length > 0) {
           if (ctx.hasUI) {

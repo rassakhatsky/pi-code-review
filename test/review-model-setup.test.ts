@@ -114,6 +114,39 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("re-prompts an ambiguous bare-id model that collides across providers", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ reviewer: { model: "mini", thinking: "low" } }),
+    );
+    let prompts = 0;
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [
+          { id: "mini", provider: "acme", reasoning: true },
+          { id: "mini", provider: "other", reasoning: false },
+        ],
+      },
+      ui: {
+        select: async (title: string) => {
+          prompts++;
+          return title.includes("model") ? "acme/mini" : "low";
+        },
+        confirm: async () => false,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
+    expect(prompts).toBeGreaterThan(0);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "acme/mini", thinking: "low" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("prints the current routing before setup", () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     const details = formatReviewCurrentConfig(repoRoot, "high");
