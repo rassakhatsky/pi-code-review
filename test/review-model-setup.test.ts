@@ -283,6 +283,32 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("treats malformed thinking map values as unsupported", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    let thinkingOptions: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [{ id: "odd", provider: "acme", reasoning: true, thinkingLevelMap: { high: 123 } }],
+      },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (!title.includes("model")) thinkingOptions = options;
+          return title.includes("model") ? "acme/odd" : "low";
+        },
+        confirm: async () => false,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
+    expect(thinkingOptions).not.toContain("high");
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "acme/odd", thinking: "low" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("force re-prompt skips env-pinned tiers", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     process.env.PI_REVIEW_MODEL = "env/model";

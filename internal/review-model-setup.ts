@@ -66,10 +66,29 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
   for (const model of models) {
     if (!model || typeof model.id !== "string" || typeof model.provider !== "string" || typeof model.reasoning !== "boolean") continue;
     // Sanitize optional map so malformed upstream data cannot skew thinking levels; drop the map, not the model.
+    // Malformed values fail closed as unsupported so a numeric/boolean map entry never counts as supported.
     let entry = model;
     const map = model.thinkingLevelMap;
-    if (map !== undefined && (typeof map !== "object" || map === null || Array.isArray(map))) {
-      entry = { ...model, thinkingLevelMap: undefined };
+    if (map !== undefined) {
+      if (typeof map !== "object" || map === null || Array.isArray(map)) {
+        entry = { ...model, thinkingLevelMap: undefined };
+      } else {
+        const clean: Partial<Record<ReviewThinkingLevel, string | null>> = {};
+        let dirty = false;
+        for (const [key, value] of Object.entries(map)) {
+          if (!(REVIEW_THINKING_LEVELS as readonly string[]).includes(key)) {
+            dirty = true;
+            continue;
+          }
+          if (typeof value === "string" || value === null) {
+            (clean as Record<string, string | null>)[key] = value;
+          } else {
+            dirty = true;
+            (clean as Record<string, string | null>)[key] = null;
+          }
+        }
+        if (dirty) entry = { ...model, thinkingLevelMap: clean };
+      }
     }
     const label = reviewModelLabel(entry);
     if (!byId.has(label) && !byId.has(entry.id)) byId.set(label, entry);
