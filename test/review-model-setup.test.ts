@@ -692,6 +692,30 @@ describe("review model setup", () => {
     }
   });
 
+  test("unique bare-id model heal acceptance untested", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    const savedFile = { reviewer: { model: "strong", thinking: "low" as const } };
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify(savedFile));
+    let prompts = 0;
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }] },
+      ui: {
+        select: async () => { prompts++; return "inherit"; },
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    // shortcut: single-match bare id resolves without re-prompt; no heal, no clobber.
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("no-change");
+    expect(prompts).toBe(0);
+    expect(warnings.some((w) => w.includes("unrecognized model") || w.includes("ambiguous"))).toBe(false);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual(savedFile);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("warns when git exclude cannot be updated", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     const warnings: string[] = [];
