@@ -147,15 +147,17 @@ export async function ensureReviewModelSetup(
   const missing = forceReprompt
     ? tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier))
     : tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && (existing?.[tier] === undefined || invalidSet.has(tier)));
-  if (missing.length === 0) {
-    // Saved model typos never heal without a catalogue check: an unknown id
-    // would otherwise persist and fail at review time. Re-prompt it once.
-    if (trustedModel && existing && ctx.hasUI) {
-      const needsModelCheck = tiers.filter(
-        (tier) => !reviewTierCoveredByEnv(env, tier) && existing[tier]?.model,
-      );
-      if (needsModelCheck.length > 0) {
-        const { byId } = listReviewModelOptions(ctx);
+  // Heal unknown saved models even when other tiers are missing, so a typo
+  // in one tier does not persist because another tier prompted first.
+  // Skip when the catalogue failed to load (empty byId): every saved pin
+  // would look unknown against an inherit-only snapshot and clobber valid config.
+  if (trustedModel && existing && ctx.hasUI) {
+    const needsModelCheck = tiers.filter(
+      (tier) => !reviewTierCoveredByEnv(env, tier) && existing[tier]?.model && !missing.includes(tier),
+    );
+    if (needsModelCheck.length > 0) {
+      const { byId } = listReviewModelOptions(ctx);
+      if (byId.size > 0) {
         const unknown = needsModelCheck.filter((tier) => {
           const saved = existing[tier]?.model?.trim() ?? "";
           if (!saved || saved === REVIEW_MODEL_INHERIT_ID) return false;
@@ -175,8 +177,8 @@ export async function ensureReviewModelSetup(
         }
       }
     }
-    if (missing.length === 0) return false;
   }
+  if (missing.length === 0) return false;
   if (!ctx.hasUI) return false;
   const file: ReviewSettingsFile = {};
   if (existing?.reviewer !== undefined) file.reviewer = existing.reviewer;
