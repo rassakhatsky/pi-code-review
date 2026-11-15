@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -92,12 +93,24 @@ function normalizeFileTierSettings(value: unknown): ReviewTierFileSettings | und
   }
   // Keep an explicit-but-empty tier as an "asked" marker so first-run setup
   // never re-prompts for a tier whose choice was "follow the session".
-  // Harmless: resolve honors `thinking:` only and ignores `model:`.
+  // Model pins are kept here; callers must check tracking trust before honoring them.
   return settings;
 }
 
 export function readReviewSettingsFile(repoRoot: string): ReviewSettingsFile | undefined {
   return readReviewSettingsFileWithStatus(repoRoot).file;
+}
+
+export function isReviewSettingsFileTracked(repoRoot: string): boolean {
+  try {
+    execFileSync("git", ["ls-files", "--error-unmatch", REVIEW_SETTINGS_RELATIVE_PATH], {
+      cwd: repoRoot,
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Separate missing (no file) from unreadable (corrupt/permission) so callers can warn instead of silently re-prompting.
@@ -172,9 +185,10 @@ export function reviewSettingsSource(
 ): ReviewSettingsSource {
   if (hasReviewEnvOverrides(env)) return "env";
   // Repo file counts when it supplies anything usable: model, thinking, or
-  // an explicit asked-marker. The file is local-only (kept out of git via
-  // .git/info/exclude) — never commit it, so a reviewed branch cannot
-  // supply models to its reviewers. Env still wins over the file.
+  // an explicit asked-marker. The file is intended to stay local-only (kept
+  // out of git via .git/info/exclude) — never commit it. This is not verified
+  // here: a tracked copy would supply models to reviewers, so callers must
+  // check isReviewSettingsFileTracked before honoring file `model:`.
   if (file?.reviewer !== undefined || file?.light !== undefined) return "repo";
   return "session";
 }
@@ -184,15 +198,16 @@ export function resolveReviewAgentSettings(
   currentThinking: string | undefined,
   tier: ReviewAgentTier = "reviewer",
   file?: ReviewSettingsFile,
+  trustedModel = true,
 ): ReviewAgentSettings {
   const modelEnv = tier === "light" ? LIGHT_MODEL_ENV : REVIEWER_MODEL_ENV;
   const thinkingEnv = tier === "light" ? LIGHT_THINKING_ENV : REVIEWER_THINKING_ENV;
   const tierFile = tier === "light" ? file?.light : file?.reviewer;
-  // Repo-file model is honored only for a locally created file (kept out of
-  // git via .git/info/exclude). Never commit the file: a tracked copy in a
-  // reviewed branch would pin reviewer models for anyone who reviews it.
-  // Env still wins, which is how CI pins models without any prompt.
-  const fileModel = typeof tierFile?.model === "string" && tierFile.model.trim().length > 0
+  // Repo-file model applies only when the caller verified the file is not
+  // tracked (isReviewSettingsFileTracked). A tracked copy in a reviewed
+  // branch must not pin reviewer models. Unit tests pass trustedModel=true
+  // for in-memory files; production callers pass !isTracked. Env still wins.
+  const fileModel = trustedModel && typeof tierFile?.model === "string" && tierFile.model.trim().length > 0
     ? tierFile.model.trim()
     : undefined;
   return {

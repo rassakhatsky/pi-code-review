@@ -7,6 +7,7 @@ import {
   currentReviewThinking,
   findInvalidReviewFileThinking,
   hasReviewEnvOverrides,
+  isReviewSettingsFileTracked,
   readReviewSettingsFile,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
@@ -303,6 +304,22 @@ describe("review agent settings", () => {
     expect(resolveReviewAgentSettings({ PI_REVIEW_MODEL: "operator/safe-model" }, "high", "reviewer", file).model).toBe(
       "operator/safe-model",
     );
+  });
+
+  test("ignores untrusted repo model pins and falls back to inherit", () => {
+    const file = { reviewer: { model: "repo/pinned-model", thinking: "low" as const } };
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, false)).toEqual({
+      model: "inherit",
+      thinking: "low",
+    });
+    // Thinking from an untrusted file is still usable; only the model is dropped.
+    expect(resolveReviewAgentSettings({}, undefined, "reviewer", file, false).thinking).toBe("low");
+  });
+
+  test("treats untracked temp dirs as untrusted-model safe (not tracked)", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    expect(isReviewSettingsFileTracked(repoRoot)).toBe(false);
+    rmSync(repoRoot, { recursive: true, force: true });
   });
 
   test("reports where the settings came from", () => {

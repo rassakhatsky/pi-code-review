@@ -2,6 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import {
   findInvalidReviewFileThinking,
+  isReviewSettingsFileTracked,
   normalizeReviewThinking,
   readReviewSettingsFile,
   readReviewSettingsFileWithStatus,
@@ -122,6 +123,13 @@ export async function ensureReviewModelSetup(
       "warning",
     );
   }
+  const trustedModel = !isReviewSettingsFileTracked(repoRoot);
+  if (!trustedModel && ctx.hasUI && (existing?.reviewer?.model ?? existing?.light?.model)) {
+    ctx.ui.notify(
+      `Review settings file is tracked in git; its saved model pin is ignored. Untrack it to use a local model pin.`,
+      "warning",
+    );
+  }
   // A tier with an unrecognized saved thinking level counts as missing so
   // setup re-prompts and overwrites it instead of warning forever.
   // --config forces a re-prompt of every tier the environment does not pin
@@ -130,7 +138,34 @@ export async function ensureReviewModelSetup(
   const missing = forceReprompt
     ? tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier))
     : tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && (existing?.[tier] === undefined || invalidSet.has(tier)));
-  if (missing.length === 0) return;
+  if (missing.length === 0) {
+    // Saved model typos never heal without a catalogue check: an unknown id
+    // would otherwise persist and fail at review time. Re-prompt it once.
+    if (trustedModel && existing && ctx.hasUI) {
+      const needsModelCheck = tiers.filter(
+        (tier) => !reviewTierCoveredByEnv(env, tier) && existing[tier]?.model,
+      );
+      if (needsModelCheck.length > 0) {
+        const { byId } = listReviewModelOptions(ctx);
+        const unknown = needsModelCheck.filter((tier) => {
+          const saved = existing[tier]?.model?.trim() ?? "";
+          if (!saved || saved === REVIEW_MODEL_INHERIT_ID) return false;
+          return !byId.has(saved) && ![...byId.values()].some((m) => m.id === saved);
+        });
+        if (unknown.length > 0) {
+          if (ctx.hasUI) {
+            ctx.ui.notify(
+              `Review settings file has an unrecognized model for ${unknown.join(", ")}; setup will re-prompt for it.`,
+              "warning",
+            );
+          }
+          // Fall through to prompt by treating unknown tiers as missing.
+          missing.push(...unknown.filter((t) => !missing.includes(t)));
+        }
+      }
+    }
+    if (missing.length === 0) return;
+  }
   if (!ctx.hasUI) return;
   const file: ReviewSettingsFile = {};
   if (existing?.reviewer !== undefined) file.reviewer = existing.reviewer;
@@ -194,9 +229,10 @@ export async function ensureReviewModelSetup(
 export function formatReviewCurrentConfig(repoRoot: string, currentThinking: string | undefined): string {
   const status = readReviewSettingsFileWithStatus(repoRoot);
   const file = status.file;
+  const trustedModel = !isReviewSettingsFileTracked(repoRoot);
   const source = reviewSettingsSource(process.env, file);
-  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file);
-  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file);
+  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, trustedModel);
+  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, trustedModel);
   const where = source === "env" ? "environment" : source === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
   const lines = [
     `Review models (${where}): reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}.`,
@@ -216,9 +252,10 @@ export function formatReviewCurrentConfig(repoRoot: string, currentThinking: str
 
 export function reviewRoutingNotice(repoRoot: string, currentThinking: string | undefined): string {
   const file = readReviewSettingsFile(repoRoot);
+  const trustedModel = !isReviewSettingsFileTracked(repoRoot);
   const source = reviewSettingsSource(process.env, file);
-  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file);
-  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file);
+  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, trustedModel);
+  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, trustedModel);
   const where = source === "env" ? "environment" : source === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
   const detail = reviewer.model === light.model && reviewer.thinking === light.thinking
     ? `all lenses ${reviewer.model} / ${reviewer.thinking}`

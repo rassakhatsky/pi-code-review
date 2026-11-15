@@ -63,6 +63,7 @@ import {
 import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
 import {
   currentReviewThinking,
+  isReviewSettingsFileTracked,
   readReviewSettingsFile,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
@@ -282,9 +283,10 @@ async function ensureProjectReviewAgents(
   ensureReviewAgentDirectory(repoRoot, agentDir);
   const currentThinking = currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking);
   const settingsFile = readReviewSettingsFile(repoRoot);
+  const trustedModel = !isReviewSettingsFileTracked(repoRoot);
   const settingsByTier = {
-    reviewer: resolveReviewAgentSettings(process.env, currentThinking, "reviewer", settingsFile),
-    light: resolveReviewAgentSettings(process.env, currentThinking, "light", settingsFile),
+    reviewer: resolveReviewAgentSettings(process.env, currentThinking, "reviewer", settingsFile, trustedModel),
+    light: resolveReviewAgentSettings(process.env, currentThinking, "light", settingsFile, trustedModel),
   };
   const scopeGuardBridgePath = join(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME);
   const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
