@@ -564,4 +564,31 @@ describe("review model setup", () => {
     expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual(savedFile);
     rmSync(repoRoot, { recursive: true, force: true });
   });
+
+  test("tracked unknown model never triggers heal re-prompt", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoRoot, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoRoot, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoRoot, stdio: "ignore" });
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    const savedFile = { reviewer: { model: "acme/does-not-exist", thinking: "low" as const } };
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify(savedFile));
+    execFileSync("git", ["add", "-f", ".pi/code-review-settings.json"], { cwd: repoRoot, stdio: "ignore" });
+    let prompts = 0;
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }] },
+      ui: {
+        select: async () => { prompts++; return "inherit"; },
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("no-change");
+    expect(prompts).toBe(0);
+    expect(warnings.some((w) => w.includes("tracked in git"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual(savedFile);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
 });
