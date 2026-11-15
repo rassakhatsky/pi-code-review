@@ -300,4 +300,56 @@ describe("review model setup", () => {
     expect(thinkingOptions).not.toContain("high");
     rmSync(repoRoot, { recursive: true, force: true });
   });
+
+  test("prefers scoped catalogue over the registry and dedupes it", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    let modelOptions: string[] = [];
+    const ctx = {
+      hasUI: true,
+      scopedModels: [
+        { model: { id: "s", provider: "acme", reasoning: true } },
+        { model: { id: "s", provider: "acme", reasoning: true } },
+      ],
+      modelRegistry: {
+        getAvailable: () => { throw new Error("registry must not be used when scoped"); },
+      },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (title.includes("model")) modelOptions = options;
+          return title.includes("model") ? "acme/s" : "low";
+        },
+        confirm: async () => false,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
+    expect(modelOptions).toEqual(["inherit", "acme/s"]);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "acme/s", thinking: "low" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("formats repo, env, and unreadable configs", () => {
+    // Repo file branch.
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ reviewer: { model: "acme/strong", thinking: "high" }, light: { thinking: "low" } }),
+    );
+    const repoDetails = formatReviewCurrentConfig(repoRoot, "off");
+    expect(repoDetails).toContain("Review models (.pi/code-review-settings.json): reviewer acme/strong / high, light inherit / low.");
+    expect(repoDetails).toContain("File: .pi/code-review-settings.json (ok, reviewer acme/strong / high, light inherit / low)");
+    // Env branch wins over the file.
+    process.env.PI_REVIEW_MODEL = "env/model";
+    const envDetails = formatReviewCurrentConfig(repoRoot, "off");
+    expect(envDetails).toContain("Review models (environment):");
+    expect(envDetails).toContain("Env overrides file for:");
+    delete process.env.PI_REVIEW_MODEL;
+    // Unreadable branch.
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "{not json");
+    expect(formatReviewCurrentConfig(repoRoot, "off")).toContain("(unreadable)");
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
 });
