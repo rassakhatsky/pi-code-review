@@ -134,6 +134,11 @@ function findReviewModel(byId: Map<string, ReviewModelLike>, id: string): Review
   return undefined;
 }
 
+function countReviewModelMatches(byId: Map<string, ReviewModelLike>, id: string): number {
+  if (byId.has(id)) return 1;
+  return [...byId.values()].filter((model) => model.id === id).length;
+}
+
 async function promptForReviewModel(
   ctx: ExtensionContext,
   title: string,
@@ -222,13 +227,15 @@ export async function ensureReviewModelSetup(
       const { byId } = getCatalogue();
       if (byId.size > 0) {
         const unknown: ReviewAgentTier[] = [];
+        const ambiguous: ReviewAgentTier[] = [];
         const unsupported: ReviewAgentTier[] = [];
         for (const tier of needsModelCheck) {
           const saved = existing[tier]?.model?.trim() ?? "";
           if (!saved || saved === REVIEW_MODEL_INHERIT_ID) continue;
           const savedModel = findReviewModel(byId, saved);
           if (!savedModel) {
-            unknown.push(tier);
+            if (countReviewModelMatches(byId, saved) > 1) ambiguous.push(tier);
+            else unknown.push(tier);
             continue;
           }
           const savedThinking = existing[tier]?.thinking;
@@ -255,6 +262,15 @@ export async function ensureReviewModelSetup(
           }
           // Fall through to prompt by treating unknown tiers as missing.
           missing.push(...unknown.filter((t) => !missing.includes(t)));
+        }
+        if (ambiguous.length > 0) {
+          if (ctx.hasUI) {
+            ctx.ui.notify(
+              `Review settings file has an ambiguous model for ${ambiguous.join(", ")}; use provider/model instead of a bare id.`,
+              "warning",
+            );
+          }
+          missing.push(...ambiguous.filter((t) => !missing.includes(t)));
         }
         if (unsupported.length > 0) {
           if (ctx.hasUI) {
@@ -288,7 +304,8 @@ export async function ensureReviewModelSetup(
     // shortcut: never persist an off-list model pick (typo or ambiguous
     // bare id); heal covers stale files, this guards the fresh save.
     if (model !== REVIEW_MODEL_INHERIT_ID && !resolvedModel) {
-      ctx.ui.notify(`Review model "${model}" is not in the model catalogue; setup made no changes for ${tier}.`, "warning");
+      if (countReviewModelMatches(byId, model) > 1) ctx.ui.notify(`Review model "${model}" is ambiguous; use provider/model instead of a bare id.`, "warning");
+      else ctx.ui.notify(`Review model "${model}" is not in the model catalogue; setup made no changes for ${tier}.`, "warning");
       return false;
     }
     if (isThinkingLevelsDegraded(resolvedModel)) {
@@ -311,7 +328,8 @@ export async function ensureReviewModelSetup(
       if (model === undefined) return "no-change";
       const resolvedModel = model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model);
       if (model !== REVIEW_MODEL_INHERIT_ID && !resolvedModel) {
-        ctx.ui.notify(`Review model "${model}" is not in the model catalogue; setup made no changes.`, "warning");
+        if (countReviewModelMatches(byId, model) > 1) ctx.ui.notify(`Review model "${model}" is ambiguous; use provider/model instead of a bare id.`, "warning");
+        else ctx.ui.notify(`Review model "${model}" is not in the model catalogue; setup made no changes.`, "warning");
         return "no-change";
       }
       if (isThinkingLevelsDegraded(resolvedModel)) {
