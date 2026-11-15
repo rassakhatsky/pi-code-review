@@ -3370,4 +3370,32 @@ describe("code review extension foreground lifecycle", () => {
       }
     }
   });
+
+  test("--config save-error shows single notice without second dump", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved: Record<string, string | undefined> = {};
+    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    try {
+      writeFileSync(join(repoRoot, ".pi"), "blocking file");
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async () => "inherit";
+      context.ui.confirm = async () => false;
+      await harness.commands.get("code-review")!.handler("--config", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.appendedStates).toHaveLength(0);
+      expect(harness.notifications.some(({ message }) => message.includes("Unable to save review model settings"))).toBe(true);
+      expect(harness.notifications.filter(({ message }) => message.includes("Review models ("))).toHaveLength(1);
+      expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
 });

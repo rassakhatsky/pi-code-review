@@ -76,4 +76,9 @@ describe("review git exclude", () => {
     const outside = mkdtempSync(join(tmpdir(), "pi-code-review-no-repo-"));
     expect(await resolveRepoRootAsync(outside)).toBeUndefined();
   });
+
+  test("returns true on success and false outside a repo", async () => {
+    expect(await ensureGitExcludeAsync(initRepo())).toBe(true);
+    expect(await ensureGitExcludeAsync(mkdtempSync(join(tmpdir(), "pi-code-review-no-repo-")))).toBe(false);
+  });
 });

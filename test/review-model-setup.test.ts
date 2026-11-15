@@ -540,4 +540,27 @@ describe("review model setup", () => {
     expect(await reviewRoutingNotice(uncertainRoot, "off")).toContain("Could not verify tracking; saved model ignored.");
     rmSync(uncertainRoot, { recursive: true, force: true });
   });
+
+  test("does not clobber valid pin when catalogue is empty", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    const savedFile = { reviewer: { model: "acme/strong", thinking: "low" as const } };
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify(savedFile));
+    let prompts = 0;
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [] },
+      ui: {
+        select: async () => { prompts++; return "inherit"; },
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("no-change");
+    expect(prompts).toBe(0);
+    expect(warnings.some((w) => w.includes("unrecognized model"))).toBe(false);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual(savedFile);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
 });
