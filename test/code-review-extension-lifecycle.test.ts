@@ -413,8 +413,8 @@ describe("code review extension foreground lifecycle", () => {
         changedFiles: ["b.txt"],
       };
       const bridgePath = join(agentDir, "review-git-scope-guard.ts");
-      const expectedAgentFiles = Array.from({ length: 7 }, (_, index) =>
-        `pcr-${generationKey.slice(0, 32)}-${index + 1}.md`,
+      const expectedAgentFiles = REVIEWER_CHECKLIST_IDS.map((name, index) =>
+        `pcr-${generationKey.slice(0, 32)}-${index + 1}-${name}.md`,
       );
 
       expect(state.scope).toEqual(expectedScope);
@@ -470,16 +470,18 @@ describe("code review extension foreground lifecycle", () => {
       if (!state?.generation) throw new Error("The review state did not retain its generation.");
       const generationKey = createHash("sha256").update(state.generation).digest("hex");
       const agentDir = join(repoRoot, ".pi/agents/pi-code-review", generationKey);
-      const content = (index: number) =>
-        readFileSync(join(agentDir, `pcr-${generationKey.slice(0, 32)}-${index}.md`), "utf8");
+      const runtimeFile = (name: (typeof REVIEWER_CHECKLIST_IDS)[number]) =>
+        `pcr-${generationKey.slice(0, 32)}-${REVIEWER_CHECKLIST_IDS.indexOf(name) + 1}-${name}.md`;
+      const content = (name: (typeof REVIEWER_CHECKLIST_IDS)[number]) =>
+        readFileSync(join(agentDir, runtimeFile(name)), "utf8");
 
-      for (const index of [1, 5, 6, 7]) {
-        expect(content(index)).toContain('model: "reviewer-model"');
-        expect(content(index)).toContain('thinking: "xhigh"');
+      for (const name of ["code-reviewer", "silent-failure-hunter", "type-design-analyzer", "scale-lean-reviewer"] as const) {
+        expect(content(name)).toContain('model: "reviewer-model"');
+        expect(content(name)).toContain('thinking: "xhigh"');
       }
-      for (const index of [2, 3, 4]) {
-        expect(content(index)).toContain('model: "light-model"');
-        expect(content(index)).toContain('thinking: "minimal"');
+      for (const name of ["code-simplifier", "comment-analyzer", "pr-test-analyzer"] as const) {
+        expect(content(name)).toContain('model: "light-model"');
+        expect(content(name)).toContain('thinking: "minimal"');
       }
 
       await finishReviewTurn(harness, context);
@@ -489,6 +491,24 @@ describe("code review extension foreground lifecycle", () => {
         else process.env[key] = value;
       }
     }
+  });
+
+  test("names runtime agents with their checklist slug so swaps are self-evident", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+
+    const state = harness.appendedStates.at(-1);
+    if (!state?.generation) throw new Error("The review state did not retain its generation.");
+    const generationKey = createHash("sha256").update(state.generation).digest("hex");
+    const prefix = `pcr-${generationKey.slice(0, 32)}`;
+    const input = reviewWorkflowInput(context);
+    for (const [index, name] of REVIEWER_CHECKLIST_IDS.entries()) {
+      expect(input.args.runtimeAgents[name]).toBe(`${prefix}-${index + 1}-${name}`);
+    }
+
+    await finishReviewTurn(harness, context);
   });
 
   test("asks once on first run, saves per repo, and stays silent afterwards", async () => {

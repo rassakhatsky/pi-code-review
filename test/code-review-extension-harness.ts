@@ -222,7 +222,7 @@ export function reviewWorkflowInput(context: ExtensionContext) {
   const generationKey = createHash("sha256").update(state.generation).digest("hex");
   const runtimeAgents = Object.fromEntries(REVIEWER_CHECKLIST_IDS.map((key, index) => [
     key,
-    `pcr-${generationKey.slice(0, 32)}-${index + 1}`,
+    `pcr-${generationKey.slice(0, 32)}-${index + 1}-${key}`,
   ]));
   const selectedChecklistId = state.mode === "single" ? state.agent! : "full";
   const selectedRuntimeAgent = state.mode === "single" ? runtimeAgents[selectedChecklistId] : "full";
