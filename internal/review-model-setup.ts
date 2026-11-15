@@ -41,7 +41,16 @@ export function thinkingLevelsForModel(model?: ReviewModelLike): ReviewThinkingL
   if (!model) return [...REVIEW_THINKING_LEVELS];
   if (!model.reasoning) return ["off"];
   const levels = REVIEW_THINKING_LEVELS.filter((level) => model.thinkingLevelMap?.[level] !== null);
-  return levels.length > 0 ? levels : ["off"];
+  // Degraded catalogue entry (every level null, e.g. upstream bug or
+  // sanitized malformed values): offer the full list instead of silently
+  // degrading to off-only. Callers warn via ctx.ui when prompting.
+  if (levels.length > 0) return levels;
+  return [...REVIEW_THINKING_LEVELS];
+}
+
+/** True when a reasoning model reports zero usable thinking levels (broken catalogue entry). */
+export function isThinkingLevelsDegraded(model?: ReviewModelLike): boolean {
+  return !!model && model.reasoning && REVIEW_THINKING_LEVELS.every((level) => model.thinkingLevelMap?.[level] === null);
 }
 
 // Same catalogue `/models` shows: scoped set when the session narrows it,
@@ -247,7 +256,11 @@ export async function ensureReviewModelSetup(
     const label = tier === "light" ? "Light lenses" : "Reviewer lenses";
     const model = await promptForReviewModel(ctx, `${label} model`, options);
     if (model === undefined) return false;
-    const levels = thinkingLevelsForModel(model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model));
+    const resolvedModel = model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model);
+    if (isThinkingLevelsDegraded(resolvedModel)) {
+      ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
+    }
+    const levels = thinkingLevelsForModel(resolvedModel);
     const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking, levels);
     if (thinking === undefined) return false;
     file[tier] = {
@@ -262,7 +275,11 @@ export async function ensureReviewModelSetup(
       const { ids, byId } = getCatalogue();
       const model = await promptForReviewModel(ctx, "Review model", ids);
       if (model === undefined) return "no-change";
-      const levels = thinkingLevelsForModel(model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model));
+      const resolvedModel = model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model);
+      if (isThinkingLevelsDegraded(resolvedModel)) {
+        ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
+      }
+      const levels = thinkingLevelsForModel(resolvedModel);
       const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, levels);
       if (thinking === undefined) return "no-change";
       const shared = {

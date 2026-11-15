@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { ensureReviewModelSetup, formatReviewCurrentConfig, thinkingLevelsForModel } from "../internal/review-model-setup.ts";
+import { ensureReviewModelSetup, formatReviewCurrentConfig, isThinkingLevelsDegraded, thinkingLevelsForModel } from "../internal/review-model-setup.ts";
 
 const saved: Record<string, string | undefined> = {};
 for (const key of [
@@ -292,6 +292,13 @@ describe("review model setup", () => {
     expect(
       thinkingLevelsForModel({ id: "m", provider: "p", reasoning: true, thinkingLevelMap: {} }),
     ).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    // Degraded catalogue entry (every level null): full list, not off-only.
+    const degraded = { id: "m", provider: "p", reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null } };
+    expect(thinkingLevelsForModel(degraded)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    expect(isThinkingLevelsDegraded(degraded)).toBe(true);
+    expect(isThinkingLevelsDegraded({ id: "m", provider: "p", reasoning: true, thinkingLevelMap: { off: null, max: null } })).toBe(false);
+    expect(isThinkingLevelsDegraded({ id: "m", provider: "p", reasoning: false })).toBe(false);
+    expect(isThinkingLevelsDegraded(undefined)).toBe(false);
   });
 
   test("offers only off for a non-reasoning model", async () => {
@@ -316,6 +323,35 @@ describe("review model setup", () => {
     expect(thinkingOptions).toEqual(["Follow session (/thinking)", "off"]);
     expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
       reviewer: { model: "acme/plain", thinking: "off" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("warns and offers full levels for a degraded catalogue entry", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    let thinkingOptions: string[] = [];
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [{ id: "broken", provider: "acme", reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null } }],
+      },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (!title.includes("model")) thinkingOptions = options;
+          return title.includes("model") ? "acme/broken" : "high";
+        },
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
+    expect(thinkingOptions).toContain("high");
+    expect(thinkingOptions).not.toEqual(["Follow session (/thinking)", "off"]);
+    expect(warnings.some((w) => w.includes("no usable thinking levels"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "acme/broken", thinking: "high" },
     });
     rmSync(repoRoot, { recursive: true, force: true });
   });
