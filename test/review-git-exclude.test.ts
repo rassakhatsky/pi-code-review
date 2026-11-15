@@ -61,8 +61,8 @@ describe("review git exclude", () => {
     rmSync(excludePath, { force: true });
     symlinkSync(target, excludePath);
 
-    await ensureGitExcludeAsync(repoRoot);
-    await ensureGitExcludeAsync(repoRoot);
+    expect(await ensureGitExcludeAsync(repoRoot)).toBe(false);
+    expect(await ensureGitExcludeAsync(repoRoot)).toBe(false);
 
     // The user's link must survive: no replacement, no writes through it.
     expect(lstatSync(excludePath).isSymbolicLink()).toBe(true);
