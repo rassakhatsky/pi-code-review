@@ -3213,4 +3213,81 @@ describe("code review extension foreground lifecycle", () => {
     });
     expect(harness.activeTools()).toEqual(["bash"]);
   });
+
+  test("--config shows routing, re-runs setup, and never starts a review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved: Record<string, string | undefined> = {};
+    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      const answers: Array<string | undefined> = ["inherit", "Follow session (/thinking)"];
+      context.ui.select = async () => answers.shift();
+      context.ui.confirm = async () => true;
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+      await command.handler("--config", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.appendedStates).toHaveLength(0);
+      const infos = harness.notifications.filter(({ message }) => message.includes("Review models ("));
+      expect(infos).toHaveLength(2);
+      expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(true);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test("--config reports no-op instead of a second dump when setup is cancelled", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved: Record<string, string | undefined> = {};
+    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async () => undefined;
+      context.ui.confirm = async () => true;
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+      await command.handler("--config", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+      expect(harness.notifications.some(({ message }) => message.includes("made no changes"))).toBe(true);
+      expect(harness.notifications.filter(({ message }) => message.includes("Review models (")).length).toBe(1);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test("--config errors outside a git working tree and in headless mode", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const outside = mkdtempSync(join(testRoot, "review-nogit-"));
+    const outsideContext = createReviewContext(outside, harness);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--config", outsideContext);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("Not a git repository"))).toBe(true);
+
+    const headlessHarness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const headlessContext = createReviewContext(repoRoot, headlessHarness);
+    (headlessContext as unknown as { hasUI?: boolean }).hasUI = false;
+    await headlessHarness.commands.get("code-review")!.handler("--config", headlessContext);
+    expect(headlessHarness.sentMessages).toHaveLength(0);
+    expect(headlessHarness.notifications.some(({ message }) => message.includes("needs interactive UI"))).toBe(true);
+  });
 });
