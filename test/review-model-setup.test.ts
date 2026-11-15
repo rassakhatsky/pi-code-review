@@ -225,4 +225,79 @@ describe("review model setup", () => {
     });
     rmSync(repoRoot, { recursive: true, force: true });
   });
+
+  test("force re-prompt skips env-pinned tiers", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    process.env.PI_REVIEW_MODEL = "env/model";
+    let prompts = 0;
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [] },
+      ui: {
+        select: async () => { prompts++; return "inherit"; },
+        confirm: async () => true,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    const didSave = await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true);
+    expect(prompts).toBe(0);
+    expect(didSave).toBe(false);
+    const { existsSync } = await import("node:fs");
+    expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+    delete process.env.PI_REVIEW_MODEL;
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("decline-shared prompts each tier with its own model", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [
+          { id: "strong", provider: "acme", reasoning: true },
+          { id: "mini", provider: "acme", reasoning: true },
+        ],
+      },
+      ui: {
+        select: async (title: string) => {
+          if (title.includes("Reviewer lenses model")) return "acme/strong";
+          if (title.includes("Light lenses model")) return "acme/mini";
+          return "high";
+        },
+        confirm: async () => false,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    const didSave = await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined);
+    expect(didSave).toBe(true);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "acme/strong", thinking: "high" },
+      light: { model: "acme/mini", thinking: "high" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("does not prepend session thinking when the model cannot use it", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    let thinkingOptions: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [{ id: "plain", provider: "acme", reasoning: false }],
+      },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (!title.includes("model")) thinkingOptions = options;
+          return title.includes("model") ? "acme/plain" : "off";
+        },
+        confirm: async () => false,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], "high");
+    expect(thinkingOptions).toEqual(["Follow session (/thinking)", "off"]);
+    expect(thinkingOptions).not.toContain("high");
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
 });
