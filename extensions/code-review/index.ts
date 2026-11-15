@@ -1342,9 +1342,18 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             ctx.ui.notify("Not a git repository; run /code-review --config inside a git working tree.", "error");
             return;
           }
+          if (!ctx.hasUI) {
+            ctx.ui.notify("/code-review --config needs interactive UI to re-run setup; showing the current configuration only.", "error");
+            ctx.ui.notify(formatReviewCurrentConfig(configRoot, currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel())), "info");
+            return;
+          }
           const configThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
           ctx.ui.notify(formatReviewCurrentConfig(configRoot, configThinking), "info");
-          await ensureReviewModelSetup(ctx, configRoot, ["reviewer", "light"], configThinking, true);
+          const didSave = await ensureReviewModelSetup(ctx, configRoot, ["reviewer", "light"], configThinking, true);
+          if (!didSave) {
+            ctx.ui.notify("Review model setup made no changes (cancelled, headless, or environment-pinned).", "warning");
+            return;
+          }
           ctx.ui.notify(formatReviewCurrentConfig(configRoot, configThinking), "info");
           return;
         }

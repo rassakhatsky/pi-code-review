@@ -109,7 +109,7 @@ export async function ensureReviewModelSetup(
   tiers: readonly ReviewAgentTier[],
   currentThinking: string | undefined,
   forceReprompt = false,
-): Promise<void> {
+): Promise<boolean> {
   const env = process.env;
   const settingsStatus = readReviewSettingsFileWithStatus(repoRoot);
   const existing = settingsStatus.file;
@@ -167,9 +167,9 @@ export async function ensureReviewModelSetup(
         }
       }
     }
-    if (missing.length === 0) return;
+    if (missing.length === 0) return false;
   }
-  if (!ctx.hasUI) return;
+  if (!ctx.hasUI) return false;
   const file: ReviewSettingsFile = {};
   if (existing?.reviewer !== undefined) file.reviewer = existing.reviewer;
   if (existing?.light !== undefined) file.light = existing.light;
@@ -198,10 +198,10 @@ export async function ensureReviewModelSetup(
     if (shareOne) {
       const { ids, byId } = listReviewModelOptions(ctx);
       const model = await promptForReviewModel(ctx, "Review model", ids);
-      if (model === undefined) return;
+      if (model === undefined) return false;
       const levels = thinkingLevelsForModel(model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model));
       const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, levels);
-      if (thinking === undefined) return;
+      if (thinking === undefined) return false;
       const shared = {
         ...(model === REVIEW_MODEL_INHERIT_ID ? {} : { model }),
         ...(thinking === "follow" ? {} : { thinking }),
@@ -211,21 +211,23 @@ export async function ensureReviewModelSetup(
     } else {
       const { ids, byId } = listReviewModelOptions(ctx);
       for (const tier of missing) {
-        if (!(await askTier(tier, ids, byId))) return;
+        if (!(await askTier(tier, ids, byId))) return false;
       }
     }
   } else if (missing[0] !== undefined) {
     const { ids, byId } = listReviewModelOptions(ctx);
-    if (!(await askTier(missing[0], ids, byId))) return;
+    if (!(await askTier(missing[0], ids, byId))) return false;
   }
   try {
     writeReviewSettingsFile(repoRoot, file);
     await ensureGitExcludeAsync(repoRoot);
+    return true;
   } catch (error) {
     ctx.ui.notify(
       `Unable to save review model settings: ${error instanceof Error ? error.message : String(error)}`,
       "warning",
     );
+    return false;
   }
 }
 
