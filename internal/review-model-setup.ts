@@ -160,7 +160,7 @@ export async function ensureReviewModelSetup(
   }
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);
   const trustedModel = !tracking.tracked;
-  if (tracking.uncertain && ctx.hasUI) {
+  if (tracking.uncertain && ctx.hasUI && (existing?.reviewer?.model ?? existing?.light?.model)) {
     ctx.ui.notify(
       `Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved model pin.`,
       "warning",
