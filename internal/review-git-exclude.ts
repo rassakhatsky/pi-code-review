@@ -28,20 +28,20 @@ export async function resolveRepoRootAsync(cwd: string): Promise<string | undefi
 export async function ensureGitExcludeAsync(repoRoot: string): Promise<boolean> {
   try {
     const { stdout } = await execFileAsync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
-    applyGitExclude(repoRoot, stdout.trim());
-    return true;
+    return applyGitExclude(repoRoot, stdout.trim());
   } catch {
     // Best-effort only: false lets callers warn instead of silently reporting success.
     return false;
   }
 }
 
-function applyGitExclude(repoRoot: string, gitDir: string) {
+function applyGitExclude(repoRoot: string, gitDir: string): boolean {
     const excludePath = isAbsolute(gitDir) ? join(gitDir, "info", "exclude") : join(repoRoot, gitDir, "info", "exclude");
     mkdirSync(dirname(excludePath), { recursive: true });
     try {
       // Never write through a symlinked exclude: leave the user's link alone.
-      if (lstatSync(excludePath).isSymbolicLink()) return;
+      // False propagates so callers warn instead of reporting local-only success.
+      if (lstatSync(excludePath).isSymbolicLink()) return false;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -59,4 +59,5 @@ function applyGitExclude(repoRoot: string, gitDir: string) {
       sweepStaleTempFiles(dirname(excludePath), `${basename(excludePath)}.tmp-`);
       writeAtomicFile(excludePath, next);
     }
+    return true;
 }
