@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { ensureReviewModelSetup, formatReviewCurrentConfig, isThinkingLevelsDegraded, thinkingLevelsForModel } from "../internal/review-model-setup.ts";
+import { ensureReviewModelSetup, formatReviewCurrentConfig, isThinkingLevelsDegraded, reviewRoutingNotice, thinkingLevelsForModel } from "../internal/review-model-setup.ts";
 
 const saved: Record<string, string | undefined> = {};
 for (const key of [
@@ -506,5 +507,37 @@ describe("review model setup", () => {
     writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "{not json");
     expect(await formatReviewCurrentConfig(repoRoot, "off")).toContain("(unreadable)");
     rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("discloses tracked and uncertain model pins in config output", async () => {
+    // Tracked copy: saved model ignored, thinking still applies.
+    const trackedRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    execFileSync("git", ["init", "-b", "main"], { cwd: trackedRoot, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: trackedRoot, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: trackedRoot, stdio: "ignore" });
+    mkdirSync(join(trackedRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(trackedRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ reviewer: { model: "repo/pinned-model", thinking: "low" } }),
+    );
+    execFileSync("git", ["add", "-f", ".pi/code-review-settings.json"], { cwd: trackedRoot, stdio: "ignore" });
+    const trackedDetails = await formatReviewCurrentConfig(trackedRoot, "off");
+    expect(trackedDetails).toContain("reviewer inherit / low");
+    expect(trackedDetails).toContain("Review settings file is tracked in git; ignoring any saved model pin.");
+    expect(await reviewRoutingNotice(trackedRoot, "off")).toContain("Tracked in git; saved model ignored.");
+    rmSync(trackedRoot, { recursive: true, force: true });
+
+    // Uncertain copy (.git present but ls-files fails): fail-closed, model ignored.
+    const uncertainRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(uncertainRoot, ".git"), { recursive: true });
+    mkdirSync(join(uncertainRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(uncertainRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ reviewer: { model: "repo/pinned-model", thinking: "low" } }),
+    );
+    const uncertainDetails = await formatReviewCurrentConfig(uncertainRoot, "off");
+    expect(uncertainDetails).toContain("Could not verify whether .pi/code-review-settings.json is tracked");
+    expect(await reviewRoutingNotice(uncertainRoot, "off")).toContain("Could not verify tracking; saved model ignored.");
+    rmSync(uncertainRoot, { recursive: true, force: true });
   });
 });
