@@ -168,13 +168,22 @@ export async function ensureReviewModelSetup(
     if (needsModelCheck.length > 0) {
       const { byId } = getCatalogue();
       if (byId.size > 0) {
-        const unknown = needsModelCheck.filter((tier) => {
+        const unknown: ReviewAgentTier[] = [];
+        const unsupported: ReviewAgentTier[] = [];
+        for (const tier of needsModelCheck) {
           const saved = existing[tier]?.model?.trim() ?? "";
-          if (!saved || saved === REVIEW_MODEL_INHERIT_ID) return false;
-          if (byId.has(saved)) return false;
-          // Unambiguous bare ids resolve; typos (0 matches) and collisions (>1) re-prompt.
-          return [...byId.values()].filter((m) => m.id === saved).length !== 1;
-        });
+          if (!saved || saved === REVIEW_MODEL_INHERIT_ID) continue;
+          const savedModel = findReviewModel(byId, saved);
+          if (!savedModel) {
+            unknown.push(tier);
+            continue;
+          }
+          const savedThinking = existing[tier]?.thinking;
+          // shortcut: model→levels coupling; re-prompt stale pair (e.g. non-reasoning + high).
+          if (savedThinking && !thinkingLevelsForModel(savedModel).includes(savedThinking)) {
+            unsupported.push(tier);
+          }
+        }
         if (unknown.length > 0) {
           if (ctx.hasUI) {
             ctx.ui.notify(
@@ -184,6 +193,15 @@ export async function ensureReviewModelSetup(
           }
           // Fall through to prompt by treating unknown tiers as missing.
           missing.push(...unknown.filter((t) => !missing.includes(t)));
+        }
+        if (unsupported.length > 0) {
+          if (ctx.hasUI) {
+            ctx.ui.notify(
+              `Review settings file has an unsupported thinking level for ${unsupported.join(", ")}; setup will re-prompt for it.`,
+              "warning",
+            );
+          }
+          missing.push(...unsupported.filter((t) => !missing.includes(t)));
         }
       }
     }
