@@ -3244,8 +3244,7 @@ describe("code review extension foreground lifecycle", () => {
     }
   });
 
-  test("--config reports no-op instead of a second dump when setup is cancelled", async () => {
-    const { repoRoot } = createReviewRepository();
+  test("--config reports no-op instead of a second dump when setup is cancelled", async () => {    const { repoRoot } = createReviewRepository();
     const saved: Record<string, string | undefined> = {};
     for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
       saved[key] = process.env[key];
@@ -3264,6 +3263,38 @@ describe("code review extension foreground lifecycle", () => {
       expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
       expect(harness.notifications.some(({ message }) => message.includes("made no changes"))).toBe(true);
       expect(harness.notifications.filter(({ message }) => message.includes("Review models (")).length).toBe(1);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test("--config with env-pinned tiers skips prompts and never starts a review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved: Record<string, string | undefined> = {};
+    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    process.env.PI_REVIEW_MODEL = "env/model";
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      let prompts = 0;
+      context.ui.select = async () => { prompts++; return undefined; };
+      context.ui.confirm = async () => true;
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+      await command.handler("--config", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.appendedStates).toHaveLength(0);
+      expect(prompts).toBe(0);
+      expect(harness.notifications.some(({ message }) => message.includes("Review models (environment)"))).toBe(true);
+      expect(harness.notifications.some(({ message }) => message.includes("Env overrides file for:"))).toBe(true);
+      expect(harness.notifications.some(({ message }) => message.includes("made no changes"))).toBe(true);
     } finally {
       for (const [key, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[key];
