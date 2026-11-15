@@ -252,7 +252,7 @@ export function formatReviewCurrentConfig(repoRoot: string, currentThinking: str
   const status = readReviewSettingsFileWithStatus(repoRoot);
   const file = status.file;
   const trustedModel = !isReviewSettingsFileTracked(repoRoot);
-  const source = reviewSettingsSource(process.env, file);
+  const source = reviewSettingsSource(process.env, file, trustedModel);
   const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, trustedModel);
   const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, trustedModel);
   const where = source === "env" ? "environment" : source === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
@@ -275,7 +275,7 @@ export function formatReviewCurrentConfig(repoRoot: string, currentThinking: str
 export function reviewRoutingNotice(repoRoot: string, currentThinking: string | undefined): string {
   const file = readReviewSettingsFile(repoRoot);
   const trustedModel = !isReviewSettingsFileTracked(repoRoot);
-  const source = reviewSettingsSource(process.env, file);
+  const source = reviewSettingsSource(process.env, file, trustedModel);
   const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, trustedModel);
   const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, trustedModel);
   const where = source === "env" ? "environment" : source === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
