@@ -22,6 +22,8 @@ const FOLLOW_SESSION_THINKING_LABEL = "Follow session (/thinking)";
 
 export const REVIEW_MODEL_INHERIT_ID = "inherit";
 
+export type ReviewModelSetupResult = "saved" | "no-change" | "save-error";
+
 // Minimal structural view of a catalogue entry: only what setup needs to
 // offer models and their supported thinking levels.
 type ReviewModelLike = {
@@ -109,7 +111,7 @@ export async function ensureReviewModelSetup(
   tiers: readonly ReviewAgentTier[],
   currentThinking: string | undefined,
   forceReprompt = false,
-): Promise<boolean | "save-error"> {
+): Promise<ReviewModelSetupResult> {
   const env = process.env;
   const settingsStatus = readReviewSettingsFileWithStatus(repoRoot);
   const existing = settingsStatus.file;
@@ -172,8 +174,8 @@ export async function ensureReviewModelSetup(
       }
     }
   }
-  if (missing.length === 0) return false;
-  if (!ctx.hasUI) return false;
+  if (missing.length === 0) return "no-change";
+  if (!ctx.hasUI) return "no-change";
   const file: ReviewSettingsFile = {};
   if (existing?.reviewer !== undefined) file.reviewer = existing.reviewer;
   if (existing?.light !== undefined) file.light = existing.light;
@@ -202,10 +204,10 @@ export async function ensureReviewModelSetup(
     if (shareOne) {
       const { ids, byId } = listReviewModelOptions(ctx);
       const model = await promptForReviewModel(ctx, "Review model", ids);
-      if (model === undefined) return false;
+      if (model === undefined) return "no-change";
       const levels = thinkingLevelsForModel(model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model));
       const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, levels);
-      if (thinking === undefined) return false;
+      if (thinking === undefined) return "no-change";
       const shared = {
         ...(model === REVIEW_MODEL_INHERIT_ID ? {} : { model }),
         ...(thinking === "follow" ? {} : { thinking }),
@@ -215,12 +217,12 @@ export async function ensureReviewModelSetup(
     } else {
       const { ids, byId } = listReviewModelOptions(ctx);
       for (const tier of missing) {
-        if (!(await askTier(tier, ids, byId))) return false;
+        if (!(await askTier(tier, ids, byId))) return "no-change";
       }
     }
   } else if (missing[0] !== undefined) {
     const { ids, byId } = listReviewModelOptions(ctx);
-    if (!(await askTier(missing[0], ids, byId))) return false;
+    if (!(await askTier(missing[0], ids, byId))) return "no-change";
   }
   try {
     writeReviewSettingsFile(repoRoot, file);
@@ -239,7 +241,7 @@ export async function ensureReviewModelSetup(
       "warning",
     );
   }
-  return true;
+  return "saved";
 }
 
 export function formatReviewCurrentConfig(repoRoot: string, currentThinking: string | undefined): string {

@@ -271,7 +271,7 @@ describe("review model setup", () => {
     } as unknown as ExtensionContext;
     const didSave = await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true);
     expect(prompts).toBe(0);
-    expect(didSave).toBe(false);
+    expect(didSave).toBe("no-change");
     const { existsSync } = await import("node:fs");
     expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
     delete process.env.PI_REVIEW_MODEL;
@@ -299,7 +299,7 @@ describe("review model setup", () => {
       },
     } as unknown as ExtensionContext;
     const didSave = await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined);
-    expect(didSave).toBe(true);
+    expect(didSave).toBe("saved");
     expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
       reviewer: { model: "acme/strong", thinking: "high" },
       light: { model: "acme/mini", thinking: "high" },
