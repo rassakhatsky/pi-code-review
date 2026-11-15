@@ -233,11 +233,10 @@ export async function ensureReviewModelSetup(
     );
     return "save-error";
   }
-  try {
-    await ensureGitExcludeAsync(repoRoot);
-  } catch (error) {
+  const excludeOk = await ensureGitExcludeAsync(repoRoot);
+  if (!excludeOk) {
     ctx.ui.notify(
-      `Review settings saved but unable to update git exclude: ${error instanceof Error ? error.message : String(error)}`,
+      `Review settings saved but unable to update git exclude: ${REVIEW_SETTINGS_RELATIVE_PATH} may not stay local-only.`,
       "warning",
     );
   }

@@ -25,12 +25,14 @@ export async function resolveRepoRootAsync(cwd: string): Promise<string | undefi
   }
 }
 
-export async function ensureGitExcludeAsync(repoRoot: string): Promise<void> {
+export async function ensureGitExcludeAsync(repoRoot: string): Promise<boolean> {
   try {
     const { stdout } = await execFileAsync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
     applyGitExclude(repoRoot, stdout.trim());
+    return true;
   } catch {
-    // Best-effort only.
+    // Best-effort only: false lets callers warn instead of silently reporting success.
+    return false;
   }
 }
 
