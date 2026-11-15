@@ -3353,12 +3353,18 @@ describe("code review extension foreground lifecycle", () => {
       mkdirSync(join(repoRoot, ".pi"), { recursive: true });
       writeFileSync(
         join(repoRoot, ".pi", "code-review-settings.json"),
-        JSON.stringify({ reviewer: { model: "repo/pinned-model", thinking: "low" } }),
+        JSON.stringify({ reviewer: { model: "repo/pinned-model", thinking: "low" }, light: {} }),
       );
       runGit(repoRoot, "add", "-f", ".pi/code-review-settings.json");
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async () => {
+        throw new Error("Setup must not prompt when repo settings exist.");
+      };
+      context.ui.confirm = async () => {
+        throw new Error("Setup must not prompt when repo settings exist.");
+      };
       await startReviewTurn(harness, "code-review", "", context);
       expect(harness.notifications.some(({ message }) => message.includes("tracked in git"))).toBe(true);
       expect(harness.notifications.some(({ message }) => message.includes("Tracked in git; saved model ignored."))).toBe(true);
