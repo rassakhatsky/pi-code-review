@@ -124,19 +124,16 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
   return { ids, byId };
 }
 
-function findReviewModel(byId: Map<string, ReviewModelLike>, id: string): ReviewModelLike | undefined {
+type ReviewModelLookup = { kind: "found"; model: ReviewModelLike } | { kind: "ambiguous" } | { kind: "unknown" };
+
+function lookupReviewModel(byId: Map<string, ReviewModelLike>, id: string): ReviewModelLookup {
   const direct = byId.get(id);
-  if (direct) return direct;
+  if (direct) return { kind: "found", model: direct };
   const matches = [...byId.values()].filter((model) => model.id === id);
   // Ambiguous bare ids must not silently pick one provider: require the
   // qualified provider/model id instead.
-  if (matches.length === 1) return matches[0];
-  return undefined;
-}
-
-function countReviewModelMatches(byId: Map<string, ReviewModelLike>, id: string): number {
-  if (byId.has(id)) return 1;
-  return [...byId.values()].filter((model) => model.id === id).length;
+  if (matches.length === 1 && matches[0]) return { kind: "found", model: matches[0] };
+  return matches.length > 1 ? { kind: "ambiguous" } : { kind: "unknown" };
 }
 
 // shortcut: shared fresh-save guard mirrors askTier; centralize so one path
@@ -149,10 +146,10 @@ function validateFreshReviewModel(
   forTier?: string,
 ): ReviewModelLike | undefined | null {
   if (model === REVIEW_MODEL_INHERIT_ID) return undefined;
-  const resolved = findReviewModel(byId, model);
-  if (resolved) return resolved;
+  const lookup = lookupReviewModel(byId, model);
+  if (lookup.kind === "found") return lookup.model;
   const suffix = forTier ? ` for ${forTier}.` : `.`;
-  if (countReviewModelMatches(byId, model) > 1) ctx.ui.notify(`Review model "${model}" is ambiguous; use provider/model instead of a bare id.`, "warning");
+  if (lookup.kind === "ambiguous") ctx.ui.notify(`Review model "${model}" is ambiguous; use provider/model instead of a bare id.`, "warning");
   else ctx.ui.notify(`Review model "${model}" is not in the model catalogue; setup made no changes${suffix}`, "warning");
   return null;
 }
@@ -250,14 +247,14 @@ export async function ensureReviewModelSetup(
         for (const tier of needsModelCheck) {
           const saved = existing[tier]?.model?.trim() ?? "";
           if (!saved || saved === REVIEW_MODEL_INHERIT_ID) continue;
-          const savedModel = findReviewModel(byId, saved);
-          if (!savedModel) {
-            if (countReviewModelMatches(byId, saved) > 1) ambiguous.push(tier);
+          const lookup = lookupReviewModel(byId, saved);
+          if (lookup.kind !== "found") {
+            if (lookup.kind === "ambiguous") ambiguous.push(tier);
             else unknown.push(tier);
             continue;
           }
           const savedThinking = existing[tier]?.thinking;
-          const levels = thinkingLevelsForModel(savedModel);
+          const levels = thinkingLevelsForModel(lookup.model);
           // shortcut: model→levels coupling; re-prompt stale pair (e.g. non-reasoning + high).
           // Follow-session (no saved thinking) resolves to currentThinking, so flag it when the session level is unusable.
           if (savedThinking) {
