@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -14,6 +15,7 @@ import {
   reviewSettingsSource,
   reviewTierCoveredByEnv,
   writeReviewSettingsFile,
+  REVIEW_SETTINGS_RELATIVE_PATH,
 } from "../internal/review-agent-settings.ts";
 
 describe("review agent settings", () => {
@@ -319,6 +321,22 @@ describe("review agent settings", () => {
   test("treats untracked temp dirs as untrusted-model safe (not tracked)", () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
     expect(isReviewSettingsFileTracked(repoRoot)).toBe(false);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("ignores tracked model pins but keeps thinking", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoRoot, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoRoot, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoRoot, stdio: "ignore" });
+    writeReviewSettingsFile(repoRoot, { reviewer: { model: "repo/pinned-model", thinking: "low" } });
+    execFileSync("git", ["add", REVIEW_SETTINGS_RELATIVE_PATH], { cwd: repoRoot, stdio: "ignore" });
+    expect(isReviewSettingsFileTracked(repoRoot)).toBe(true);
+    const file = readReviewSettingsFile(repoRoot);
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, false)).toEqual({
+      model: "inherit",
+      thinking: "low",
+    });
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
