@@ -309,7 +309,10 @@ async function ensureProjectReviewAgents(
     writeReviewAgentAssetIfChanged(agentDir, `${agent.runtimeName}.md`, content);
   }
 
-  await ensureGitExcludeAsync(repoRoot);
+  const excludeOk = await ensureGitExcludeAsync(repoRoot);
+  if (!excludeOk) {
+    ctx.ui.notify("Unable to update git exclude: .pi/code-review-settings.json may not stay local-only.", "warning");
+  }
   return { repoRoot, agentDir };
 }
 
