@@ -452,8 +452,9 @@ describe("review model setup", () => {
       },
     } as unknown as ExtensionContext;
     await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], "high");
-    expect(thinkingOptions).toEqual(["Follow session (/thinking)", "off"]);
+    expect(thinkingOptions).toEqual(["off"]);
     expect(thinkingOptions).not.toContain("high");
+    expect(thinkingOptions).not.toContain("Follow session (/thinking)");
     rmSync(repoRoot, { recursive: true, force: true });
   });
 

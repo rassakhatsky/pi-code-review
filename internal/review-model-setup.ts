@@ -138,7 +138,11 @@ async function promptForReviewThinking(
   const ordered = current !== undefined && (levels as readonly string[]).includes(current)
     ? [current, ...levels.filter((level) => level !== current)]
     : [...levels];
-  const picked = await ctx.ui.select(title, [FOLLOW_SESSION_THINKING_LABEL, ...ordered]);
+  // shortcut: following the session is only offered when the session level
+  // is usable by the chosen model; otherwise follow would save an empty
+  // thinking that later resolves to an unsupported level (e.g. plain + high).
+  const followAvailable = current === undefined || (levels as readonly string[]).includes(current);
+  const picked = await ctx.ui.select(title, followAvailable ? [FOLLOW_SESSION_THINKING_LABEL, ...ordered] : [...ordered]);
   if (picked === undefined) return undefined;
   if (picked === FOLLOW_SESSION_THINKING_LABEL) return "follow";
   return normalizeReviewThinking(picked) ?? "follow";
