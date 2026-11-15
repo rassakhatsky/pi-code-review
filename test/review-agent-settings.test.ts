@@ -330,7 +330,7 @@ describe("review agent settings", () => {
     execFileSync("git", ["config", "user.name", "Test"], { cwd: repoRoot, stdio: "ignore" });
     execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoRoot, stdio: "ignore" });
     writeReviewSettingsFile(repoRoot, { reviewer: { model: "repo/pinned-model", thinking: "low" } });
-    execFileSync("git", ["add", REVIEW_SETTINGS_RELATIVE_PATH], { cwd: repoRoot, stdio: "ignore" });
+    execFileSync("git", ["add", "-f", REVIEW_SETTINGS_RELATIVE_PATH], { cwd: repoRoot, stdio: "ignore" });
     expect(isReviewSettingsFileTracked(repoRoot)).toBe(true);
     const file = readReviewSettingsFile(repoRoot);
     expect(resolveReviewAgentSettings({}, "high", "reviewer", file, false)).toEqual({
