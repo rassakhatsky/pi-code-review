@@ -217,9 +217,18 @@ export async function ensureReviewModelSetup(
             continue;
           }
           const savedThinking = existing[tier]?.thinking;
+          const levels = thinkingLevelsForModel(savedModel);
           // shortcut: model→levels coupling; re-prompt stale pair (e.g. non-reasoning + high).
-          if (savedThinking && !thinkingLevelsForModel(savedModel).includes(savedThinking)) {
-            unsupported.push(tier);
+          // Follow-session (no saved thinking) resolves to currentThinking, so flag it when the session level is unusable.
+          if (savedThinking) {
+            if (!levels.includes(savedThinking)) {
+              unsupported.push(tier);
+            }
+          } else {
+            const normalizedCurrent = normalizeReviewThinking(currentThinking);
+            if (normalizedCurrent && !levels.includes(normalizedCurrent)) {
+              unsupported.push(tier);
+            }
           }
         }
         if (unknown.length > 0) {
