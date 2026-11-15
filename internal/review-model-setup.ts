@@ -62,9 +62,15 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
       }
     })();
   for (const model of models) {
-    if (!model || typeof model.id !== "string" || typeof model.provider !== "string") continue;
-    const label = reviewModelLabel(model);
-    if (!byId.has(label) && !byId.has(model.id)) byId.set(label, model);
+    if (!model || typeof model.id !== "string" || typeof model.provider !== "string" || typeof model.reasoning !== "boolean") continue;
+    // Sanitize optional map so malformed upstream data cannot skew thinking levels; drop the map, not the model.
+    let entry = model;
+    const map = model.thinkingLevelMap;
+    if (map !== undefined && (typeof map !== "object" || map === null || Array.isArray(map))) {
+      entry = { ...model, thinkingLevelMap: undefined };
+    }
+    const label = reviewModelLabel(entry);
+    if (!byId.has(label) && !byId.has(entry.id)) byId.set(label, entry);
   }
   const ids = [REVIEW_MODEL_INHERIT_ID, ...[...byId.keys()].sort()];
   return { ids, byId };
