@@ -284,6 +284,27 @@ export async function ensureReviewModelSetup(
       }
     }
   }
+  // Heal inherit plus explicit non-off thinking when the session is off:
+  // inherit uses the session model, so a saved high/low with a plain
+  // (off-only) session would resolve to an unsupported pair. Follow and
+  // explicit off stay safe and never re-prompt. Tracking is irrelevant here
+  // (no model pin), so this runs even for tracked files whose thinking still applies.
+  if (existing && ctx.hasUI && normalizeReviewThinking(currentThinking) === "off") {
+    const inheritUnsupported = tiers.filter((tier) => {
+      if (reviewTierCoveredByEnv(env, tier) || missing.includes(tier)) return false;
+      const savedModel = existing[tier]?.model?.trim() ?? "";
+      if (savedModel && savedModel !== REVIEW_MODEL_INHERIT_ID) return false;
+      const savedThinking = existing[tier]?.thinking;
+      return !!savedThinking && savedThinking !== "off" && !invalidSet.has(tier);
+    });
+    if (inheritUnsupported.length > 0) {
+      ctx.ui.notify(
+        `Review settings file has an unsupported thinking level for ${inheritUnsupported.join(", ")}; setup will re-prompt for it.`,
+        "warning",
+      );
+      missing.push(...inheritUnsupported.filter((t) => !missing.includes(t)));
+    }
+  }
   if (missing.length === 0) return "no-change";
   if (!ctx.hasUI) return "no-change";
   const file: ReviewSettingsFile = {};
@@ -311,8 +332,13 @@ export async function ensureReviewModelSetup(
     if (isThinkingLevelsDegraded(resolvedModel)) {
       ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
     }
-    const levels = thinkingLevelsForModel(resolvedModel);
-    const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking, levels);
+    // shortcut: inherit uses the session model, so an explicit non-off pin
+    // risks a future plain session (off-only). When the session is already
+    // off, offer follow/off only instead of saving another unsupported pair.
+    const promptLevels = !resolvedModel && normalizeReviewThinking(currentThinking) === "off"
+      ? (["off"] as const)
+      : thinkingLevelsForModel(resolvedModel);
+    const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking, promptLevels);
     if (thinking === undefined) return false;
     file[tier] = {
       ...(model === REVIEW_MODEL_INHERIT_ID ? {} : { model }),
@@ -335,8 +361,11 @@ export async function ensureReviewModelSetup(
       if (isThinkingLevelsDegraded(resolvedModel)) {
         ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
       }
-      const levels = thinkingLevelsForModel(resolvedModel);
-      const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, levels);
+      // shortcut: see askTier inherit guard above; session-off inherit offers follow/off only.
+      const sharedLevels = !resolvedModel && normalizeReviewThinking(currentThinking) === "off"
+        ? (["off"] as const)
+        : thinkingLevelsForModel(resolvedModel);
+      const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, sharedLevels);
       if (thinking === undefined) return "no-change";
       const shared = {
         ...(model === REVIEW_MODEL_INHERIT_ID ? {} : { model }),

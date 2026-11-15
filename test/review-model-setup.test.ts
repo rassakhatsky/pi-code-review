@@ -742,4 +742,35 @@ describe("review model setup", () => {
     });
     rmSync(repoRoot, { recursive: true, force: true });
   });
+
+  test("heals inherit plus explicit thinking when session is off", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ reviewer: { thinking: "high" } }),
+    );
+    const warnings: string[] = [];
+    let thinkingOptions: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [] },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (!title.includes("model")) thinkingOptions = options;
+          return title.includes("model") ? "inherit" : "off";
+        },
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], "off");
+    expect(warnings.some((w) => w.includes("unsupported thinking level"))).toBe(true);
+    // shortcut: inherit with session off offers follow/off only, never high.
+    expect(thinkingOptions).toEqual(["Follow session (/thinking)", "off"]);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { thinking: "off" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
 });
