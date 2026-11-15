@@ -663,4 +663,21 @@ describe("review model setup", () => {
     });
     rmSync(repoRoot, { recursive: true, force: true });
   });
+
+  test("warns when git exclude cannot be updated", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [] },
+      ui: {
+        select: async (title: string) => (title.includes("model") ? "inherit" : "Follow session (/thinking)"),
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("saved");
+    expect(warnings.some((w) => w.includes("unable to update git exclude"))).toBe(true);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
 });
