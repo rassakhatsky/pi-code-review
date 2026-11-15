@@ -334,7 +334,7 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
     `Review models (${where}): reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}.`,
     `File: ${REVIEW_SETTINGS_RELATIVE_PATH} (${status.status}${status.status === "ok" ? `, reviewer ${file?.reviewer?.model ?? "inherit"} / ${file?.reviewer?.thinking ?? "follow-session"}, light ${file?.light?.model ?? "inherit"} / ${file?.light?.thinking ?? "follow-session"}` : ""}).`,
   ];
-  if (tracking.uncertain) {
+  if (tracking.uncertain && (file?.reviewer?.model ?? file?.light?.model)) {
     lines.push(`Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved model pin.`);
   } else if (!trustedModel && (file?.reviewer?.model ?? file?.light?.model)) {
     lines.push(`Review settings file is tracked in git; ignoring any saved model pin.`);
@@ -362,7 +362,7 @@ export async function reviewRoutingNotice(repoRoot: string, currentThinking: str
   const detail = reviewer.model === light.model && reviewer.thinking === light.thinking
     ? `all lenses ${reviewer.model} / ${reviewer.thinking}`
     : `reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}`;
-  const trackingSuffix = tracking.uncertain
+  const trackingSuffix = tracking.uncertain && (file?.reviewer?.model ?? file?.light?.model)
     ? " Could not verify tracking; saved model ignored."
     : !trustedModel && (file?.reviewer?.model ?? file?.light?.model)
       ? " Tracked in git; saved model ignored."
