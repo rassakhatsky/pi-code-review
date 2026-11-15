@@ -2,7 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import {
   findInvalidReviewFileThinking,
-  getReviewSettingsTracking,
+  getReviewSettingsTrackingAsync,
   normalizeReviewThinking,
   readReviewSettingsFile,
   readReviewSettingsFileWithStatus,
@@ -139,7 +139,7 @@ export async function ensureReviewModelSetup(
       "warning",
     );
   }
-  const tracking = getReviewSettingsTracking(repoRoot);
+  const tracking = await getReviewSettingsTrackingAsync(repoRoot);
   const trustedModel = !tracking.tracked;
   if (tracking.uncertain && ctx.hasUI) {
     ctx.ui.notify(
@@ -281,10 +281,10 @@ export async function ensureReviewModelSetup(
   return "saved";
 }
 
-export function formatReviewCurrentConfig(repoRoot: string, currentThinking: string | undefined): string {
+export async function formatReviewCurrentConfig(repoRoot: string, currentThinking: string | undefined): Promise<string> {
   const status = readReviewSettingsFileWithStatus(repoRoot);
   const file = status.file;
-  const tracking = getReviewSettingsTracking(repoRoot);
+  const tracking = await getReviewSettingsTrackingAsync(repoRoot);
   const trustedModel = !tracking.tracked;
   const source = reviewSettingsSource(process.env, file, trustedModel);
   const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, trustedModel);
@@ -309,9 +309,9 @@ export function formatReviewCurrentConfig(repoRoot: string, currentThinking: str
   return lines.join("\n");
 }
 
-export function reviewRoutingNotice(repoRoot: string, currentThinking: string | undefined): string {
+export async function reviewRoutingNotice(repoRoot: string, currentThinking: string | undefined): Promise<string> {
   const file = readReviewSettingsFile(repoRoot);
-  const tracking = getReviewSettingsTracking(repoRoot);
+  const tracking = await getReviewSettingsTrackingAsync(repoRoot);
   const trustedModel = !tracking.tracked;
   const source = reviewSettingsSource(process.env, file, trustedModel);
   const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, trustedModel);

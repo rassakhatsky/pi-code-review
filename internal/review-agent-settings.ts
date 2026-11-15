@@ -1,4 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+const execFileAsync = promisify(execFile);
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -106,6 +108,7 @@ export function getReviewSettingsTracking(repoRoot: string): { tracked: boolean;
     execFileSync("git", ["ls-files", "--error-unmatch", REVIEW_SETTINGS_RELATIVE_PATH], {
       cwd: repoRoot,
       stdio: "ignore",
+      timeout: 15_000,
     });
     return { tracked: true, uncertain: false };
   } catch (error) {
@@ -116,6 +119,23 @@ export function getReviewSettingsTracking(repoRoot: string): { tracked: boolean;
     // instead of silently reporting "tracked".
     if ((error as { status?: number })?.status === 1) return { tracked: false, uncertain: false };
     // Outside a git repo the file cannot be tracked (plain tmpdirs in tests).
+    if (!existsSync(join(repoRoot, ".git"))) return { tracked: false, uncertain: false };
+    return { tracked: true, uncertain: true };
+  }
+}
+
+export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<{ tracked: boolean; uncertain: boolean }> {
+  try {
+    await execFileAsync("git", ["ls-files", "--error-unmatch", REVIEW_SETTINGS_RELATIVE_PATH], {
+      cwd: repoRoot,
+      timeout: 15_000,
+    });
+    return { tracked: true, uncertain: false };
+  } catch (error) {
+    // Promisified execFile reports the exit code as `code`; sync reports `status`.
+    const code = (error as { status?: number; code?: number })?.status
+      ?? (error as { status?: number; code?: number })?.code;
+    if (code === 1) return { tracked: false, uncertain: false };
     if (!existsSync(join(repoRoot, ".git"))) return { tracked: false, uncertain: false };
     return { tracked: true, uncertain: true };
   }

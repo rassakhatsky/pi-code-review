@@ -63,7 +63,7 @@ import {
 import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
 import {
   currentReviewThinking,
-  getReviewSettingsTracking,
+  getReviewSettingsTrackingAsync,
   readReviewSettingsFile,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
@@ -283,7 +283,7 @@ async function ensureProjectReviewAgents(
   ensureReviewAgentDirectory(repoRoot, agentDir);
   const currentThinking = currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking);
   const settingsFile = readReviewSettingsFile(repoRoot);
-  const tracking = getReviewSettingsTracking(repoRoot);
+  const tracking = await getReviewSettingsTrackingAsync(repoRoot);
   const trustedModel = !tracking.tracked;
   if (tracking.uncertain && (settingsFile?.reviewer?.model ?? settingsFile?.light?.model)) {
     ctx.ui.notify("Could not verify whether .pi/code-review-settings.json is tracked in git; ignoring any saved model pin.", "warning");
@@ -1353,18 +1353,18 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           }
           if (!ctx.hasUI) {
             ctx.ui.notify("/code-review --config needs interactive UI to re-run setup; showing the current configuration only.", "error");
-            ctx.ui.notify(formatReviewCurrentConfig(configRoot, currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel())), "info");
+            ctx.ui.notify(await formatReviewCurrentConfig(configRoot, currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel())), "info");
             return;
           }
           const configThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
-          ctx.ui.notify(formatReviewCurrentConfig(configRoot, configThinking), "info");
+          ctx.ui.notify(await formatReviewCurrentConfig(configRoot, configThinking), "info");
           const setupResult = await ensureReviewModelSetup(ctx, configRoot, ["reviewer", "light"], configThinking, true);
           if (setupResult === "save-error") return;
           if (setupResult === "no-change") {
             ctx.ui.notify("Review model setup made no changes (cancelled, headless, or environment-pinned).", "warning");
             return;
           }
-          ctx.ui.notify(formatReviewCurrentConfig(configRoot, configThinking), "info");
+          ctx.ui.notify(await formatReviewCurrentConfig(configRoot, configThinking), "info");
           return;
         }
         lifecycle.reviewNitsEnabled = nitsReview;
@@ -1472,7 +1472,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
         // Notify routing only once preparation succeeded so doomed runs
         // (empty diff, main branch, detached HEAD) show just the error.
-        ctx.ui.notify(reviewRoutingNotice(setupRepoRoot, setupThinking), "info");
+        ctx.ui.notify(await reviewRoutingNotice(setupRepoRoot, setupThinking), "info");
 
         try {
           beginReviewTodo(ctx, preparedReview.state);
