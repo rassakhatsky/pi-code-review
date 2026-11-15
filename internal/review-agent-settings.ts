@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -103,27 +103,6 @@ export function readReviewSettingsFile(repoRoot: string): ReviewSettingsFile | u
   return readReviewSettingsFileWithStatus(repoRoot).file;
 }
 
-export function getReviewSettingsTracking(repoRoot: string): { tracked: boolean; uncertain: boolean } {
-  try {
-    execFileSync("git", ["ls-files", "--error-unmatch", REVIEW_SETTINGS_RELATIVE_PATH], {
-      cwd: repoRoot,
-      stdio: "ignore",
-      timeout: 15_000,
-    });
-    return { tracked: true, uncertain: false };
-  } catch (error) {
-    // `ls-files --error-unmatch` exits 1 when the file is simply untracked.
-    // Any other failure (missing git, permissions, transient I/O) must not
-    // default to trusted, or a tracked attacker pin would be honored.
-    // shortcut: fail-closed as tracked, but mark uncertain so callers can warn
-    // instead of silently reporting "tracked".
-    if ((error as { status?: number })?.status === 1) return { tracked: false, uncertain: false };
-    // Outside a git repo the file cannot be tracked (plain tmpdirs in tests).
-    if (!existsSync(join(repoRoot, ".git"))) return { tracked: false, uncertain: false };
-    return { tracked: true, uncertain: true };
-  }
-}
-
 export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<{ tracked: boolean; uncertain: boolean }> {
   try {
     await execFileAsync("git", ["ls-files", "--error-unmatch", REVIEW_SETTINGS_RELATIVE_PATH], {
@@ -139,10 +118,6 @@ export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<
     if (!existsSync(join(repoRoot, ".git"))) return { tracked: false, uncertain: false };
     return { tracked: true, uncertain: true };
   }
-}
-
-export function isReviewSettingsFileTracked(repoRoot: string): boolean {
-  return getReviewSettingsTracking(repoRoot).tracked;
 }
 
 // Separate missing (no file) from unreadable (corrupt/permission) so callers can warn instead of silently re-prompting.
@@ -245,7 +220,7 @@ export function resolveReviewAgentSettings(
   const thinkingEnv = tier === "light" ? LIGHT_THINKING_ENV : REVIEWER_THINKING_ENV;
   const tierFile = tier === "light" ? file?.light : file?.reviewer;
   // Repo-file model applies only when the caller verified the file is not
-  // tracked (isReviewSettingsFileTracked). A tracked copy in a reviewed
+  // tracked (getReviewSettingsTrackingAsync). A tracked copy in a reviewed
   // branch must not pin reviewer models. Defaults to untrusted so a caller
   // that forgets the tracking check cannot honor attacker routing. Env still wins.
   const fileModel = trustedModel && typeof tierFile?.model === "string" && tierFile.model.trim().length > 0

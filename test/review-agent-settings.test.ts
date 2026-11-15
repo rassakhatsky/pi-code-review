@@ -7,9 +7,8 @@ import { fileURLToPath } from "node:url";
 import {
   currentReviewThinking,
   findInvalidReviewFileThinking,
-  getReviewSettingsTracking,
+  getReviewSettingsTrackingAsync,
   hasReviewEnvOverrides,
-  isReviewSettingsFileTracked,
   readReviewSettingsFile,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
@@ -319,20 +318,20 @@ describe("review agent settings", () => {
     expect(resolveReviewAgentSettings({}, undefined, "reviewer", file, false).thinking).toBe("low");
   });
 
-  test("treats untracked temp dirs as untrusted-model safe (not tracked)", () => {
+  test("treats untracked temp dirs as untrusted-model safe (not tracked)", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
-    expect(isReviewSettingsFileTracked(repoRoot)).toBe(false);
+    expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual({ tracked: false, uncertain: false });
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
-  test("ignores tracked model pins but keeps thinking", () => {
+  test("ignores tracked model pins but keeps thinking", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
     execFileSync("git", ["init", "-b", "main"], { cwd: repoRoot, stdio: "ignore" });
     execFileSync("git", ["config", "user.name", "Test"], { cwd: repoRoot, stdio: "ignore" });
     execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoRoot, stdio: "ignore" });
     writeReviewSettingsFile(repoRoot, { reviewer: { model: "repo/pinned-model", thinking: "low" } });
     execFileSync("git", ["add", "-f", REVIEW_SETTINGS_RELATIVE_PATH], { cwd: repoRoot, stdio: "ignore" });
-    expect(isReviewSettingsFileTracked(repoRoot)).toBe(true);
+    expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual({ tracked: true, uncertain: false });
     const file = readReviewSettingsFile(repoRoot);
     expect(resolveReviewAgentSettings({}, "high", "reviewer", file, false)).toEqual({
       model: "inherit",
@@ -341,11 +340,22 @@ describe("review agent settings", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
-  test("treats git failures with .git present as uncertain fail-closed", () => {
+  test("treats untracked file in a git repo as not tracked", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoRoot, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoRoot, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoRoot, stdio: "ignore" });
+    writeReviewSettingsFile(repoRoot, { reviewer: { model: "repo/pinned-model", thinking: "low" } });
+    // ls-files --error-unmatch exits 1 for an untracked file: trusted, not uncertain.
+    expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual({ tracked: false, uncertain: false });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("treats git failures with .git present as uncertain fail-closed", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
     mkdirSync(join(repoRoot, ".git"), { recursive: true });
     writeReviewSettingsFile(repoRoot, { reviewer: { model: "repo/pinned-model", thinking: "low" } });
-    expect(getReviewSettingsTracking(repoRoot)).toEqual({ tracked: true, uncertain: true });
+    expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual({ tracked: true, uncertain: true });
     const file = readReviewSettingsFile(repoRoot);
     expect(resolveReviewAgentSettings({}, "high", "reviewer", file, false)).toEqual({
       model: "inherit",
