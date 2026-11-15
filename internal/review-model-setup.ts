@@ -49,12 +49,14 @@ export function thinkingLevelsForModel(model?: ReviewModelLike): ReviewThinkingL
 function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: Map<string, ReviewModelLike> } {
   const byId = new Map<string, ReviewModelLike>();
   const scoped = ctx.scopedModels ?? [];
+  let loadWarned = false;
   const models: readonly ReviewModelLike[] = scoped.length > 0
     ? scoped.map((entry) => entry.model as ReviewModelLike)
     : (() => {
       try {
         return (ctx.modelRegistry?.getAvailable() ?? []) as readonly ReviewModelLike[];
       } catch (error) {
+        loadWarned = true;
         if (ctx.hasUI) {
           ctx.ui.notify(`Unable to load model catalogue (${error instanceof Error ? error.message : String(error)}); offering inherit only.`, "warning");
         }
@@ -73,6 +75,9 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
     if (!byId.has(label) && !byId.has(entry.id)) byId.set(label, entry);
   }
   const ids = [REVIEW_MODEL_INHERIT_ID, ...[...byId.keys()].sort()];
+  if (byId.size === 0 && !loadWarned && ctx.hasUI) {
+    ctx.ui.notify(`Unable to load model catalogue (empty); offering inherit only.`, "warning");
+  }
   return { ids, byId };
 }
 
@@ -149,6 +154,9 @@ export async function ensureReviewModelSetup(
   const missing = forceReprompt
     ? tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier))
     : tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && (existing?.[tier] === undefined || invalidSet.has(tier)));
+  // Single catalogue snapshot per setup call so heal-vs-prompt cannot skew on a flaky registry.
+  let catalogue: { ids: string[]; byId: Map<string, ReviewModelLike> } | undefined;
+  const getCatalogue = () => (catalogue ??= listReviewModelOptions(ctx));
   // Heal unknown saved models even when other tiers are missing, so a typo
   // in one tier does not persist because another tier prompted first.
   // Skip when the catalogue failed to load (empty byId): every saved pin
@@ -158,7 +166,7 @@ export async function ensureReviewModelSetup(
       (tier) => !reviewTierCoveredByEnv(env, tier) && existing[tier]?.model && !missing.includes(tier),
     );
     if (needsModelCheck.length > 0) {
-      const { byId } = listReviewModelOptions(ctx);
+      const { byId } = getCatalogue();
       if (byId.size > 0) {
         const unknown = needsModelCheck.filter((tier) => {
           const saved = existing[tier]?.model?.trim() ?? "";
@@ -208,7 +216,7 @@ export async function ensureReviewModelSetup(
   if (missing.length > 1) {
     const shareOne = await ctx.ui.confirm("Review models", "Use one model and thinking level for all seven review lenses?");
     if (shareOne) {
-      const { ids, byId } = listReviewModelOptions(ctx);
+      const { ids, byId } = getCatalogue();
       const model = await promptForReviewModel(ctx, "Review model", ids);
       if (model === undefined) return "no-change";
       const levels = thinkingLevelsForModel(model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model));
@@ -221,13 +229,13 @@ export async function ensureReviewModelSetup(
       file.reviewer = { ...shared };
       file.light = { ...shared };
     } else {
-      const { ids, byId } = listReviewModelOptions(ctx);
+      const { ids, byId } = getCatalogue();
       for (const tier of missing) {
         if (!(await askTier(tier, ids, byId))) return "no-change";
       }
     }
   } else if (missing[0] !== undefined) {
-    const { ids, byId } = listReviewModelOptions(ctx);
+    const { ids, byId } = getCatalogue();
     if (!(await askTier(missing[0], ids, byId))) return "no-change";
   }
   try {
