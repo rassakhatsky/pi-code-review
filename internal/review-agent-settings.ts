@@ -103,7 +103,11 @@ export function readReviewSettingsFile(repoRoot: string): ReviewSettingsFile | u
   return readReviewSettingsFileWithStatus(repoRoot).file;
 }
 
-export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<{ tracked: boolean; uncertain: boolean }> {
+export type ReviewSettingsTracking =
+  | { tracked: true; uncertain: boolean }
+  | { tracked: false; uncertain: false };
+
+export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<ReviewSettingsTracking> {
   try {
     await execFileAsync("git", ["ls-files", "--error-unmatch", REVIEW_SETTINGS_RELATIVE_PATH], {
       cwd: repoRoot,
