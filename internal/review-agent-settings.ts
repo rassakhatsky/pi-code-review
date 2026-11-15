@@ -188,7 +188,7 @@ export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettin
 export function reviewSettingsSource(
   env: Readonly<Record<string, string | undefined>>,
   file: ReviewSettingsFile | undefined,
-  trustedModel = true,
+  trustedModel = false,
 ): ReviewSettingsSource {
   if (hasReviewEnvOverrides(env)) return "env";
   // Tracked copies ignore `model:` (see resolveReviewAgentSettings), so a
