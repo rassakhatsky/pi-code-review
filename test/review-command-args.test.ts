@@ -69,6 +69,10 @@ describe("review command args", () => {
     expect(parseReviewCommandArgs("--full --quick").kind).toBe("error");
     expect(parseReviewCommandArgs("--full --only code-reviewer").kind).toBe("error");
     expect(parseReviewCommandArgs("--fix").kind).toBe("run");
+    expect(parseReviewCommandArgs("--config").kind).toBe("run");
+    expect(parseReviewCommandArgs("--config --quick").kind).toBe("error");
+    expect(parseReviewCommandArgs("--config --only code-reviewer").kind).toBe("error");
+    expect(parseReviewCommandArgs("--fix --config").kind).toBe("error");
   });
 
   test("answers --help without running", () => {

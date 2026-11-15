@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { ensureReviewModelSetup } from "../internal/review-model-setup.ts";
+import { ensureReviewModelSetup, formatReviewCurrentConfig, thinkingLevelsForModel } from "../internal/review-model-setup.ts";
 
 const saved: Record<string, string | undefined> = {};
 for (const key of [
@@ -39,7 +39,7 @@ describe("review model setup", () => {
       ui: {
         select: async (title: string, _options: string[]) => {
           selected.push(title);
-          return "low";
+          return title.includes("model") ? "inherit" : "low";
         },
         confirm: async () => false,
         notify: () => {},
@@ -48,8 +48,8 @@ describe("review model setup", () => {
 
     await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
 
-    // Setup asks for the thinking level only; the model is never prompted for.
-    expect(selected).toEqual(["Reviewer lenses thinking level"]);
+    // Model first (inherit keeps the session model), then thinking.
+    expect(selected).toEqual(["Reviewer lenses model", "Reviewer lenses thinking level"]);
     const raw = readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8");
     expect(raw).not.toContain("bogus-level");
     expect(JSON.parse(raw)).toEqual({ reviewer: { thinking: "low" } });
@@ -63,7 +63,8 @@ describe("review model setup", () => {
     const ctx = {
       hasUI: true,
       ui: {
-        select: async () => "Follow session (/thinking)",
+        select: async (title: string) =>
+          title.includes("model") ? "inherit" : "Follow session (/thinking)",
         confirm: async () => false,
         notify: () => {},
       },
@@ -87,6 +88,85 @@ describe("review model setup", () => {
       },
     } as unknown as ExtensionContext;
     await ensureReviewModelSetup(quiet, repoRoot, ["reviewer"], undefined);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("prints the current routing before setup", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    const details = formatReviewCurrentConfig(repoRoot, "high");
+    expect(details).toContain("Review models (the session): reviewer inherit / high, light inherit / high.");
+    expect(details).toContain(".pi/code-review-settings.json (missing)");
+    expect(details).toContain("Precedence: PI_REVIEW_* env");
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("force re-prompts tiers that already have saved thinking", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ reviewer: { thinking: "low" }, light: { thinking: "low" } }),
+    );
+    let prompts = 0;
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }],
+      },
+      ui: {
+        select: async (title: string) => {
+          prompts++;
+          return title.includes("model") ? "acme/strong" : "high";
+        },
+        confirm: async () => true,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined);
+    expect(prompts).toBe(0);
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true);
+    expect(prompts).toBeGreaterThan(0);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "acme/strong", thinking: "high" },
+      light: { model: "acme/strong", thinking: "high" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("filters thinking levels by the chosen model", () => {
+    expect(thinkingLevelsForModel(undefined)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    expect(thinkingLevelsForModel({ id: "m", provider: "p", reasoning: false })).toEqual(["off"]);
+    expect(
+      thinkingLevelsForModel({ id: "m", provider: "p", reasoning: true, thinkingLevelMap: { off: null, max: null } }),
+    ).toEqual(["minimal", "low", "medium", "high", "xhigh"]);
+    expect(
+      thinkingLevelsForModel({ id: "m", provider: "p", reasoning: true, thinkingLevelMap: {} }),
+    ).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+  });
+
+  test("offers only off for a non-reasoning model", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    let thinkingOptions: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [{ id: "plain", provider: "acme", reasoning: false }],
+      },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (!title.includes("model")) thinkingOptions = options;
+          return title.includes("model") ? "acme/plain" : "off";
+        },
+        confirm: async () => false,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
+    expect(thinkingOptions).toEqual(["Follow session (/thinking)", "off"]);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "acme/plain", thinking: "off" },
+    });
     rmSync(repoRoot, { recursive: true, force: true });
   });
 });

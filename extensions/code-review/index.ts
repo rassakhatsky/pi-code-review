@@ -75,7 +75,7 @@ import {
   REVIEW_FEEDBACK_RELATIVE_PATH,
 } from "../../internal/review-feedback.js";
 import { ensureGitExcludeAsync, resolveRepoRootAsync } from "../../internal/review-git-exclude.js";
-import { ensureReviewModelSetup, reviewRoutingNotice } from "../../internal/review-model-setup.js";
+import { ensureReviewModelSetup, formatReviewCurrentConfig, reviewRoutingNotice } from "../../internal/review-model-setup.js";
 import {
   assistantMessageText,
   runReviewFixMode,
@@ -1319,7 +1319,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, prNumber, mode, agent } = parsed;
+        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, prNumber, mode, agent } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1328,6 +1328,24 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         // commit block is stale from a dropped fix dispatch; reset it.
         lifecycle.reviewFixCommitBlockActive = false;
         if (notifyIfReviewIsInProgress(ctx)) return;
+        if (configReview) {
+          let configRoot: string | undefined;
+          try {
+            configRoot = await resolveRepoRootAsync(ctx.cwd);
+          } catch (error) {
+            ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+            return;
+          }
+          if (configRoot === undefined) {
+            ctx.ui.notify("Not a git repository; run /code-review --config inside a git working tree.", "error");
+            return;
+          }
+          const configThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
+          ctx.ui.notify(formatReviewCurrentConfig(configRoot, configThinking), "info");
+          await ensureReviewModelSetup(ctx, configRoot, ["reviewer", "light"], configThinking, true);
+          ctx.ui.notify(formatReviewCurrentConfig(configRoot, configThinking), "info");
+          return;
+        }
         lifecycle.reviewNitsEnabled = nitsReview;
         lifecycle.reviewDeepEnabled = deepReview;
         lifecycle.reviewReviewerEnabled = reviewerReview;

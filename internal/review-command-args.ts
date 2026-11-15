@@ -14,6 +14,7 @@ export const REVIEW_COMMAND_OPTIONS = [
   { flag: "--reviewer", help: "Append compact per-issue comments for the PR author (location, issue, how to check; fix line only when self-contained)" },
   { flag: "--pr <n>", help: "Add PR #n title/body as author-intent context (uses gh)" },
   { flag: "--fix", help: "Apply fixes from the last completed review; run alone" },
+  { flag: "--config", help: "Show current model configuration and re-run setup" },
   { flag: "--help", help: "Show this help" },
 ] as const;
 
@@ -37,6 +38,7 @@ export type ParsedReviewCommand =
     quickReview: boolean;
     deepReview: boolean;
     fixReview: boolean;
+    configReview: boolean;
     prNumber?: number;
     mode: ReviewTodoMode;
     agent?: ReviewAgentName;
@@ -53,6 +55,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   let quickReview = false;
   let deepReview = false;
   let fixReview = false;
+  let configReview = false;
   let prNumber: number | undefined;
   let onlyAgent: ReviewAgentName | undefined;
 
@@ -85,6 +88,10 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     }
     if (token === "--fix") {
       fixReview = true;
+      continue;
+    }
+    if (token === "--config") {
+      configReview = true;
       continue;
     }
     if (token === "--only") {
@@ -145,10 +152,16 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     };
   }
   if (hasHelp) return { kind: "help" };
-  if (fixReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || onlyAgent !== undefined || prNumber !== undefined)) {
+  if (fixReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || configReview || onlyAgent !== undefined || prNumber !== undefined)) {
     return {
       kind: "error",
-      message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --only <agent>, or --pr <n>; run it alone after a completed or incomplete review with a published report.",
+      message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --config, --only <agent>, or --pr <n>; run it alone after a completed or incomplete review with a published report.",
+    };
+  }
+  if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgent !== undefined || prNumber !== undefined)) {
+    return {
+      kind: "error",
+      message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --only <agent>, or --pr <n>; run it alone to show the current configuration and re-run setup.",
     };
   }
   if (quickReview && deepReview) {
@@ -191,5 +204,5 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     mode = "single";
     agent = "code-reviewer";
   }
-  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, prNumber, mode, agent };
+  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, prNumber, mode, agent };
 }

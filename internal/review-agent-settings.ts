@@ -171,9 +171,11 @@ export function reviewSettingsSource(
   file: ReviewSettingsFile | undefined,
 ): ReviewSettingsSource {
   if (hasReviewEnvOverrides(env)) return "env";
-  // security: repo `model:` is untrusted routing and is never honored
-  // (P10-004), so only repo `thinking:` counts as a repo source.
-  if (file?.reviewer?.thinking !== undefined || file?.light?.thinking !== undefined) return "repo";
+  // Repo file counts when it supplies anything usable: model, thinking, or
+  // an explicit asked-marker. The file is local-only (kept out of git via
+  // .git/info/exclude) — never commit it, so a reviewed branch cannot
+  // supply models to its reviewers. Env still wins over the file.
+  if (file?.reviewer !== undefined || file?.light !== undefined) return "repo";
   return "session";
 }
 
@@ -186,11 +188,15 @@ export function resolveReviewAgentSettings(
   const modelEnv = tier === "light" ? LIGHT_MODEL_ENV : REVIEWER_MODEL_ENV;
   const thinkingEnv = tier === "light" ? LIGHT_THINKING_ENV : REVIEWER_THINKING_ENV;
   const tierFile = tier === "light" ? file?.light : file?.reviewer;
-  // security: never honor repo `model:` — an untrusted checkout could pin
-  // the reviewer to a weak/biased/costly model. Model comes from env or
-  // session only; repo scope supplies `thinking:` alone.
+  // Repo-file model is honored only for a locally created file (kept out of
+  // git via .git/info/exclude). Never commit the file: a tracked copy in a
+  // reviewed branch would pin reviewer models for anyone who reviews it.
+  // Env still wins, which is how CI pins models without any prompt.
+  const fileModel = typeof tierFile?.model === "string" && tierFile.model.trim().length > 0
+    ? tierFile.model.trim()
+    : undefined;
   return {
-    model: env[modelEnv]?.trim() || env[REVIEW_MODEL_ENV]?.trim() || DEFAULT_REVIEW_MODEL,
+    model: env[modelEnv]?.trim() || env[REVIEW_MODEL_ENV]?.trim() || fileModel || DEFAULT_REVIEW_MODEL,
     thinking: normalizeReviewThinking(env[thinkingEnv])
       ?? normalizeReviewThinking(env[REVIEW_THINKING_ENV])
       ?? (tierFile?.thinking !== undefined ? normalizeReviewThinking(tierFile.thinking) : undefined)

@@ -19,16 +19,81 @@ import {
 // Added: a follow-session thinking choice so first-run setup never pins a level the user didn't pick.
 const FOLLOW_SESSION_THINKING_LABEL = "Follow session (/thinking)";
 
+export const REVIEW_MODEL_INHERIT_ID = "inherit";
+
+// Minimal structural view of a catalogue entry: only what setup needs to
+// offer models and their supported thinking levels.
+type ReviewModelLike = {
+  id: string;
+  provider: string;
+  reasoning: boolean;
+  thinkingLevelMap?: Partial<Record<ReviewThinkingLevel, string | null>>;
+};
+
+function reviewModelLabel(model: ReviewModelLike): string {
+  return `${model.provider}/${model.id}`;
+}
+
+export function thinkingLevelsForModel(model?: ReviewModelLike): ReviewThinkingLevel[] {
+  if (!model) return [...REVIEW_THINKING_LEVELS];
+  if (!model.reasoning) return ["off"];
+  const levels = REVIEW_THINKING_LEVELS.filter((level) => model.thinkingLevelMap?.[level] !== null);
+  return levels.length > 0 ? levels : ["off"];
+}
+
+// Same catalogue `/models` shows: scoped set when the session narrows it,
+// else every available model. Sorted for a stable prompt order.
+function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: Map<string, ReviewModelLike> } {
+  const byId = new Map<string, ReviewModelLike>();
+  const scoped = ctx.scopedModels ?? [];
+  const models: readonly ReviewModelLike[] = scoped.length > 0
+    ? scoped.map((entry) => entry.model as ReviewModelLike)
+    : (() => {
+      try {
+        return (ctx.modelRegistry?.getAvailable() ?? []) as readonly ReviewModelLike[];
+      } catch {
+        return [];
+      }
+    })();
+  for (const model of models) {
+    if (!model || typeof model.id !== "string" || typeof model.provider !== "string") continue;
+    const label = reviewModelLabel(model);
+    if (!byId.has(label) && !byId.has(model.id)) byId.set(label, model);
+  }
+  const ids = [REVIEW_MODEL_INHERIT_ID, ...[...byId.keys()].sort()];
+  return { ids, byId };
+}
+
+function findReviewModel(byId: Map<string, ReviewModelLike>, id: string): ReviewModelLike | undefined {
+  return byId.get(id) ?? [...byId.values()].find((model) => model.id === id);
+}
+
+async function promptForReviewModel(
+  ctx: ExtensionContext,
+  title: string,
+  options: string[],
+): Promise<string | undefined> {
+  if (options.length === 0) {
+    if (typeof ctx.ui.input !== "function") return undefined;
+    const typed = await ctx.ui.input(title, "bare id or provider/model, empty = inherit");
+    if (typed === undefined) return undefined;
+    return typed.trim() || REVIEW_MODEL_INHERIT_ID;
+  }
+  const picked = await ctx.ui.select(title, options);
+  return picked === undefined ? undefined : picked.trim() || REVIEW_MODEL_INHERIT_ID;
+}
+
 async function promptForReviewThinking(
   ctx: ExtensionContext,
   title: string,
   currentThinking: string | undefined,
+  levels: readonly ReviewThinkingLevel[] = REVIEW_THINKING_LEVELS,
 ): Promise<ReviewThinkingLevel | "follow" | undefined> {
   const current = normalizeReviewThinking(currentThinking);
-  const levels = current === undefined
-    ? [...REVIEW_THINKING_LEVELS]
-    : [current, ...REVIEW_THINKING_LEVELS.filter((level) => level !== current)];
-  const picked = await ctx.ui.select(title, [FOLLOW_SESSION_THINKING_LABEL, ...levels]);
+  const ordered = current !== undefined && (levels as readonly string[]).includes(current)
+    ? [current, ...levels.filter((level) => level !== current)]
+    : [...levels];
+  const picked = await ctx.ui.select(title, [FOLLOW_SESSION_THINKING_LABEL, ...ordered]);
   if (picked === undefined) return undefined;
   if (picked === FOLLOW_SESSION_THINKING_LABEL) return "follow";
   return normalizeReviewThinking(picked) ?? "follow";
@@ -39,6 +104,7 @@ export async function ensureReviewModelSetup(
   repoRoot: string,
   tiers: readonly ReviewAgentTier[],
   currentThinking: string | undefined,
+  forceReprompt = false,
 ): Promise<void> {
   const env = process.env;
   const settingsStatus = readReviewSettingsFileWithStatus(repoRoot);
@@ -58,42 +124,61 @@ export async function ensureReviewModelSetup(
   }
   // A tier with an unrecognized saved thinking level counts as missing so
   // setup re-prompts and overwrites it instead of warning forever.
+  // --config forces a re-prompt of every tier the environment does not pin
+  // (env always wins, so prompting for an env-pinned tier would mislead).
   const invalidSet = new Set(invalidThinking);
-  const missing = tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && (existing?.[tier] === undefined || invalidSet.has(tier)));
+  const missing = forceReprompt
+    ? tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier))
+    : tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && (existing?.[tier] === undefined || invalidSet.has(tier)));
   if (missing.length === 0) return;
   if (!ctx.hasUI) return;
   const file: ReviewSettingsFile = {};
   if (existing?.reviewer !== undefined) file.reviewer = existing.reviewer;
   if (existing?.light !== undefined) file.light = existing.light;
-  // Setup prompts for the thinking level only. The reviewer model is never
-  // asked for and never saved: repo files are untrusted routing, so the model
-  // always resolves from `PI_REVIEW_*` env or the session (`inherit`).
-  const askTier = async (tier: ReviewAgentTier): Promise<boolean> => {
+  // Setup prompts for model (from the same catalogue `/models` shows) and
+  // thinking level per tier and saves both to the local-only repo file.
+  // Env still wins at resolve time, which is how CI pins models headlessly.
+  const askTier = async (
+    tier: ReviewAgentTier,
+    options: string[],
+    byId: Map<string, ReviewModelLike>,
+  ): Promise<boolean> => {
     const label = tier === "light" ? "Light lenses" : "Reviewer lenses";
-    const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking);
+    const model = await promptForReviewModel(ctx, `${label} model`, options);
+    if (model === undefined) return false;
+    const levels = thinkingLevelsForModel(model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model));
+    const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking, levels);
     if (thinking === undefined) return false;
-    file[tier] = thinking === "follow" ? {} : { thinking };
+    file[tier] = {
+      ...(model === REVIEW_MODEL_INHERIT_ID ? {} : { model }),
+      ...(thinking === "follow" ? {} : { thinking }),
+    };
     return true;
   };
   if (missing.length > 1) {
-    const shareOne = await ctx.ui.confirm("Review models", "Use one thinking level for all seven review lenses?");
+    const shareOne = await ctx.ui.confirm("Review models", "Use one model and thinking level for all seven review lenses?");
     if (shareOne) {
-      const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking);
+      const { ids, byId } = listReviewModelOptions(ctx);
+      const model = await promptForReviewModel(ctx, "Review model", ids);
+      if (model === undefined) return;
+      const levels = thinkingLevelsForModel(model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model));
+      const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, levels);
       if (thinking === undefined) return;
-      if (thinking === "follow") {
-        file.reviewer = {};
-        file.light = {};
-      } else {
-        file.reviewer = { thinking };
-        file.light = { thinking };
-      }
+      const shared = {
+        ...(model === REVIEW_MODEL_INHERIT_ID ? {} : { model }),
+        ...(thinking === "follow" ? {} : { thinking }),
+      };
+      file.reviewer = { ...shared };
+      file.light = { ...shared };
     } else {
+      const { ids, byId } = listReviewModelOptions(ctx);
       for (const tier of missing) {
-        if (!(await askTier(tier))) return;
+        if (!(await askTier(tier, ids, byId))) return;
       }
     }
   } else if (missing[0] !== undefined) {
-    if (!(await askTier(missing[0]))) return;
+    const { ids, byId } = listReviewModelOptions(ctx);
+    if (!(await askTier(missing[0], ids, byId))) return;
   }
   try {
     writeReviewSettingsFile(repoRoot, file);
@@ -104,6 +189,29 @@ export async function ensureReviewModelSetup(
       "warning",
     );
   }
+}
+
+export function formatReviewCurrentConfig(repoRoot: string, currentThinking: string | undefined): string {
+  const status = readReviewSettingsFileWithStatus(repoRoot);
+  const file = status.file;
+  const source = reviewSettingsSource(process.env, file);
+  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file);
+  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file);
+  const where = source === "env" ? "environment" : source === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
+  const lines = [
+    `Review models (${where}): reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}.`,
+    `File: ${REVIEW_SETTINGS_RELATIVE_PATH} (${status.status}${status.status === "ok" ? `, reviewer ${file?.reviewer?.model ?? "inherit"} / ${file?.reviewer?.thinking ?? "follow-session"}, light ${file?.light?.model ?? "inherit"} / ${file?.light?.thinking ?? "follow-session"}` : ""}).`,
+  ];
+  const envPinned: string[] = [];
+  if (reviewTierCoveredByEnv(process.env, "reviewer")) envPinned.push("reviewer");
+  if (reviewTierCoveredByEnv(process.env, "light")) envPinned.push("light");
+  if (envPinned.length > 0) {
+    lines.push(`Env overrides file for: ${envPinned.join(", ")}. Unset PI_REVIEW_* to let the file apply.`);
+  }
+  // shortcut: env wins over the file, file wins over the session. The file
+  // stays local-only (kept out of git); never commit it.
+  lines.push("Precedence: PI_REVIEW_* env, then the repo file, then the session.");
+  return lines.join("\n");
 }
 
 export function reviewRoutingNotice(repoRoot: string, currentThinking: string | undefined): string {

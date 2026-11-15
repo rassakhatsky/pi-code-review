@@ -507,7 +507,7 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      const selectAnswers: Array<string | undefined> = ["Follow session (/thinking)"];
+      const selectAnswers: Array<string | undefined> = ["inherit", "Follow session (/thinking)"];
       let selectCalls = 0;
       context.ui.select = async () => {
         selectCalls += 1;
@@ -516,15 +516,15 @@ describe("code review extension foreground lifecycle", () => {
       context.ui.confirm = async () => true;
       await startReviewTurn(harness, "code-review", "", context);
 
-      expect(selectCalls).toBe(1);
+      expect(selectCalls).toBe(2);
       const settingsPath = join(repoRoot, ".pi", "code-review-settings.json");
       expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
         reviewer: {},
         light: {},
       });
-      // No model is prompted for or saved; routing falls back to session.
+      // inherit keeps the session model and follow-session keeps thinking: nothing pinned.
       expect(harness.notifications.some(({ message }) =>
-        message.includes("Review models (the session): all lenses inherit / off."),
+        message.includes("Review models (.pi/code-review-settings.json): all lenses inherit / off."),
       )).toBe(true);
       const gitDir = runGit(repoRoot, "rev-parse", "--git-dir");
       expect(readFileSync(join(repoRoot, gitDir, "info", "exclude"), "utf8"))
@@ -566,7 +566,7 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      const selectAnswers: Array<string | undefined> = ["low"];
+      const selectAnswers: Array<string | undefined> = ["inherit", "low"];
       let selectCalls = 0;
       context.ui.select = async () => {
         selectCalls += 1;
@@ -577,12 +577,12 @@ describe("code review extension foreground lifecycle", () => {
       };
       await startReviewTurn(harness, "code-review", "--only code-simplifier", context);
 
-      expect(selectCalls).toBe(1);
+      expect(selectCalls).toBe(2);
       const settingsPath = join(repoRoot, ".pi", "code-review-settings.json");
       expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
         light: { thinking: "low" },
       });
-      // Only `thinking:` is saved; the model always resolves from env or session.
+      // Model inherits the session; only `thinking:` is pinned by this answer.
       expect(harness.notifications.some(({ message }) =>
         message.includes("Review models (.pi/code-review-settings.json): reviewer inherit / off, light inherit / low."),
       )).toBe(true);
