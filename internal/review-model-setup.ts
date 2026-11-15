@@ -261,6 +261,12 @@ export async function ensureReviewModelSetup(
     const model = await promptForReviewModel(ctx, `${label} model`, options);
     if (model === undefined) return false;
     const resolvedModel = model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model);
+    // shortcut: never persist an off-list model pick (typo or ambiguous
+    // bare id); heal covers stale files, this guards the fresh save.
+    if (model !== REVIEW_MODEL_INHERIT_ID && !resolvedModel) {
+      ctx.ui.notify(`Review model "${model}" is not in the model catalogue; setup made no changes for ${tier}.`, "warning");
+      return false;
+    }
     if (isThinkingLevelsDegraded(resolvedModel)) {
       ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
     }
@@ -280,6 +286,10 @@ export async function ensureReviewModelSetup(
       const model = await promptForReviewModel(ctx, "Review model", ids);
       if (model === undefined) return "no-change";
       const resolvedModel = model === REVIEW_MODEL_INHERIT_ID ? undefined : findReviewModel(byId, model);
+      if (model !== REVIEW_MODEL_INHERIT_ID && !resolvedModel) {
+        ctx.ui.notify(`Review model "${model}" is not in the model catalogue; setup made no changes.`, "warning");
+        return "no-change";
+      }
       if (isThinkingLevelsDegraded(resolvedModel)) {
         ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
       }
