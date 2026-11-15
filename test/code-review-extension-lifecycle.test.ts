@@ -9,6 +9,7 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -3406,6 +3407,35 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.notifications.some(({ message }) => message.includes("Unable to save review model settings"))).toBe(true);
       expect(harness.notifications.filter(({ message }) => message.includes("Review models ("))).toHaveLength(1);
       expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test("warns when git exclude cannot be updated during review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved: Record<string, string | undefined> = {};
+    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    process.env.PI_REVIEW_MODEL = "env/model";
+    try {
+      const gitDir = runGit(repoRoot, "rev-parse", "--git-dir");
+      const excludePath = join(repoRoot, gitDir, "info", "exclude");
+      const target = join(repoRoot, "exclude-target");
+      writeFileSync(target, "target\n");
+      rmSync(excludePath, { force: true });
+      symlinkSync(target, excludePath);
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      await startReviewTurn(harness, "code-review", "", context);
+      // shortcut: symlinked info/exclude forces ensureGitExcludeAsync false, so review must warn local-only is at risk.
+      expect(harness.notifications.some(({ message }) => message.includes("Unable to update git exclude"))).toBe(true);
+      await finishReviewTurn(harness, context);
     } finally {
       for (const [key, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[key];
