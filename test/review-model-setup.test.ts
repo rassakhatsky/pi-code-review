@@ -665,6 +665,33 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("shared-flow invalid model pick saves nothing", async () => {
+    for (const picked of ["acme/does-not-exist", "mini"]) {
+      const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+      const warnings: string[] = [];
+      const ctx = {
+        hasUI: true,
+        modelRegistry: {
+          getAvailable: () => [
+            { id: "strong", provider: "acme", reasoning: true },
+            { id: "mini", provider: "acme", reasoning: true },
+            { id: "mini", provider: "other", reasoning: false },
+          ],
+        },
+        ui: {
+          select: async () => picked,
+          confirm: async () => true,
+          notify: (message: string) => { warnings.push(message); },
+        },
+      } as unknown as ExtensionContext;
+      expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined)).toBe("no-change");
+      expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+      // shortcut: shared guard mirrors askTier; typo warns not-in-catalogue, bare id warns ambiguous.
+      expect(warnings.some((w) => w.includes("not in the model catalogue") || w.includes("ambiguous"))).toBe(true);
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
   test("warns when git exclude cannot be updated", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     const warnings: string[] = [];
