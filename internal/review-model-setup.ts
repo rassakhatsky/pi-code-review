@@ -52,7 +52,10 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
     : (() => {
       try {
         return (ctx.modelRegistry?.getAvailable() ?? []) as readonly ReviewModelLike[];
-      } catch {
+      } catch (error) {
+        if (ctx.hasUI) {
+          ctx.ui.notify(`Unable to load model catalogue (${error instanceof Error ? error.message : String(error)}); offering inherit only.`, "warning");
+        }
         return [];
       }
     })();

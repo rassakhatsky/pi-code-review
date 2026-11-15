@@ -91,6 +91,29 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("warns and offers inherit-only when the catalogue throws", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => { throw new Error("registry down"); },
+      },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (title.includes("model")) expect(options).toEqual(["inherit"]);
+          return title.includes("model") ? "inherit" : "Follow session (/thinking)";
+        },
+        confirm: async () => false,
+        notify: (message: string, level: string) => { warnings.push(`${level}:${message}`); },
+      },
+    } as unknown as ExtensionContext;
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
+    expect(warnings.some((w) => w.includes("Unable to load model catalogue") && w.includes("registry down"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({ reviewer: {} });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("prints the current routing before setup", () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     const details = formatReviewCurrentConfig(repoRoot, "high");
