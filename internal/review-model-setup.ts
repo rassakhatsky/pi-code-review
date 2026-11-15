@@ -116,7 +116,7 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
     ctx.ui.notify(`Skipped ${skipped} malformed model catalogue entries; offering the remaining models only.`, "warning");
   }
   if (sanitized > 0 && ctx.hasUI) {
-    ctx.ui.notify(`Cleaned ${sanitized} models with invalid thinking-level entries; those levels are offered as unsupported.`, "warning");
+    ctx.ui.notify(`Cleaned ${sanitized} models with invalid thinking-level entries; those levels are excluded.`, "warning");
   }
   if (byId.size === 0 && !loadWarned && ctx.hasUI) {
     ctx.ui.notify(`Unable to load model catalogue (empty); offering inherit only.`, "warning");
