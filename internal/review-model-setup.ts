@@ -315,6 +315,8 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   ];
   if (tracking.uncertain) {
     lines.push(`Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved model pin.`);
+  } else if (!trustedModel && (file?.reviewer?.model ?? file?.light?.model)) {
+    lines.push(`Review settings file is tracked in git; ignoring any saved model pin.`);
   }
   const envPinned: string[] = [];
   if (reviewTierCoveredByEnv(process.env, "reviewer")) envPinned.push("reviewer");
@@ -339,6 +341,10 @@ export async function reviewRoutingNotice(repoRoot: string, currentThinking: str
   const detail = reviewer.model === light.model && reviewer.thinking === light.thinking
     ? `all lenses ${reviewer.model} / ${reviewer.thinking}`
     : `reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}`;
-  const uncertain = tracking.uncertain ? " Could not verify tracking; saved model ignored." : "";
-  return `Review models (${where}): ${detail}.${uncertain}`;
+  const trackingSuffix = tracking.uncertain
+    ? " Could not verify tracking; saved model ignored."
+    : !trustedModel && (file?.reviewer?.model ?? file?.light?.model)
+      ? " Tracked in git; saved model ignored."
+      : "";
+  return `Review models (${where}): ${detail}.${trackingSuffix}`;
 }
