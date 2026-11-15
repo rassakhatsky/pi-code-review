@@ -59,6 +59,8 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
   const byId = new Map<string, ReviewModelLike>();
   const scoped = ctx.scopedModels ?? [];
   let loadWarned = false;
+  let skipped = 0;
+  let sanitized = 0;
   const models: readonly ReviewModelLike[] = scoped.length > 0
     ? scoped.map((entry) => entry.model as ReviewModelLike)
     : (() => {
@@ -73,7 +75,10 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
       }
     })();
   for (const model of models) {
-    if (!model || typeof model.id !== "string" || typeof model.provider !== "string" || typeof model.reasoning !== "boolean") continue;
+    if (!model || typeof model.id !== "string" || typeof model.provider !== "string" || typeof model.reasoning !== "boolean") {
+      skipped += 1;
+      continue;
+    }
     // Sanitize optional map so malformed upstream data cannot skew thinking levels; drop the map, not the model.
     // Malformed values fail closed as unsupported so a numeric/boolean map entry never counts as supported.
     let entry = model;
@@ -81,6 +86,7 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
     if (map !== undefined) {
       if (typeof map !== "object" || map === null || Array.isArray(map)) {
         entry = { ...model, thinkingLevelMap: undefined };
+        sanitized += 1;
       } else {
         const clean: Partial<Record<ReviewThinkingLevel, string | null>> = {};
         let dirty = false;
@@ -96,13 +102,22 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
             (clean as Record<string, string | null>)[key] = null;
           }
         }
-        if (dirty) entry = { ...model, thinkingLevelMap: clean };
+        if (dirty) {
+          entry = { ...model, thinkingLevelMap: clean };
+          sanitized += 1;
+        }
       }
     }
     const label = reviewModelLabel(entry);
     if (!byId.has(label) && !byId.has(entry.id)) byId.set(label, entry);
   }
   const ids = [REVIEW_MODEL_INHERIT_ID, ...[...byId.keys()].sort()];
+  if (skipped > 0 && byId.size > 0 && ctx.hasUI) {
+    ctx.ui.notify(`Skipped ${skipped} malformed model catalogue entries; offering the remaining models only.`, "warning");
+  }
+  if (sanitized > 0 && ctx.hasUI) {
+    ctx.ui.notify(`Cleaned ${sanitized} models with invalid thinking-level entries; those levels are offered as unsupported.`, "warning");
+  }
   if (byId.size === 0 && !loadWarned && ctx.hasUI) {
     ctx.ui.notify(`Unable to load model catalogue (empty); offering inherit only.`, "warning");
   }
