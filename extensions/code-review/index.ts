@@ -1350,6 +1350,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           const configThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
           ctx.ui.notify(formatReviewCurrentConfig(configRoot, configThinking), "info");
           const didSave = await ensureReviewModelSetup(ctx, configRoot, ["reviewer", "light"], configThinking, true);
+          if (didSave === "save-error") return;
           if (!didSave) {
             ctx.ui.notify("Review model setup made no changes (cancelled, headless, or environment-pinned).", "warning");
             return;

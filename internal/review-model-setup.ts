@@ -115,7 +115,7 @@ export async function ensureReviewModelSetup(
   tiers: readonly ReviewAgentTier[],
   currentThinking: string | undefined,
   forceReprompt = false,
-): Promise<boolean> {
+): Promise<boolean | "save-error"> {
   const env = process.env;
   const settingsStatus = readReviewSettingsFileWithStatus(repoRoot);
   const existing = settingsStatus.file;
@@ -230,15 +230,22 @@ export async function ensureReviewModelSetup(
   }
   try {
     writeReviewSettingsFile(repoRoot, file);
-    await ensureGitExcludeAsync(repoRoot);
-    return true;
   } catch (error) {
     ctx.ui.notify(
       `Unable to save review model settings: ${error instanceof Error ? error.message : String(error)}`,
       "warning",
     );
-    return false;
+    return "save-error";
   }
+  try {
+    await ensureGitExcludeAsync(repoRoot);
+  } catch (error) {
+    ctx.ui.notify(
+      `Review settings saved but unable to update git exclude: ${error instanceof Error ? error.message : String(error)}`,
+      "warning",
+    );
+  }
+  return true;
 }
 
 export function formatReviewCurrentConfig(repoRoot: string, currentThinking: string | undefined): string {
