@@ -75,6 +75,29 @@ describe("review command args", () => {
     expect(parseReviewCommandArgs("--fix --config").kind).toBe("error");
   });
 
+  test("propagates configReview and rejects every forbidden --config combination", () => {
+    expect(parseReviewCommandArgs("--config")).toEqual({
+      kind: "run",
+      fullReview: false,
+      nitsReview: false,
+      reviewerReview: false,
+      quickReview: false,
+      deepReview: false,
+      fixReview: false,
+      configReview: true,
+      prNumber: undefined,
+      mode: "full",
+      agent: undefined,
+    });
+    expect(parseReviewCommandArgs("")).toEqual(expect.objectContaining({ kind: "run", configReview: false }));
+    expect(parseReviewCommandArgs("--fix --config")).toMatchObject({ kind: "error" });
+    for (const args of ["--config --quick", "--config --deep", "--config --full", "--config --nits", "--config --reviewer", "--config --fix", "--config --only code-reviewer", "--config --pr 123"]) {
+      const parsed = parseReviewCommandArgs(args);
+      expect(parsed.kind).toBe("error");
+      if (parsed.kind === "error") expect(parsed.message).toContain("--config");
+    }
+  });
+
   test("answers --help without running", () => {
     expect(parseReviewCommandArgs("--help").kind).toBe("help");
     expect(parseReviewCommandArgs("--help --quick").kind).toBe("help");
