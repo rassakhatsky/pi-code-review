@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   currentReviewThinking,
   findInvalidReviewFileThinking,
+  getReviewSettingsTracking,
   hasReviewEnvOverrides,
   isReviewSettingsFileTracked,
   readReviewSettingsFile,
@@ -337,6 +338,20 @@ describe("review agent settings", () => {
       model: "inherit",
       thinking: "low",
     });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("treats git failures with .git present as uncertain fail-closed", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    mkdirSync(join(repoRoot, ".git"), { recursive: true });
+    writeReviewSettingsFile(repoRoot, { reviewer: { model: "repo/pinned-model", thinking: "low" } });
+    expect(getReviewSettingsTracking(repoRoot)).toEqual({ tracked: true, uncertain: true });
+    const file = readReviewSettingsFile(repoRoot);
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, false)).toEqual({
+      model: "inherit",
+      thinking: "low",
+    });
+    expect(reviewSettingsSource({}, { reviewer: { model: "m" } }, false)).toBe("session");
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
