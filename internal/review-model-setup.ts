@@ -83,12 +83,6 @@ async function promptForReviewModel(
   title: string,
   options: string[],
 ): Promise<string | undefined> {
-  if (options.length === 0) {
-    if (typeof ctx.ui.input !== "function") return undefined;
-    const typed = await ctx.ui.input(title, "bare id or provider/model, empty = inherit");
-    if (typed === undefined) return undefined;
-    return typed.trim() || REVIEW_MODEL_INHERIT_ID;
-  }
   const picked = await ctx.ui.select(title, options);
   return picked === undefined ? undefined : picked.trim() || REVIEW_MODEL_INHERIT_ID;
 }
