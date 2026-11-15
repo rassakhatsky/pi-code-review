@@ -108,8 +108,14 @@ export function isReviewSettingsFileTracked(repoRoot: string): boolean {
       stdio: "ignore",
     });
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // `ls-files --error-unmatch` exits 1 when the file is simply untracked.
+    // Any other failure (missing git, permissions, transient I/O) must not
+    // default to trusted, or a tracked attacker pin would be honored.
+    if ((error as { status?: number })?.status === 1) return false;
+    // Outside a git repo the file cannot be tracked (plain tmpdirs in tests).
+    if (!existsSync(join(repoRoot, ".git"))) return false;
+    return true;
   }
 }
 
