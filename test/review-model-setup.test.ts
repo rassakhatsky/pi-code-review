@@ -611,4 +611,56 @@ describe("review model setup", () => {
     expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
     rmSync(repoRoot, { recursive: true, force: true });
   });
+
+  test("shared plain model offers off-only without follow", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    let thinkingOptions: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [{ id: "plain", provider: "acme", reasoning: false }] },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (!title.includes("model")) thinkingOptions = options;
+          return title.includes("model") ? "acme/plain" : "off";
+        },
+        confirm: async () => true,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], "high")).toBe("saved");
+    expect(thinkingOptions).toEqual(["off"]);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "acme/plain", thinking: "off" },
+      light: { model: "acme/plain", thinking: "off" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("shared degraded model warns and offers full list", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    let thinkingOptions: string[] = [];
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [{ id: "broken", provider: "acme", reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null } }],
+      },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (!title.includes("model")) thinkingOptions = options;
+          return title.includes("model") ? "acme/broken" : "high";
+        },
+        confirm: async () => true,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined)).toBe("saved");
+    expect(thinkingOptions).toContain("high");
+    expect(warnings.some((w) => w.includes("no usable thinking levels"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "acme/broken", thinking: "high" },
+      light: { model: "acme/broken", thinking: "high" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
 });
