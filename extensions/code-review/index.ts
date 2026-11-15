@@ -63,7 +63,7 @@ import {
 import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
 import {
   currentReviewThinking,
-  isReviewSettingsFileTracked,
+  getReviewSettingsTracking,
   readReviewSettingsFile,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
@@ -283,7 +283,11 @@ async function ensureProjectReviewAgents(
   ensureReviewAgentDirectory(repoRoot, agentDir);
   const currentThinking = currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking);
   const settingsFile = readReviewSettingsFile(repoRoot);
-  const trustedModel = !isReviewSettingsFileTracked(repoRoot);
+  const tracking = getReviewSettingsTracking(repoRoot);
+  const trustedModel = !tracking.tracked;
+  if (tracking.uncertain && (settingsFile?.reviewer?.model ?? settingsFile?.light?.model)) {
+    ctx.ui.notify("Could not verify whether .pi/code-review-settings.json is tracked in git; ignoring any saved model pin.", "warning");
+  }
   const settingsByTier = {
     reviewer: resolveReviewAgentSettings(process.env, currentThinking, "reviewer", settingsFile, trustedModel),
     light: resolveReviewAgentSettings(process.env, currentThinking, "light", settingsFile, trustedModel),

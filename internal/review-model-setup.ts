@@ -2,7 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import {
   findInvalidReviewFileThinking,
-  isReviewSettingsFileTracked,
+  getReviewSettingsTracking,
   normalizeReviewThinking,
   readReviewSettingsFile,
   readReviewSettingsFileWithStatus,
@@ -139,8 +139,14 @@ export async function ensureReviewModelSetup(
       "warning",
     );
   }
-  const trustedModel = !isReviewSettingsFileTracked(repoRoot);
-  if (!trustedModel && ctx.hasUI && (existing?.reviewer?.model ?? existing?.light?.model)) {
+  const tracking = getReviewSettingsTracking(repoRoot);
+  const trustedModel = !tracking.tracked;
+  if (tracking.uncertain && ctx.hasUI) {
+    ctx.ui.notify(
+      `Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved model pin.`,
+      "warning",
+    );
+  } else if (!trustedModel && ctx.hasUI && (existing?.reviewer?.model ?? existing?.light?.model)) {
     ctx.ui.notify(
       `Review settings file is tracked in git; its saved model pin is ignored. Untrack it to use a local model pin.`,
       "warning",
@@ -278,7 +284,8 @@ export async function ensureReviewModelSetup(
 export function formatReviewCurrentConfig(repoRoot: string, currentThinking: string | undefined): string {
   const status = readReviewSettingsFileWithStatus(repoRoot);
   const file = status.file;
-  const trustedModel = !isReviewSettingsFileTracked(repoRoot);
+  const tracking = getReviewSettingsTracking(repoRoot);
+  const trustedModel = !tracking.tracked;
   const source = reviewSettingsSource(process.env, file, trustedModel);
   const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, trustedModel);
   const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, trustedModel);
@@ -287,6 +294,9 @@ export function formatReviewCurrentConfig(repoRoot: string, currentThinking: str
     `Review models (${where}): reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}.`,
     `File: ${REVIEW_SETTINGS_RELATIVE_PATH} (${status.status}${status.status === "ok" ? `, reviewer ${file?.reviewer?.model ?? "inherit"} / ${file?.reviewer?.thinking ?? "follow-session"}, light ${file?.light?.model ?? "inherit"} / ${file?.light?.thinking ?? "follow-session"}` : ""}).`,
   ];
+  if (tracking.uncertain) {
+    lines.push(`Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved model pin.`);
+  }
   const envPinned: string[] = [];
   if (reviewTierCoveredByEnv(process.env, "reviewer")) envPinned.push("reviewer");
   if (reviewTierCoveredByEnv(process.env, "light")) envPinned.push("light");
@@ -301,7 +311,8 @@ export function formatReviewCurrentConfig(repoRoot: string, currentThinking: str
 
 export function reviewRoutingNotice(repoRoot: string, currentThinking: string | undefined): string {
   const file = readReviewSettingsFile(repoRoot);
-  const trustedModel = !isReviewSettingsFileTracked(repoRoot);
+  const tracking = getReviewSettingsTracking(repoRoot);
+  const trustedModel = !tracking.tracked;
   const source = reviewSettingsSource(process.env, file, trustedModel);
   const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, trustedModel);
   const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, trustedModel);
@@ -309,5 +320,6 @@ export function reviewRoutingNotice(repoRoot: string, currentThinking: string | 
   const detail = reviewer.model === light.model && reviewer.thinking === light.thinking
     ? `all lenses ${reviewer.model} / ${reviewer.thinking}`
     : `reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}`;
-  return `Review models (${where}): ${detail}.`;
+  const uncertain = tracking.uncertain ? " Could not verify tracking; saved model ignored." : "";
+  return `Review models (${where}): ${detail}.${uncertain}`;
 }
