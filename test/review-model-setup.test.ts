@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -53,6 +53,23 @@ describe("review model setup", () => {
     const raw = readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8");
     expect(raw).not.toContain("bogus-level");
     expect(JSON.parse(raw)).toEqual({ reviewer: { thinking: "low" } });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("second-step cancel writes no file", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [] },
+      ui: {
+        select: async (title: string) => (title.includes("model") ? "inherit" : undefined),
+        confirm: async () => false,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    const result = await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
+    expect(result).toBe("no-change");
+    expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
