@@ -232,15 +232,15 @@ describe("review agent settings", () => {
   test("prefers environment over the settings file over the session", () => {
     // Repo file supplies model and thinking; env wins over both, session is last.
     const file = { reviewer: { model: "file/model", thinking: "low" as const } };
-    expect(resolveReviewAgentSettings({}, "high", "reviewer", file)).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, true)).toEqual({
       model: "file/model",
       thinking: "low",
     });
-    expect(resolveReviewAgentSettings({ PI_REVIEW_MODEL: "env/model" }, "high", "reviewer", file)).toEqual({
+    expect(resolveReviewAgentSettings({ PI_REVIEW_MODEL: "env/model" }, "high", "reviewer", file, true)).toEqual({
       model: "env/model",
       thinking: "low",
     });
-    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "xhigh" }, "high", "reviewer", file)).toEqual({
+    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "xhigh" }, "high", "reviewer", file, true)).toEqual({
       model: "file/model",
       thinking: "xhigh",
     });
@@ -297,7 +297,7 @@ describe("review agent settings", () => {
 
   test("honors repo model pins and lets env override them", () => {
     const file = { reviewer: { model: "repo/pinned-model", thinking: "low" as const } };
-    expect(resolveReviewAgentSettings({}, "high", "reviewer", file)).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, true)).toEqual({
       model: "repo/pinned-model",
       thinking: "low",
     });

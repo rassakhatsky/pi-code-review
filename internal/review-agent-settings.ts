@@ -204,15 +204,15 @@ export function resolveReviewAgentSettings(
   currentThinking: string | undefined,
   tier: ReviewAgentTier = "reviewer",
   file?: ReviewSettingsFile,
-  trustedModel = true,
+  trustedModel = false,
 ): ReviewAgentSettings {
   const modelEnv = tier === "light" ? LIGHT_MODEL_ENV : REVIEWER_MODEL_ENV;
   const thinkingEnv = tier === "light" ? LIGHT_THINKING_ENV : REVIEWER_THINKING_ENV;
   const tierFile = tier === "light" ? file?.light : file?.reviewer;
   // Repo-file model applies only when the caller verified the file is not
   // tracked (isReviewSettingsFileTracked). A tracked copy in a reviewed
-  // branch must not pin reviewer models. Unit tests pass trustedModel=true
-  // for in-memory files; production callers pass !isTracked. Env still wins.
+  // branch must not pin reviewer models. Defaults to untrusted so a caller
+  // that forgets the tracking check cannot honor attacker routing. Env still wins.
   const fileModel = trustedModel && typeof tierFile?.model === "string" && tierFile.model.trim().length > 0
     ? tierFile.model.trim()
     : undefined;
