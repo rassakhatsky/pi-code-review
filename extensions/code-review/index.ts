@@ -1541,7 +1541,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       }
       try {
         const entry = appendReviewFeedback(repoRoot, parsed.lens, parsed.outcome);
-        await ensureGitExcludeAsync(repoRoot);
+        const excludeOk = await ensureGitExcludeAsync(repoRoot);
+        if (!excludeOk) ctx.ui.notify("Unable to update git exclude: .pi/code-review-settings.json may not stay local-only.", "warning");
         const tuningNote = entry.lens.startsWith("finding-")
           ? " Finding-number entries are log-only and do not tune per-lens accuracy; use a lens name to influence future reviews."
           : "";
