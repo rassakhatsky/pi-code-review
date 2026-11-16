@@ -1027,6 +1027,22 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         };
       }
 
+      // Fail fast on partial diff coverage: a truncated first page is never
+      // a complete file. Rejecting here forces the tail fetch within the
+      // same turn instead of failing closed at settlement with --fix blocked.
+      if ((params.action === "complete" || params.action === "skip")
+        && (params.id === "diff" || params.id === "validate" || params.id === "report")) {
+        const incomplete = getReviewDiffIncompleteFiles();
+        if (incomplete.length > 0) {
+          const diagnostic = formatReviewDiffTruncatedDiagnostic(incomplete) ?? REVIEW_DIFF_TRUNCATED_SIGNAL;
+          const message = `Cannot ${params.action} review todo '${params.id}': ${diagnostic}.`;
+          return {
+            content: [{ type: "text", text: message }],
+            details: { state, error: message },
+          };
+        }
+      }
+
       const todoLabel = params.id;
       const persistence = setReviewTodoState(ctx, result.state, {
         operation: `todo '${todoLabel}'`,

@@ -3219,6 +3219,43 @@ describe("code review extension foreground lifecycle", () => {
     expect(details).toContain("Partial review_diff coverage");
   });
 
+  test("review_todo rejects diff and validate completion while a diff tail is unfetched", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeFileSync(join(repoRoot, "big.txt"), `${"x".repeat(72)}\n`.repeat(1000));
+    runGit(repoRoot, "add", "big.txt");
+    runGit(repoRoot, "commit", "-m", "big");
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const reviewDiff = harness.tools.get("review_diff");
+    if (!reviewDiff) throw new Error("review_diff was not registered.");
+    const reviewTodo = harness.tools.get("review_todo");
+    if (!reviewTodo) throw new Error("review_todo was not registered.");
+    const head = await reviewDiff.execute("tool-call", { path: "big.txt" }, undefined, undefined, context) as { details?: { truncated?: boolean; nextOffset?: number } };
+    expect(head.details?.truncated).toBe(true);
+
+    const blockedDiff = await reviewTodo.execute("tool-call", { action: "complete", id: "diff" }, undefined, undefined, context) as { content: Array<{ text: string }>; details: { error?: string } };
+    expect(blockedDiff.details.error).toContain("Partial review_diff coverage");
+    expect(blockedDiff.content[0]?.text).toContain("big.txt");
+    const blockedValidate = await reviewTodo.execute("tool-call", { action: "complete", id: "validate" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(blockedValidate.details.error).toContain("Partial review_diff coverage");
+
+    let offset = head.details?.nextOffset;
+    for (let i = 0; i < 5 && offset !== undefined; i++) {
+      const page = await reviewDiff.execute("tool-call", { path: "big.txt", offset }, undefined, undefined, context) as { details?: { truncated?: boolean; nextOffset?: number } };
+      if (!page.details?.truncated) {
+        offset = undefined;
+        break;
+      }
+      offset = page.details.nextOffset;
+    }
+    expect(offset).toBeUndefined();
+
+    const done = await reviewTodo.execute("tool-call", { action: "complete", id: "diff" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(done.details.error).toBeUndefined();
+  });
+
   test("retries failed terminal persistence during session shutdown", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
