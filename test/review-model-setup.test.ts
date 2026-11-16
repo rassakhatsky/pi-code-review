@@ -1191,4 +1191,28 @@ describe("review model setup", () => {
     expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual(savedFile);
     rmSync(repoRoot, { recursive: true, force: true });
   });
+
+  test("rejects unsupported thinking picked after a valid model", async () => {
+    // Guards in askTier and the shared flow must drop a stale thinking pick
+    // (e.g. high returned for an off-only/narrowed model) instead of saving it.
+    for (const shared of [false, true]) {
+      const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+      const warnings: string[] = [];
+      const ctx = {
+        hasUI: true,
+        modelRegistry: {
+          getAvailable: () => [{ id: "narrow", provider: "acme", reasoning: true, thinkingLevelMap: { low: "low", medium: "medium", high: null } }],
+        },
+        ui: {
+          select: async (title: string) => (title.includes("model") ? "acme/narrow" : "high"),
+          confirm: async () => shared,
+          notify: (message: string) => { warnings.push(message); },
+        },
+      } as unknown as ExtensionContext;
+      expect(await ensureReviewModelSetup(ctx, repoRoot, shared ? ["reviewer", "light"] : ["reviewer"], undefined)).toBe("no-change");
+      expect(warnings.some((w) => w.includes("not supported"))).toBe(true);
+      expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
 });
