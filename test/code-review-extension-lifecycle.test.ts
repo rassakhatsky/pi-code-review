@@ -44,6 +44,23 @@ import type {
 } from "./code-review-extension-harness.ts";
 
 describe("code review extension foreground lifecycle", () => {
+  const REVIEW_ENV_KEYS = ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"] as const;
+
+  function saveReviewEnv(): Record<string, string | undefined> {
+    const saved: Record<string, string | undefined> = {};
+    for (const key of REVIEW_ENV_KEYS) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    return saved;
+  }
+
+  function restoreReviewEnv(saved: Record<string, string | undefined>): void {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
   test("runs the review in the foreground and finalizes after the matching prompt turn", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
@@ -488,10 +505,7 @@ describe("code review extension foreground lifecycle", () => {
 
       await finishReviewTurn(harness, context);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
@@ -565,10 +579,7 @@ describe("code review extension foreground lifecycle", () => {
       await startReviewTurn(secondHarness, "code-review", "", secondContext);
       await finishReviewTurn(secondHarness, secondContext);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
@@ -610,10 +621,7 @@ describe("code review extension foreground lifecycle", () => {
       )).toBe(true);
       await finishReviewTurn(harness, context);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
@@ -674,10 +682,7 @@ describe("code review extension foreground lifecycle", () => {
       )).toBe(true);
       await finishReviewTurn(harness, context);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
@@ -707,10 +712,7 @@ describe("code review extension foreground lifecycle", () => {
       )).toBe(true);
       await finishReviewTurn(harness, context);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
@@ -3287,11 +3289,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("--config shows routing, re-runs setup, and never starts a review", async () => {
     const { repoRoot } = createReviewRepository();
-    const saved: Record<string, string | undefined> = {};
-    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
-      saved[key] = process.env[key];
-      delete process.env[key];
-    }
+    const saved = saveReviewEnv();
     try {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
@@ -3308,19 +3306,12 @@ describe("code review extension foreground lifecycle", () => {
       expect(infos).toHaveLength(2);
       expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(true);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
   test("--config reports no-op instead of a second dump when setup is cancelled", async () => {    const { repoRoot } = createReviewRepository();
-    const saved: Record<string, string | undefined> = {};
-    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
-      saved[key] = process.env[key];
-      delete process.env[key];
-    }
+    const saved = saveReviewEnv();
     try {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
@@ -3335,20 +3326,13 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.notifications.some(({ message }) => message.includes("made no changes"))).toBe(true);
       expect(harness.notifications.filter(({ message }) => message.includes("Review models (")).length).toBe(1);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
   test("--config with env-pinned tiers skips prompts and never starts a review", async () => {
     const { repoRoot } = createReviewRepository();
-    const saved: Record<string, string | undefined> = {};
-    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
-      saved[key] = process.env[key];
-      delete process.env[key];
-    }
+    const saved = saveReviewEnv();
     process.env.PI_REVIEW_MODEL = "env/model";
     try {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
@@ -3367,10 +3351,7 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.notifications.some(({ message }) => message.includes("Env overrides file for:"))).toBe(true);
       expect(harness.notifications.some(({ message }) => message.includes("made no changes"))).toBe(true);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
@@ -3413,11 +3394,7 @@ describe("code review extension foreground lifecycle", () => {
 
   test("--config with tracked file warns and re-prompts without honoring pin", async () => {
     const { repoRoot } = createReviewRepository();
-    const saved: Record<string, string | undefined> = {};
-    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
-      saved[key] = process.env[key];
-      delete process.env[key];
-    }
+    const saved = saveReviewEnv();
     try {
       mkdirSync(join(repoRoot, ".pi"), { recursive: true });
       writeFileSync(
@@ -3440,20 +3417,13 @@ describe("code review extension foreground lifecycle", () => {
         light: {},
       });
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
   test("warns and ignores tracked model pin during review", async () => {
     const { repoRoot } = createReviewRepository();
-    const saved: Record<string, string | undefined> = {};
-    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
-      saved[key] = process.env[key];
-      delete process.env[key];
-    }
+    const saved = saveReviewEnv();
     try {
       mkdirSync(join(repoRoot, ".pi"), { recursive: true });
       writeFileSync(
@@ -3484,20 +3454,13 @@ describe("code review extension foreground lifecycle", () => {
       expect(reviewerContent).not.toContain("repo/pinned-model");
       await finishReviewTurn(harness, context);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
   test("warns and ignores model pin when tracking is uncertain", async () => {
     const { repoRoot } = createReviewRepository();
-    const saved: Record<string, string | undefined> = {};
-    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
-      saved[key] = process.env[key];
-      delete process.env[key];
-    }
+    const saved = saveReviewEnv();
     const origPath = process.env.PATH ?? "";
     const fakeBin = mkdtempSync(join(testRoot, "review-fakebin-"));
     try {
@@ -3537,20 +3500,13 @@ describe("code review extension foreground lifecycle", () => {
     } finally {
       process.env.PATH = origPath;
       rmSync(fakeBin, { recursive: true, force: true });
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
   test("tracked thinking-only file stays silent and keeps thinking", async () => {
     const { repoRoot } = createReviewRepository();
-    const saved: Record<string, string | undefined> = {};
-    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
-      saved[key] = process.env[key];
-      delete process.env[key];
-    }
+    const saved = saveReviewEnv();
     try {
       mkdirSync(join(repoRoot, ".pi"), { recursive: true });
       writeFileSync(
@@ -3579,20 +3535,13 @@ describe("code review extension foreground lifecycle", () => {
       expect(reviewerContent).toContain('thinking: "low"');
       await finishReviewTurn(harness, context);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
   test("--config save-error shows single notice without second dump", async () => {
     const { repoRoot } = createReviewRepository();
-    const saved: Record<string, string | undefined> = {};
-    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
-      saved[key] = process.env[key];
-      delete process.env[key];
-    }
+    const saved = saveReviewEnv();
     try {
       writeFileSync(join(repoRoot, ".pi"), "blocking file");
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
@@ -3607,20 +3556,13 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.notifications.filter(({ message }) => message.includes("Review models ("))).toHaveLength(1);
       expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
   test("normal review warns and proceeds when settings cannot be saved", async () => {
     const { repoRoot } = createReviewRepository();
-    const saved: Record<string, string | undefined> = {};
-    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
-      saved[key] = process.env[key];
-      delete process.env[key];
-    }
+    const saved = saveReviewEnv();
     try {
       writeFileSync(join(repoRoot, ".pi"), "blocking file");
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
@@ -3634,20 +3576,13 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.sentMessages).toHaveLength(1);
       await finishReviewTurn(harness, context);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
   test("warns when git exclude cannot be updated during review", async () => {
     const { repoRoot } = createReviewRepository();
-    const saved: Record<string, string | undefined> = {};
-    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
-      saved[key] = process.env[key];
-      delete process.env[key];
-    }
+    const saved = saveReviewEnv();
     process.env.PI_REVIEW_MODEL = "env/model";
     try {
       const gitDir = runGit(repoRoot, "rev-parse", "--git-dir");
@@ -3663,10 +3598,7 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.notifications.some(({ message }) => message.includes("Unable to update git exclude"))).toBe(true);
       await finishReviewTurn(harness, context);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
