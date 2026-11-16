@@ -341,7 +341,8 @@ export async function ensureReviewModelSetup(
     const inheritUnsupported = tiers.filter((tier) => {
       if (reviewTierCoveredByEnv(env, tier) || missing.includes(tier)) return false;
       const savedModel = existing[tier]?.model?.trim() ?? "";
-      if (savedModel && savedModel !== REVIEW_MODEL_INHERIT_ID) return false;
+      // Tracked pins are ignored at resolve time, so treat them as inherit here.
+      if (trustedModel && savedModel && savedModel !== REVIEW_MODEL_INHERIT_ID) return false;
       const savedThinking = existing[tier]?.thinking;
       return !!savedThinking && savedThinking !== "off" && !invalidSet.has(tier);
     });
