@@ -620,7 +620,7 @@ describe("review model setup", () => {
     const trackedDetails = await formatReviewCurrentConfig(trackedRoot, "off");
     expect(trackedDetails).toContain("reviewer inherit / low");
     expect(trackedDetails).toContain("Review settings file is tracked in git; its saved model pin is ignored.");
-    expect(await reviewRoutingNotice(trackedRoot, "off")).toContain("Tracked in git; saved model ignored.");
+    expect(await reviewRoutingNotice(trackedRoot, "off")).toContain("its saved model pin is ignored.");
     rmSync(trackedRoot, { recursive: true, force: true });
 
     // Uncertain copy (.git present but ls-files fails): fail-closed, model ignored.
@@ -633,7 +633,7 @@ describe("review model setup", () => {
     );
     const uncertainDetails = await formatReviewCurrentConfig(uncertainRoot, "off");
     expect(uncertainDetails).toContain("Could not verify whether .pi/code-review-settings.json is tracked");
-    expect(await reviewRoutingNotice(uncertainRoot, "off")).toContain("Could not verify tracking");
+    expect(await reviewRoutingNotice(uncertainRoot, "off")).toContain("Could not verify whether");
     rmSync(uncertainRoot, { recursive: true, force: true });
   });
 

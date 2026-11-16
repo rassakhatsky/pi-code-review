@@ -3454,7 +3454,7 @@ describe("code review extension foreground lifecycle", () => {
       };
       await startReviewTurn(harness, "code-review", "", context);
       expect(harness.notifications.some(({ message }) => message.includes("tracked in git"))).toBe(true);
-      expect(harness.notifications.some(({ message }) => message.includes("Tracked in git; saved model ignored."))).toBe(true);
+      expect(harness.notifications.some(({ message }) => message.includes("Review models (") && message.includes("tracked in git"))).toBe(true);
       const state = harness.appendedStates.at(-1);
       if (!state?.generation) throw new Error("The review state did not retain its generation.");
       const generationKey = createHash("sha256").update(state.generation).digest("hex");

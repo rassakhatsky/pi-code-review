@@ -449,10 +449,6 @@ export async function reviewRoutingNotice(repoRoot: string, currentThinking: str
   const detail = reviewer.model === light.model && reviewer.thinking === light.thinking
     ? `all lenses ${reviewer.model} / ${reviewer.thinking}`
     : `reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}`;
-  const trackingSuffix = tracking.uncertain && (file?.reviewer?.model ?? file?.light?.model)
-    ? ` Could not verify tracking${tracking.reason ? ` (${tracking.reason})` : ""}; saved model ignored.`
-    : !isTrustedReviewModel(tracking) && (file?.reviewer?.model ?? file?.light?.model)
-      ? " Tracked in git; saved model ignored."
-      : "";
-  return `Review models (${where}): ${detail}.${trackingSuffix}`;
+  const trackingWarning = reviewTrackedModelWarning(tracking, file);
+  return `Review models (${where}): ${detail}.${trackingWarning ? ` ${trackingWarning}` : ""}`;
 }
