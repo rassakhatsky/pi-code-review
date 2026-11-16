@@ -751,6 +751,26 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("accepts unique bare-id model in fresh flow", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }] },
+      ui: {
+        select: async (title: string) => (title.includes("model") ? "strong" : "low"),
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("saved");
+    expect(warnings.some((w) => w.includes("unrecognized model") || w.includes("ambiguous") || w.includes("not in the model catalogue"))).toBe(false);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "strong", thinking: "low" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("warns when git exclude cannot be updated", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     const warnings: string[] = [];
