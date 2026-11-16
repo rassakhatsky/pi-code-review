@@ -185,7 +185,9 @@ async function promptForReviewModel(
   options: string[],
 ): Promise<string | undefined> {
   const picked = await ctx.ui.select(title, options);
-  return picked === undefined ? undefined : picked.trim() || REVIEW_MODEL_INHERIT_ID;
+  if (picked === undefined) return undefined;
+  const trimmed = picked.trim();
+  return trimmed ? trimmed : undefined;
 }
 
 async function promptForReviewThinking(
