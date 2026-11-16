@@ -230,7 +230,8 @@ export function reviewSettingsSource(
   // Repo file counts when it supplies anything usable: model, thinking, or
   // an explicit asked-marker. The file is intended to stay local-only (kept
   // out of git via .git/info/exclude) — never commit it. Callers must pass
-  // the tracking object (false for tracked copies) so model-only pins report as session.
+  // the tracking result from getReviewSettingsTrackingAsync (untrusted when
+  // tracked) so model-only pins report as session.
   if (file?.reviewer !== undefined || file?.light !== undefined) return "repo";
   return "session";
 }
