@@ -3,12 +3,14 @@ import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import {
   findInvalidReviewFileThinking,
   getReviewSettingsTrackingAsync,
+  isTrustedReviewModel,
   normalizeReviewThinking,
   readReviewSettingsFile,
   readReviewSettingsFileWithStatus,
   resolveReviewAgentSettings,
   reviewSettingsSource,
   reviewTierCoveredByEnv,
+  reviewTrackedModelWarning,
   writeReviewSettingsFile,
   REVIEW_SETTINGS_RELATIVE_PATH,
   REVIEW_THINKING_LEVELS,
@@ -215,18 +217,10 @@ export async function ensureReviewModelSetup(
     );
   }
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);
-  const trustedModel = !tracking.tracked;
-  if (tracking.uncertain && ctx.hasUI && (existing?.reviewer?.model ?? existing?.light?.model)) {
-    const detail = tracking.reason ? ` (${tracking.reason})` : "";
-    ctx.ui.notify(
-      `Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved model pin.${detail}`,
-      "warning",
-    );
-  } else if (!trustedModel && ctx.hasUI && (existing?.reviewer?.model ?? existing?.light?.model)) {
-    ctx.ui.notify(
-      `Review settings file is tracked in git; its saved model pin is ignored. Untrack it to use a local model pin.`,
-      "warning",
-    );
+  const trustedModel = isTrustedReviewModel(tracking);
+  const trackingWarning = reviewTrackedModelWarning(tracking, existing);
+  if (trackingWarning && ctx.hasUI) {
+    ctx.ui.notify(trackingWarning, "warning");
   }
   // A tier with an unrecognized saved thinking level counts as missing so
   // setup re-prompts and overwrites it instead of warning forever.
@@ -422,7 +416,7 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   const status = readReviewSettingsFileWithStatus(repoRoot);
   const file = status.file;
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);
-  const trustedModel = !tracking.tracked;
+  const trustedModel = isTrustedReviewModel(tracking);
   const source = reviewSettingsSource(process.env, file, trustedModel);
   const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, trustedModel);
   const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, trustedModel);
@@ -431,12 +425,8 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
     `Review models (${where}): reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}.`,
     `File: ${REVIEW_SETTINGS_RELATIVE_PATH} (${status.status}${status.status === "ok" ? `, reviewer ${file?.reviewer?.model ?? "inherit"} / ${file?.reviewer?.thinking ?? "follow-session"}, light ${file?.light?.model ?? "inherit"} / ${file?.light?.thinking ?? "follow-session"}` : ""}).`,
   ];
-  if (tracking.uncertain && (file?.reviewer?.model ?? file?.light?.model)) {
-    const detail = tracking.reason ? ` (${tracking.reason})` : "";
-    lines.push(`Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved model pin.${detail}`);
-  } else if (!trustedModel && (file?.reviewer?.model ?? file?.light?.model)) {
-    lines.push(`Review settings file is tracked in git; ignoring any saved model pin.`);
-  }
+  const trackingWarning = reviewTrackedModelWarning(tracking, file);
+  if (trackingWarning) lines.push(trackingWarning);
   const envPinned: string[] = [];
   if (reviewTierCoveredByEnv(process.env, "reviewer")) envPinned.push("reviewer");
   if (reviewTierCoveredByEnv(process.env, "light")) envPinned.push("light");
@@ -452,7 +442,7 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
 export async function reviewRoutingNotice(repoRoot: string, currentThinking: string | undefined): Promise<string> {
   const file = readReviewSettingsFile(repoRoot);
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);
-  const trustedModel = !tracking.tracked;
+  const trustedModel = isTrustedReviewModel(tracking);
   const source = reviewSettingsSource(process.env, file, trustedModel);
   const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, trustedModel);
   const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, trustedModel);

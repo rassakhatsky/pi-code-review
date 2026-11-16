@@ -560,7 +560,7 @@ describe("review model setup", () => {
     execFileSync("git", ["add", "-f", ".pi/code-review-settings.json"], { cwd: trackedRoot, stdio: "ignore" });
     const trackedDetails = await formatReviewCurrentConfig(trackedRoot, "off");
     expect(trackedDetails).toContain("reviewer inherit / low");
-    expect(trackedDetails).toContain("Review settings file is tracked in git; ignoring any saved model pin.");
+    expect(trackedDetails).toContain("Review settings file is tracked in git; its saved model pin is ignored.");
     expect(await reviewRoutingNotice(trackedRoot, "off")).toContain("Tracked in git; saved model ignored.");
     rmSync(trackedRoot, { recursive: true, force: true });
 

@@ -9,11 +9,13 @@ import {
   findInvalidReviewFileThinking,
   getReviewSettingsTrackingAsync,
   hasReviewEnvOverrides,
+  isTrustedReviewModel,
   readReviewSettingsFile,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
   reviewSettingsSource,
   reviewTierCoveredByEnv,
+  reviewTrackedModelWarning,
   writeReviewSettingsFile,
   REVIEW_SETTINGS_RELATIVE_PATH,
 } from "../internal/review-agent-settings.ts";
@@ -366,6 +368,19 @@ describe("review agent settings", () => {
     });
     expect(reviewSettingsSource({}, { reviewer: { model: "m" } }, false)).toBe("session");
     rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("centralizes the tracked-model warning", () => {
+    const modelFile = { reviewer: { model: "m" } };
+    expect(isTrustedReviewModel({ tracked: false, uncertain: false })).toBe(true);
+    expect(isTrustedReviewModel({ tracked: true, uncertain: false })).toBe(false);
+    expect(isTrustedReviewModel({ tracked: true, uncertain: true })).toBe(false);
+    expect(reviewTrackedModelWarning({ tracked: false, uncertain: false }, modelFile)).toBeUndefined();
+    expect(reviewTrackedModelWarning({ tracked: true, uncertain: false }, undefined)).toBeUndefined();
+    // Thinking-only files stay silent: no model pin to distrust.
+    expect(reviewTrackedModelWarning({ tracked: true, uncertain: false }, { reviewer: { thinking: "low" } })).toBeUndefined();
+    expect(reviewTrackedModelWarning({ tracked: true, uncertain: false }, modelFile)).toContain("tracked in git");
+    expect(reviewTrackedModelWarning({ tracked: true, uncertain: true, reason: "boom" }, modelFile)).toContain("Could not verify whether");
   });
 
   test("reports where the settings came from", () => {

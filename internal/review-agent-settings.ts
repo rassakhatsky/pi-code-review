@@ -108,6 +108,25 @@ export type ReviewSettingsTracking =
   | { tracked: true; uncertain: false }
   | { tracked: false; uncertain: false };
 
+export function isTrustedReviewModel(tracking: ReviewSettingsTracking): boolean {
+  return !tracking.tracked;
+}
+
+export function reviewTrackedModelWarning(
+  tracking: ReviewSettingsTracking,
+  file: ReviewSettingsFile | undefined,
+): string | undefined {
+  if (!(file?.reviewer?.model ?? file?.light?.model)) return undefined;
+  if (tracking.uncertain) {
+    const detail = tracking.reason ? ` (${tracking.reason})` : "";
+    return `Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved model pin.${detail}`;
+  }
+  if (tracking.tracked) {
+    return "Review settings file is tracked in git; its saved model pin is ignored. Untrack it to use a local model pin.";
+  }
+  return undefined;
+}
+
 export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<ReviewSettingsTracking> {
   try {
     await execFileAsync("git", ["ls-files", "--error-unmatch", REVIEW_SETTINGS_RELATIVE_PATH], {

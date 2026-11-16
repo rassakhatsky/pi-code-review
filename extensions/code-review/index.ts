@@ -64,9 +64,11 @@ import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../intern
 import {
   currentReviewThinking,
   getReviewSettingsTrackingAsync,
+  isTrustedReviewModel,
   readReviewSettingsFile,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
+  reviewTrackedModelWarning,
   type ReviewAgentTier,
 } from "../../internal/review-agent-settings.js";
 import {
@@ -285,13 +287,9 @@ async function ensureProjectReviewAgents(
   const currentThinking = currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking);
   const settingsFile = readReviewSettingsFile(repoRoot);
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);
-  const trustedModel = !tracking.tracked;
-  if (tracking.uncertain && (settingsFile?.reviewer?.model ?? settingsFile?.light?.model)) {
-    const detail = tracking.reason ? ` (${tracking.reason})` : "";
-    ctx.ui.notify(`Could not verify whether .pi/code-review-settings.json is tracked in git; ignoring any saved model pin.${detail}`, "warning");
-  } else if (!trustedModel && (settingsFile?.reviewer?.model ?? settingsFile?.light?.model)) {
-    ctx.ui.notify("Review settings file is tracked in git; its saved model pin is ignored. Untrack it to use a local model pin.", "warning");
-  }
+  const trustedModel = isTrustedReviewModel(tracking);
+  const trackingWarning = reviewTrackedModelWarning(tracking, settingsFile);
+  if (trackingWarning) ctx.ui.notify(trackingWarning, "warning");
   const settingsByTier = {
     reviewer: resolveReviewAgentSettings(process.env, currentThinking, "reviewer", settingsFile, trustedModel),
     light: resolveReviewAgentSettings(process.env, currentThinking, "light", settingsFile, trustedModel),
