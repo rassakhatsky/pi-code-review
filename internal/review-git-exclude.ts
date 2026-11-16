@@ -25,7 +25,7 @@ export async function resolveRepoRootAsync(cwd: string): Promise<string | undefi
   }
 }
 
-export type GitExcludeResult = { ok: boolean; reason?: string };
+export type GitExcludeResult = { ok: true } | { ok: false; reason: string };
 
 export async function ensureGitExcludeAsync(repoRoot: string): Promise<GitExcludeResult> {
   try {
