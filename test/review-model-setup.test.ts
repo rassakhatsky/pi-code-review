@@ -727,7 +727,7 @@ describe("review model setup", () => {
     }
   });
 
-  test("unique bare-id model heal acceptance untested", async () => {
+  test("accepts unique bare-id model without re-prompt", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
     const savedFile = { reviewer: { model: "strong", thinking: "low" as const } };
