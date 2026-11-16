@@ -186,8 +186,11 @@ export function readReviewSettingsFileWithStatus(repoRoot: string): {
   return { status: "ok", file, raw };
 }
 
-/** Tier names whose saved model value is a non-empty string no pin normalizes. */
-export function findInvalidReviewFileModel(repoRoot: string): string[] {
+function findInvalidReviewFileField(
+  repoRoot: string,
+  field: "model" | "thinking",
+  isValid: (value: string) => boolean,
+): string[] {
   const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
   let raw: string;
   try {
@@ -206,40 +209,22 @@ export function findInvalidReviewFileModel(repoRoot: string): string[] {
   for (const tier of ["reviewer", "light"] as const) {
     const entry = (parsed as Record<string, unknown>)[tier];
     if (typeof entry !== "object" || entry === null) continue;
-    const model = (entry as Record<string, unknown>).model;
-    if (typeof model === "string" && model.trim().length > 0 && !normalizeReviewModelPin(model)) {
+    const value = (entry as Record<string, unknown>)[field];
+    if (typeof value === "string" && value.trim().length > 0 && !isValid(value)) {
       invalid.push(tier);
     }
   }
   return invalid;
 }
 
+/** Tier names whose saved model value is a non-empty string no pin normalizes. */
+export function findInvalidReviewFileModel(repoRoot: string): string[] {
+  return findInvalidReviewFileField(repoRoot, "model", (value) => normalizeReviewModelPin(value) !== undefined);
+}
+
 /** Tier names whose saved thinking value is a non-empty string no level normalizes. */
 export function findInvalidReviewFileThinking(repoRoot: string): string[] {
-  const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf8");
-  } catch {
-    return [];
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-  if (typeof parsed !== "object" || parsed === null) return [];
-  const invalid: string[] = [];
-  for (const tier of ["reviewer", "light"] as const) {
-    const entry = (parsed as Record<string, unknown>)[tier];
-    if (typeof entry !== "object" || entry === null) continue;
-    const thinking = (entry as Record<string, unknown>).thinking;
-    if (typeof thinking === "string" && thinking.trim().length > 0 && !normalizeReviewThinking(thinking)) {
-      invalid.push(tier);
-    }
-  }
-  return invalid;
+  return findInvalidReviewFileField(repoRoot, "thinking", (value) => normalizeReviewThinking(value) !== undefined);
 }
 
 export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettingsFile): void {
