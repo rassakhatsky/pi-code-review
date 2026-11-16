@@ -456,6 +456,36 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("sanitizes null and primitive thinking maps without crashing", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    let modelOptions: string[] = [];
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [
+          { id: "null-map", provider: "acme", reasoning: true, thinkingLevelMap: null },
+          { id: "prim-map", provider: "acme", reasoning: true, thinkingLevelMap: "high" },
+        ],
+      },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (title.includes("model")) modelOptions = options;
+          return title.includes("model") ? "acme/null-map" : "low";
+        },
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("saved");
+    expect(modelOptions).toEqual(["inherit", "acme/null-map", "acme/prim-map"]);
+    expect(warnings.some((w) => w.includes("Cleaned 2 models"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "acme/null-map", thinking: "low" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("force re-prompt skips env-pinned tiers", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     process.env.PI_REVIEW_MODEL = "env/model";
