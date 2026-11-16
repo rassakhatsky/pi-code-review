@@ -243,6 +243,38 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("re-prompts a whitespace model pin", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ reviewer: { model: "acme / strong", thinking: "low" } }),
+    );
+    let prompts = 0;
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }],
+      },
+      ui: {
+        select: async (title: string) => {
+          prompts++;
+          return title.includes("model") ? "acme/strong" : "low";
+        },
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
+    expect(prompts).toBeGreaterThan(0);
+    expect(warnings.some((w) => w.includes("unrecognized model"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "acme/strong", thinking: "low" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("heals a typo tier even when another tier is missing", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
