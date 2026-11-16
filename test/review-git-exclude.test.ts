@@ -98,4 +98,15 @@ describe("review git exclude", () => {
     if (result.ok) throw new Error("expected symlink failure");
     expect(result.reason).toContain("symlink");
   });
+
+  test("returns ok false when the info dir cannot be written", async () => {
+    const repoRoot = initRepo();
+    const infoDir = join(repoRoot, ".git", "info");
+    rmSync(infoDir, { recursive: true, force: true });
+    writeFileSync(infoDir, "blocking file");
+    const result = await ensureGitExcludeAsync(repoRoot);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected write failure");
+    expect(result.reason).toBeDefined();
+  });
 });
