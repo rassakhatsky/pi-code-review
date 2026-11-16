@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import {
+  findInvalidReviewFileModel,
   findInvalidReviewFileThinking,
   getReviewSettingsTrackingAsync,
   isTrustedReviewModel,
@@ -216,17 +217,24 @@ export async function ensureReviewModelSetup(
       "warning",
     );
   }
+  const invalidModel = findInvalidReviewFileModel(repoRoot);
+  if (invalidModel.length > 0 && ctx.hasUI) {
+    ctx.ui.notify(
+      `Review settings file has an unrecognized model for ${invalidModel.join(", ")}; setup will re-prompt for it.`,
+      "warning",
+    );
+  }
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);
   const trustedModel = isTrustedReviewModel(tracking);
   const trackingWarning = reviewTrackedModelWarning(tracking, existing);
   if (trackingWarning && ctx.hasUI) {
     ctx.ui.notify(trackingWarning, "warning");
   }
-  // A tier with an unrecognized saved thinking level counts as missing so
+  // A tier with an unrecognized saved thinking or model level counts as missing so
   // setup re-prompts and overwrites it instead of warning forever.
   // --config forces a re-prompt of every tier the environment does not pin
   // (env always wins, so prompting for an env-pinned tier would mislead).
-  const invalidSet = new Set(invalidThinking);
+  const invalidSet = new Set([...invalidThinking, ...invalidModel]);
   const missing = forceReprompt
     ? tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier))
     : tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && (existing?.[tier] === undefined || invalidSet.has(tier)));
