@@ -3385,6 +3385,42 @@ describe("code review extension foreground lifecycle", () => {
     expect(headlessHarness.notifications.some(({ message }) => message.includes("needs interactive UI"))).toBe(true);
   });
 
+  test("--config with tracked file warns and re-prompts without honoring pin", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved: Record<string, string | undefined> = {};
+    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    try {
+      mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+      writeFileSync(
+        join(repoRoot, ".pi", "code-review-settings.json"),
+        JSON.stringify({ reviewer: { model: "repo/pinned-model", thinking: "low" }, light: {} }),
+      );
+      runGit(repoRoot, "add", "-f", ".pi/code-review-settings.json");
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      const answers: Array<string | undefined> = ["inherit", "Follow session (/thinking)"];
+      context.ui.select = async () => answers.shift();
+      context.ui.confirm = async () => true;
+      await harness.commands.get("code-review")!.handler("--config", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.appendedStates).toHaveLength(0);
+      expect(harness.notifications.some(({ message }) => message.includes("tracked in git"))).toBe(true);
+      expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+        reviewer: {},
+        light: {},
+      });
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   test("warns and ignores tracked model pin during review", async () => {
     const { repoRoot } = createReviewRepository();
     const saved: Record<string, string | undefined> = {};
