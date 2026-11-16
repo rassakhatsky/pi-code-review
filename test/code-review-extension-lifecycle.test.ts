@@ -3624,4 +3624,20 @@ describe("code review extension foreground lifecycle", () => {
       }
     }
   });
+
+  test("warns when git exclude cannot be updated during feedback", async () => {
+    const { repoRoot } = createReviewRepository();
+    const gitDir = runGit(repoRoot, "rev-parse", "--git-dir");
+    const excludePath = join(repoRoot, gitDir, "info", "exclude");
+    const target = join(repoRoot, "exclude-target");
+    writeFileSync(target, "target\n");
+    rmSync(excludePath, { force: true });
+    symlinkSync(target, excludePath);
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const command = harness.commands.get("code-review-feedback");
+    if (!command) throw new Error("code-review-feedback was not registered.");
+    await command.handler("code-reviewer fixed", context);
+    expect(harness.notifications.some(({ message }) => message.includes("Unable to update git exclude"))).toBe(true);
+  });
 });
