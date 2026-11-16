@@ -61,11 +61,11 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
   let loadWarned = false;
   let skipped = 0;
   let sanitized = 0;
-  const models: readonly ReviewModelLike[] = scoped.length > 0
-    ? scoped.map((entry) => entry.model as ReviewModelLike)
+  const models: readonly unknown[] = scoped.length > 0
+    ? scoped.map((entry) => (entry as { model?: unknown }).model)
     : (() => {
       try {
-        return (ctx.modelRegistry?.getAvailable() ?? []) as readonly ReviewModelLike[];
+        return (ctx.modelRegistry?.getAvailable() ?? []) as readonly unknown[];
       } catch (error) {
         loadWarned = true;
         if (ctx.hasUI) {
@@ -74,18 +74,26 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
         return [];
       }
     })();
-  for (const model of models) {
+  for (const candidate of models) {
+    // Narrow unknown catalogue input before trusting its shape.
+    const model = candidate as Partial<ReviewModelLike> | null | undefined;
     if (!model || typeof model.id !== "string" || typeof model.provider !== "string" || typeof model.reasoning !== "boolean") {
       skipped += 1;
       continue;
     }
+    // Validated above: rebuild as full shape so later spreads stay typed.
     // Sanitize optional map so malformed upstream data cannot skew thinking levels; drop the map, not the model.
     // Malformed values fail closed as unsupported so a numeric/boolean map entry never counts as supported.
-    let entry = model;
+    let entry: ReviewModelLike = {
+      id: model.id,
+      provider: model.provider,
+      reasoning: model.reasoning,
+      ...(model.thinkingLevelMap !== undefined ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
+    };
     const map = model.thinkingLevelMap;
     if (map !== undefined) {
       if (typeof map !== "object" || map === null || Array.isArray(map)) {
-        entry = { ...model, thinkingLevelMap: undefined };
+        entry = { ...entry, thinkingLevelMap: undefined };
         sanitized += 1;
       } else {
         const clean: Partial<Record<ReviewThinkingLevel, string | null>> = {};
@@ -103,7 +111,7 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
           }
         }
         if (dirty) {
-          entry = { ...model, thinkingLevelMap: clean };
+          entry = { ...entry, thinkingLevelMap: clean };
           sanitized += 1;
         }
       }
