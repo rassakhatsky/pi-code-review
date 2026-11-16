@@ -3391,6 +3391,8 @@ describe("code review extension foreground lifecycle", () => {
     await headlessHarness.commands.get("code-review")!.handler("--config", headlessContext);
     expect(headlessHarness.sentMessages).toHaveLength(0);
     expect(headlessHarness.notifications.some(({ message }) => message.includes("needs interactive UI"))).toBe(true);
+    // Headless still dumps current routing; deleting the second notify must fail.
+    expect(headlessHarness.notifications.some(({ message }) => message.includes("Review models ("))).toBe(true);
   });
 
   test("--config with tracked file warns and re-prompts without honoring pin", async () => {
