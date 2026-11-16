@@ -181,7 +181,7 @@ function reviewGenerationAssets(generation: string) {
   const generationKey = createHash("sha256").update(generation).digest("hex");
   return {
     generationKey,
-    // Slug suffix keeps a swapped model copy-paste self-evident in mapping diagnostics.
+    // Slug suffix keeps a swapped agent copy-paste self-evident in mapping diagnostics.
     agents: REVIEW_AGENT_SPECS.map((spec, index) => ({
       ...spec,
       runtimeName: `pcr-${generationKey.slice(0, 32)}-${index + 1}-${spec.name}`,
