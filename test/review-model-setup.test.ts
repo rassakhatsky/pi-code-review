@@ -384,6 +384,41 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("skips malformed catalogue entries and sanitizes bad maps", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    let modelOptions: string[] = [];
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [
+          { id: "good", provider: "acme", reasoning: true },
+          { id: 123, provider: "acme", reasoning: true },
+          { provider: "acme", reasoning: true },
+          { id: "bad-reason", provider: "acme" },
+          { id: "bad-map", provider: "acme", reasoning: true, thinkingLevelMap: [] },
+          { id: "unknown-key", provider: "acme", reasoning: true, thinkingLevelMap: { bogus: "x", high: "y" } },
+        ],
+      },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (title.includes("model")) modelOptions = options;
+          return title.includes("model") ? "acme/good" : "low";
+        },
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("saved");
+    expect(modelOptions).toEqual(["inherit", "acme/bad-map", "acme/good", "acme/unknown-key"]);
+    expect(warnings.some((w) => w.includes("Skipped 3 malformed"))).toBe(true);
+    expect(warnings.some((w) => w.includes("Cleaned 2 models"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "acme/good", thinking: "low" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("force re-prompt skips env-pinned tiers", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     process.env.PI_REVIEW_MODEL = "env/model";
