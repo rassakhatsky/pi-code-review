@@ -146,20 +146,20 @@ function lookupReviewModel(byId: Map<string, ReviewModelLike>, id: string): Revi
 
 // shortcut: shared fresh-save guard mirrors askTier; centralize so one path
 // cannot drift to persist an off-list or ambiguous bare-id pin.
-// Returns undefined for inherit (valid), the model for a valid pin, null after warning when invalid.
+type FreshReviewModel = { kind: "inherit" } | { kind: "valid"; model: ReviewModelLike } | { kind: "invalid" };
 function validateFreshReviewModel(
   ctx: ExtensionContext,
   byId: Map<string, ReviewModelLike>,
   model: string,
   forTier?: string,
-): ReviewModelLike | undefined | null {
-  if (model === REVIEW_MODEL_INHERIT_ID) return undefined;
+): FreshReviewModel {
+  if (model === REVIEW_MODEL_INHERIT_ID) return { kind: "inherit" };
   const lookup = lookupReviewModel(byId, model);
-  if (lookup.kind === "found") return lookup.model;
+  if (lookup.kind === "found") return { kind: "valid", model: lookup.model };
   const suffix = forTier ? ` for ${forTier}.` : `.`;
   if (lookup.kind === "ambiguous") ctx.ui.notify(`Review model "${model}" is ambiguous; use provider/model instead of a bare id.`, "warning");
   else ctx.ui.notify(`Review model "${model}" is not in the model catalogue; setup made no changes${suffix}`, "warning");
-  return null;
+  return { kind: "invalid" };
 }
 
 async function promptForReviewModel(
@@ -345,15 +345,16 @@ export async function ensureReviewModelSetup(
     const label = tier === "light" ? "Light lenses" : "Reviewer lenses";
     const model = await promptForReviewModel(ctx, `${label} model`, options);
     if (model === undefined) return false;
-    const resolvedModel = validateFreshReviewModel(ctx, byId, model, tier);
-    if (resolvedModel === null) return false;
+    const validated = validateFreshReviewModel(ctx, byId, model, tier);
+    if (validated.kind === "invalid") return false;
+    const resolvedModel = validated.kind === "valid" ? validated.model : undefined;
     if (isThinkingLevelsDegraded(resolvedModel)) {
       ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
     }
     // shortcut: inherit uses the session model, so an explicit non-off pin
     // risks a future plain session (off-only). When the session is already
     // off, offer follow/off only instead of saving another unsupported pair.
-    const promptLevels = !resolvedModel && normalizeReviewThinking(currentThinking) === "off"
+    const promptLevels = validated.kind === "inherit" && normalizeReviewThinking(currentThinking) === "off"
       ? (["off"] as const)
       : thinkingLevelsForModel(resolvedModel);
     const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking, promptLevels);
@@ -370,13 +371,14 @@ export async function ensureReviewModelSetup(
       const { ids, byId } = getCatalogue();
       const model = await promptForReviewModel(ctx, "Review model", ids);
       if (model === undefined) return "no-change";
-      const resolvedModel = validateFreshReviewModel(ctx, byId, model);
-      if (resolvedModel === null) return "no-change";
+      const validated = validateFreshReviewModel(ctx, byId, model);
+      if (validated.kind === "invalid") return "no-change";
+      const resolvedModel = validated.kind === "valid" ? validated.model : undefined;
       if (isThinkingLevelsDegraded(resolvedModel)) {
         ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
       }
       // shortcut: see askTier inherit guard above; session-off inherit offers follow/off only.
-      const sharedLevels = !resolvedModel && normalizeReviewThinking(currentThinking) === "off"
+      const sharedLevels = validated.kind === "inherit" && normalizeReviewThinking(currentThinking) === "off"
         ? (["off"] as const)
         : thinkingLevelsForModel(resolvedModel);
       const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, sharedLevels);
