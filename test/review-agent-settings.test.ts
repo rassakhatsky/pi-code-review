@@ -26,6 +26,9 @@ describe("review agent settings", () => {
         PI_REVIEW_THINKING: " xhigh ",
       },
       "high",
+      "reviewer",
+      undefined,
+      false,
     );
 
     expect(settings).toEqual({
@@ -48,15 +51,15 @@ describe("review agent settings", () => {
   });
 
   test("falls back from unsupported thinking overrides", () => {
-    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: " unsupported " }, "high")).toEqual({
+    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: " unsupported " }, "high", "reviewer", undefined, false)).toEqual({
       model: "inherit",
       thinking: "high",
     });
-    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "max" }, "high")).toEqual({
+    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "max" }, "high", "reviewer", undefined, false)).toEqual({
       model: "inherit",
       thinking: "max",
     });
-    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "unsupported" }, undefined)).toEqual({
+    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "unsupported" }, undefined, "reviewer", undefined, false)).toEqual({
       model: "inherit",
       thinking: "off",
     });
@@ -129,11 +132,11 @@ describe("review agent settings", () => {
   });
 
   test("inherits the current session settings when environment overrides are absent", () => {
-    expect(resolveReviewAgentSettings({}, "high")).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", undefined, false)).toEqual({
       model: "inherit",
       thinking: "high",
     });
-    expect(resolveReviewAgentSettings({}, "max")).toEqual({
+    expect(resolveReviewAgentSettings({}, "max", "reviewer", undefined, false)).toEqual({
       model: "inherit",
       thinking: "max",
     });
@@ -143,7 +146,7 @@ describe("review agent settings", () => {
     expect(resolveReviewAgentSettings({
       PI_REVIEW_MODEL: "  ",
       PI_REVIEW_THINKING: "  ",
-    }, undefined)).toEqual({
+    }, undefined, "reviewer", undefined, false)).toEqual({
       model: "inherit",
       thinking: "off",
     });
@@ -159,11 +162,11 @@ describe("review agent settings", () => {
       PI_REVIEW_THINKING_LIGHT: " minimal ",
     };
 
-    expect(resolveReviewAgentSettings(env, "high", "reviewer")).toEqual({
+    expect(resolveReviewAgentSettings(env, "high", "reviewer", undefined, false)).toEqual({
       model: "strong/model",
       thinking: "xhigh",
     });
-    expect(resolveReviewAgentSettings(env, "high", "light")).toEqual({
+    expect(resolveReviewAgentSettings(env, "high", "light", undefined, false)).toEqual({
       model: "cheap/model",
       thinking: "minimal",
     });
@@ -175,22 +178,22 @@ describe("review agent settings", () => {
       PI_REVIEW_THINKING: " high ",
     };
 
-    expect(resolveReviewAgentSettings(env, "low", "reviewer")).toEqual({
+    expect(resolveReviewAgentSettings(env, "low", "reviewer", undefined, false)).toEqual({
       model: "legacy/model",
       thinking: "high",
     });
-    expect(resolveReviewAgentSettings(env, "low", "light")).toEqual({
+    expect(resolveReviewAgentSettings(env, "low", "light", undefined, false)).toEqual({
       model: "legacy/model",
       thinking: "high",
     });
   });
 
   test("keeps legacy defaults when no tier override is set", () => {
-    expect(resolveReviewAgentSettings({}, "high", "reviewer")).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", undefined, false)).toEqual({
       model: "inherit",
       thinking: "high",
     });
-    expect(resolveReviewAgentSettings({}, undefined, "light")).toEqual({
+    expect(resolveReviewAgentSettings({}, undefined, "light", undefined, false)).toEqual({
       model: "inherit",
       thinking: "off",
     });
@@ -246,7 +249,7 @@ describe("review agent settings", () => {
       model: "file/model",
       thinking: "xhigh",
     });
-    expect(resolveReviewAgentSettings({}, undefined, "light", file)).toEqual({
+    expect(resolveReviewAgentSettings({}, undefined, "light", file, false)).toEqual({
       model: "inherit",
       thinking: "off",
     });
@@ -303,7 +306,7 @@ describe("review agent settings", () => {
       model: "repo/pinned-model",
       thinking: "low",
     });
-    expect(resolveReviewAgentSettings({ PI_REVIEW_MODEL: "operator/safe-model" }, "high", "reviewer", file).model).toBe(
+    expect(resolveReviewAgentSettings({ PI_REVIEW_MODEL: "operator/safe-model" }, "high", "reviewer", file, false).model).toBe(
       "operator/safe-model",
     );
   });
