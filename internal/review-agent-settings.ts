@@ -195,7 +195,7 @@ export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettin
 export function reviewSettingsSource(
   env: Readonly<Record<string, string | undefined>>,
   file: ReviewSettingsFile | undefined,
-  trustedModel = false,
+  trustedModel: boolean,
 ): ReviewSettingsSource {
   if (hasReviewEnvOverrides(env)) return "env";
   // Tracked copies ignore `model:` (see resolveReviewAgentSettings), so a
@@ -209,8 +209,8 @@ export function reviewSettingsSource(
   }
   // Repo file counts when it supplies anything usable: model, thinking, or
   // an explicit asked-marker. The file is intended to stay local-only (kept
-  // out of git via .git/info/exclude) — never commit it. Callers pass
-  // trustedModel=false for tracked copies so model-only pins report as session.
+  // out of git via .git/info/exclude) — never commit it. Callers must pass
+  // explicit trustedModel (false for tracked copies) so model-only pins report as session.
   if (file?.reviewer !== undefined || file?.light !== undefined) return "repo";
   return "session";
 }

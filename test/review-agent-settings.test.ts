@@ -369,11 +369,11 @@ describe("review agent settings", () => {
   });
 
   test("reports where the settings came from", () => {
-    expect(reviewSettingsSource({ PI_REVIEW_MODEL: "m" }, undefined)).toBe("env");
-    expect(reviewSettingsSource({}, { light: { model: "m" } })).toBe("session");
+    expect(reviewSettingsSource({ PI_REVIEW_MODEL: "m" }, undefined, false)).toBe("env");
+    expect(reviewSettingsSource({}, { light: { model: "m" } }, false)).toBe("session");
     expect(reviewSettingsSource({}, { light: { model: "m" } }, true)).toBe("repo");
-    expect(reviewSettingsSource({}, { light: { thinking: "low" } })).toBe("repo");
-    expect(reviewSettingsSource({}, undefined)).toBe("session");
-    expect(reviewSettingsSource({}, {})).toBe("session");
+    expect(reviewSettingsSource({}, { light: { thinking: "low" } }, false)).toBe("repo");
+    expect(reviewSettingsSource({}, undefined, false)).toBe("session");
+    expect(reviewSettingsSource({}, {}, false)).toBe("session");
   });
 });
