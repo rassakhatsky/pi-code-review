@@ -1464,7 +1464,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           const setupTiers: readonly ReviewAgentTier[] = mode === "single"
             ? [REVIEW_AGENT_SPECS.find((spec) => spec.name === agent)?.tier ?? "reviewer"]
             : ["reviewer", "light"];
-          await ensureReviewModelSetup(ctx, setupRepoRoot, setupTiers, setupThinking);
+          const setupResult = await ensureReviewModelSetup(ctx, setupRepoRoot, setupTiers, setupThinking);
+          if (setupResult === "save-error") {
+            ctx.ui.notify("Review proceeds on previous config; picks were not saved.", "warning");
+          }
         }
         let preparedReview: PreparedReview;
         try {
