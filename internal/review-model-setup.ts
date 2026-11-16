@@ -255,6 +255,7 @@ export async function ensureReviewModelSetup(
         const unknown: ReviewAgentTier[] = [];
         const ambiguous: ReviewAgentTier[] = [];
         const unsupported: ReviewAgentTier[] = [];
+        const degraded: ReviewAgentTier[] = [];
         for (const tier of needsModelCheck) {
           const saved = existing[tier]?.model?.trim() ?? "";
           if (!saved || saved === REVIEW_MODEL_INHERIT_ID) continue;
@@ -264,6 +265,7 @@ export async function ensureReviewModelSetup(
             else unknown.push(tier);
             continue;
           }
+          if (isThinkingLevelsDegraded(lookup.model)) degraded.push(tier);
           const savedThinking = existing[tier]?.thinking;
           const levels = thinkingLevelsForModel(lookup.model);
           // shortcut: model→levels coupling; re-prompt stale pair (e.g. non-reasoning + high).
@@ -306,6 +308,12 @@ export async function ensureReviewModelSetup(
             );
           }
           missing.push(...unsupported.filter((t) => !missing.includes(t)));
+        }
+        if (degraded.length > 0 && ctx.hasUI) {
+          ctx.ui.notify(
+            `Review settings file uses a model with no usable thinking levels for ${degraded.join(", ")}; proceeding with the saved thinking level.`,
+            "warning",
+          );
         }
       }
     }
