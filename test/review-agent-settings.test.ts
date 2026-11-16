@@ -323,6 +323,13 @@ describe("review agent settings", () => {
     expect(resolveReviewAgentSettings({}, undefined, "reviewer", file, { tracked: true, uncertain: false }).thinking).toBe("low");
   });
 
+  test("drops malformed model pins with whitespace even when trusted", () => {
+    const file = { reviewer: { model: "acme / strong", thinking: "low" as const } };
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, { tracked: false, uncertain: false }).model).toBe(
+      "inherit",
+    );
+  });
+
   test("treats untracked temp dirs as untrusted-model safe (not tracked)", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
     expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual({ tracked: false, uncertain: false });

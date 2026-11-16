@@ -82,13 +82,24 @@ export function reviewTierCoveredByEnv(
   );
 }
 
+function normalizeReviewModelPin(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  // Model ids are bare ids or provider/model with no whitespace; anything
+  // else is a hand-edit error, so drop it like an unrecognized thinking
+  // level. Catalogue membership (typos, ambiguous bare ids) is validated at
+  // setup/heal time, not here, so offline and empty-catalogue runs keep
+  // working and the resolver stays pure.
+  if (!trimmed || /\s/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
 function normalizeFileTierSettings(value: unknown): ReviewTierFileSettings | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const record = value as Record<string, unknown>;
   const settings: ReviewTierFileSettings = {};
-  if (typeof record.model === "string" && record.model.trim().length > 0) {
-    settings.model = record.model.trim();
-  }
+  const pin = normalizeReviewModelPin(record.model);
+  if (pin) settings.model = pin;
   if (typeof record.thinking === "string") {
     const thinking = normalizeReviewThinking(record.thinking);
     if (thinking) settings.thinking = thinking;
@@ -250,10 +261,10 @@ export function resolveReviewAgentSettings(
   // tracked (getReviewSettingsTrackingAsync). A tracked copy in a reviewed
   // branch must not pin reviewer models. Taking the tracking object (not a
   // boolean) keeps the trust check from drifting from its provenance. Env still wins.
+  // Shape alone is normalized here; catalogue membership is validated at
+  // setup/heal time so offline and empty-catalogue runs keep working.
   const trustedModel = isTrustedReviewModel(tracking);
-  const fileModel = trustedModel && typeof tierFile?.model === "string" && tierFile.model.trim().length > 0
-    ? tierFile.model.trim()
-    : undefined;
+  const fileModel = trustedModel ? normalizeReviewModelPin(tierFile?.model) : undefined;
   return {
     model: env[modelEnv]?.trim() || env[REVIEW_MODEL_ENV]?.trim() || fileModel || DEFAULT_REVIEW_MODEL,
     thinking: normalizeReviewThinking(env[thinkingEnv])
