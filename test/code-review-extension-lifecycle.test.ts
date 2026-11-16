@@ -3240,6 +3240,10 @@ describe("code review extension foreground lifecycle", () => {
     expect(blockedDiff.content[0]?.text).toContain("big.txt");
     const blockedValidate = await reviewTodo.execute("tool-call", { action: "complete", id: "validate" }, undefined, undefined, context) as { details: { error?: string } };
     expect(blockedValidate.details.error).toContain("Partial review_diff coverage");
+    const blockedSkip = await reviewTodo.execute("tool-call", { action: "skip", id: "diff" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(blockedSkip.details.error).toContain("Partial review_diff coverage");
+    const blockedReport = await reviewTodo.execute("tool-call", { action: "complete", id: "report" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(blockedReport.details.error).toContain("Partial review_diff coverage");
 
     let offset = head.details?.nextOffset;
     for (let i = 0; i < 5 && offset !== undefined; i++) {
