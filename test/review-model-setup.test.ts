@@ -440,6 +440,32 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("force re-prompt prompts only the tier without env cover", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    process.env.PI_REVIEW_MODEL_REVIEWER = "env/reviewer";
+    const titles: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [] },
+      ui: {
+        select: async (title: string) => {
+          titles.push(title);
+          return title.includes("model") ? "inherit" : "Follow session (/thinking)";
+        },
+        confirm: async () => false,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("saved");
+    // Reviewer stays env-pinned; only Light lenses prompt (model + thinking).
+    expect(titles).toEqual(["Light lenses model", "Light lenses thinking level"]);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      light: {},
+    });
+    delete process.env.PI_REVIEW_MODEL_REVIEWER;
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("decline-shared prompts each tier with its own model", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     const ctx = {
