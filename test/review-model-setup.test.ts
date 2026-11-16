@@ -849,6 +849,38 @@ describe("review model setup", () => {
     }
   });
 
+  test("shared-flow thinking cancel saves nothing", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }] },
+      ui: {
+        select: async (title: string) => (title.includes("model") ? "acme/strong" : undefined),
+        confirm: async () => true,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined)).toBe("no-change");
+    expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("shared-flow model cancel saves nothing", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }] },
+      ui: {
+        select: async () => undefined,
+        confirm: async () => true,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined)).toBe("no-change");
+    expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("accepts unique bare-id model without re-prompt", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
