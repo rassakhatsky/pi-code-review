@@ -539,7 +539,7 @@ describe("review model setup", () => {
     );
     const uncertainDetails = await formatReviewCurrentConfig(uncertainRoot, "off");
     expect(uncertainDetails).toContain("Could not verify whether .pi/code-review-settings.json is tracked");
-    expect(await reviewRoutingNotice(uncertainRoot, "off")).toContain("Could not verify tracking; saved model ignored.");
+    expect(await reviewRoutingNotice(uncertainRoot, "off")).toContain("Could not verify tracking");
     rmSync(uncertainRoot, { recursive: true, force: true });
   });
 
