@@ -867,7 +867,7 @@ describe("review model setup", () => {
     expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], "off")).toBe("no-change");
     expect(warnings.some((w) => w.includes("Could not verify whether"))).toBe(true);
     const file = readReviewSettingsFile(repoRoot);
-    expect(resolveReviewAgentSettings({}, "off", "reviewer", file, false)).toEqual({
+    expect(resolveReviewAgentSettings({}, "off", "reviewer", file, { tracked: true, uncertain: true })).toEqual({
       model: "inherit",
       thinking: "low",
     });

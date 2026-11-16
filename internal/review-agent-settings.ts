@@ -214,9 +214,10 @@ export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettin
 export function reviewSettingsSource(
   env: Readonly<Record<string, string | undefined>>,
   file: ReviewSettingsFile | undefined,
-  trustedModel: boolean,
+  tracking: ReviewSettingsTracking,
 ): ReviewSettingsSource {
   if (hasReviewEnvOverrides(env)) return "env";
+  const trustedModel = isTrustedReviewModel(tracking);
   // Tracked copies ignore `model:` (see resolveReviewAgentSettings), so a
   // model-only file must not report as a repo source when untrusted.
   // Thinking and explicit asked-markers still apply, so they keep repo source.
@@ -229,7 +230,7 @@ export function reviewSettingsSource(
   // Repo file counts when it supplies anything usable: model, thinking, or
   // an explicit asked-marker. The file is intended to stay local-only (kept
   // out of git via .git/info/exclude) — never commit it. Callers must pass
-  // explicit trustedModel (false for tracked copies) so model-only pins report as session.
+  // the tracking object (false for tracked copies) so model-only pins report as session.
   if (file?.reviewer !== undefined || file?.light !== undefined) return "repo";
   return "session";
 }
@@ -239,15 +240,16 @@ export function resolveReviewAgentSettings(
   currentThinking: string | undefined,
   tier: ReviewAgentTier = "reviewer",
   file: ReviewSettingsFile | undefined,
-  trustedModel: boolean,
+  tracking: ReviewSettingsTracking,
 ): ReviewAgentSettings {
   const modelEnv = tier === "light" ? LIGHT_MODEL_ENV : REVIEWER_MODEL_ENV;
   const thinkingEnv = tier === "light" ? LIGHT_THINKING_ENV : REVIEWER_THINKING_ENV;
   const tierFile = tier === "light" ? file?.light : file?.reviewer;
-  // Repo-file model applies only when the caller verified the file is not
+  // Repo-file model applies only when tracking shows the file is not
   // tracked (getReviewSettingsTrackingAsync). A tracked copy in a reviewed
-  // branch must not pin reviewer models. trustedModel is required so a caller
-  // cannot forget the tracking check and silently honor attacker routing. Env still wins.
+  // branch must not pin reviewer models. Taking the tracking object (not a
+  // boolean) keeps the trust check from drifting from its provenance. Env still wins.
+  const trustedModel = isTrustedReviewModel(tracking);
   const fileModel = trustedModel && typeof tierFile?.model === "string" && tierFile.model.trim().length > 0
     ? tierFile.model.trim()
     : undefined;

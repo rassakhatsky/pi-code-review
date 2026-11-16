@@ -64,7 +64,6 @@ import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../intern
 import {
   currentReviewThinking,
   getReviewSettingsTrackingAsync,
-  isTrustedReviewModel,
   readReviewSettingsFile,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
@@ -287,12 +286,11 @@ async function ensureProjectReviewAgents(
   const currentThinking = currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking);
   const settingsFile = readReviewSettingsFile(repoRoot);
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);
-  const trustedModel = isTrustedReviewModel(tracking);
   const trackingWarning = reviewTrackedModelWarning(tracking, settingsFile);
   if (trackingWarning) ctx.ui.notify(trackingWarning, "warning");
   const settingsByTier = {
-    reviewer: resolveReviewAgentSettings(process.env, currentThinking, "reviewer", settingsFile, trustedModel),
-    light: resolveReviewAgentSettings(process.env, currentThinking, "light", settingsFile, trustedModel),
+    reviewer: resolveReviewAgentSettings(process.env, currentThinking, "reviewer", settingsFile, tracking),
+    light: resolveReviewAgentSettings(process.env, currentThinking, "light", settingsFile, tracking),
   };
   const scopeGuardBridgePath = join(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME);
   const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);

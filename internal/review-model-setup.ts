@@ -417,10 +417,9 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   const status = readReviewSettingsFileWithStatus(repoRoot);
   const file = status.file;
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);
-  const trustedModel = isTrustedReviewModel(tracking);
-  const source = reviewSettingsSource(process.env, file, trustedModel);
-  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, trustedModel);
-  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, trustedModel);
+  const source = reviewSettingsSource(process.env, file, tracking);
+  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, tracking);
+  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, tracking);
   const where = source === "env" ? "environment" : source === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
   const lines = [
     `Review models (${where}): reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}.`,
@@ -443,17 +442,16 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
 export async function reviewRoutingNotice(repoRoot: string, currentThinking: string | undefined): Promise<string> {
   const file = readReviewSettingsFile(repoRoot);
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);
-  const trustedModel = isTrustedReviewModel(tracking);
-  const source = reviewSettingsSource(process.env, file, trustedModel);
-  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, trustedModel);
-  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, trustedModel);
+  const source = reviewSettingsSource(process.env, file, tracking);
+  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, tracking);
+  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, tracking);
   const where = source === "env" ? "environment" : source === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
   const detail = reviewer.model === light.model && reviewer.thinking === light.thinking
     ? `all lenses ${reviewer.model} / ${reviewer.thinking}`
     : `reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}`;
   const trackingSuffix = tracking.uncertain && (file?.reviewer?.model ?? file?.light?.model)
     ? ` Could not verify tracking${tracking.reason ? ` (${tracking.reason})` : ""}; saved model ignored.`
-    : !trustedModel && (file?.reviewer?.model ?? file?.light?.model)
+    : !isTrustedReviewModel(tracking) && (file?.reviewer?.model ?? file?.light?.model)
       ? " Tracked in git; saved model ignored."
       : "";
   return `Review models (${where}): ${detail}.${trackingSuffix}`;
