@@ -548,6 +548,38 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("skips malformed scoped catalogue entries and sanitizes bad maps", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    let modelOptions: string[] = [];
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      scopedModels: [
+        { model: { id: "good", provider: "acme", reasoning: true } },
+        { model: { id: 123, provider: "acme", reasoning: true } },
+        { model: { provider: "acme", reasoning: true } },
+        { model: { id: "bad-map", provider: "acme", reasoning: true, thinkingLevelMap: [] } },
+        { model: { id: "odd", provider: "acme", reasoning: true, thinkingLevelMap: { high: 123 } } },
+      ],
+      modelRegistry: {
+        getAvailable: () => { throw new Error("registry must not be used when scoped"); },
+      },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (title.includes("model")) modelOptions = options;
+          return title.includes("model") ? "acme/good" : "low";
+        },
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("saved");
+    expect(modelOptions).toEqual(["inherit", "acme/bad-map", "acme/good", "acme/odd"]);
+    expect(warnings.some((w) => w.includes("Skipped 2 malformed"))).toBe(true);
+    expect(warnings.some((w) => w.includes("Cleaned 2 models"))).toBe(true);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("formats repo, env, and unreadable configs", async () => {
     // Repo file branch.
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
