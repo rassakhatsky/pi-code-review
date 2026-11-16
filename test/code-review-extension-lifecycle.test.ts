@@ -1,4 +1,5 @@
 import { expect, test, describe } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -3380,6 +3381,59 @@ describe("code review extension foreground lifecycle", () => {
       expect(reviewerContent).not.toContain("repo/pinned-model");
       await finishReviewTurn(harness, context);
     } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test("warns and ignores model pin when tracking is uncertain", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved: Record<string, string | undefined> = {};
+    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    const origPath = process.env.PATH ?? "";
+    const fakeBin = mkdtempSync(join(testRoot, "review-fakebin-"));
+    try {
+      mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+      writeFileSync(
+        join(repoRoot, ".pi", "code-review-settings.json"),
+        JSON.stringify({ reviewer: { model: "repo/pinned-model", thinking: "low" }, light: {} }),
+      );
+      const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim().split("\n").at(-1)!;
+      writeFileSync(
+        join(fakeBin, "git"),
+        `#!/bin/sh\ncase "$*" in\n*ls-files*) echo "fatal: simulated tracking failure" >&2; exit 128;;\n*) exec "${realGit}" "$@";;\nesac\n`,
+      );
+      chmodSync(join(fakeBin, "git"), 0o755);
+      process.env.PATH = `${fakeBin}:${origPath}`;
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async () => {
+        throw new Error("Setup must not prompt when repo settings exist.");
+      };
+      context.ui.confirm = async () => {
+        throw new Error("Setup must not prompt when repo settings exist.");
+      };
+      await startReviewTurn(harness, "code-review", "", context);
+      expect(harness.notifications.some(({ message }) => message.includes("Could not verify whether"))).toBe(true);
+      const state = harness.appendedStates.at(-1);
+      if (!state?.generation) throw new Error("The review state did not retain its generation.");
+      const generationKey = createHash("sha256").update(state.generation).digest("hex");
+      const agentDir = join(repoRoot, ".pi/agents/pi-code-review", generationKey);
+      const reviewerFile = `pcr-${generationKey.slice(0, 32)}-${REVIEWER_CHECKLIST_IDS.indexOf("code-reviewer") + 1}-code-reviewer.md`;
+      const reviewerContent = readFileSync(join(agentDir, reviewerFile), "utf8");
+      expect(reviewerContent).toContain('model: "inherit"');
+      expect(reviewerContent).toContain('thinking: "low"');
+      expect(reviewerContent).not.toContain("repo/pinned-model");
+      await finishReviewTurn(harness, context);
+    } finally {
+      process.env.PATH = origPath;
+      rmSync(fakeBin, { recursive: true, force: true });
       for (const [key, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
