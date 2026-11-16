@@ -950,7 +950,7 @@ describe("review model setup", () => {
     expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("saved");
     expect(warnings.some((w) => w.includes("unrecognized model") || w.includes("ambiguous") || w.includes("not in the model catalogue"))).toBe(false);
     expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
-      reviewer: { model: "strong", thinking: "low" },
+      reviewer: { model: "acme/strong", thinking: "low" },
     });
     rmSync(repoRoot, { recursive: true, force: true });
   });

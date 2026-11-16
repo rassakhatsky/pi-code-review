@@ -379,8 +379,9 @@ export async function ensureReviewModelSetup(
     const promptLevels = promptLevelsForValidated(validated, currentThinking);
     const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking, promptLevels);
     if (thinking === undefined) return false;
+    const modelPin = validated.kind === "valid" ? reviewModelLabel(validated.model) : undefined;
     file[tier] = {
-      ...(model === REVIEW_MODEL_INHERIT_ID ? {} : { model }),
+      ...(modelPin ? { model: modelPin } : {}),
       ...(thinking === "follow" ? {} : { thinking }),
     };
     return true;
@@ -398,8 +399,9 @@ export async function ensureReviewModelSetup(
       const sharedLevels = promptLevelsForValidated(validated, currentThinking);
       const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, sharedLevels);
       if (thinking === undefined) return "no-change";
+      const sharedPin = validated.kind === "valid" ? reviewModelLabel(validated.model) : undefined;
       const shared = {
-        ...(model === REVIEW_MODEL_INHERIT_ID ? {} : { model }),
+        ...(sharedPin ? { model: sharedPin } : {}),
         ...(thinking === "follow" ? {} : { thinking }),
       };
       file.reviewer = { ...shared };
