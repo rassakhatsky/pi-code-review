@@ -427,6 +427,31 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("keeps a saved degraded pin without re-prompting", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    const savedFile = { reviewer: { model: "acme/broken", thinking: "high" as const } };
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify(savedFile));
+    let prompts = 0;
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [{ id: "broken", provider: "acme", reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null } }],
+      },
+      ui: {
+        select: async () => { prompts++; return "inherit"; },
+        confirm: async () => false,
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("no-change");
+    expect(prompts).toBe(0);
+    expect(warnings.some((w) => w.includes("no usable thinking levels"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual(savedFile);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("treats malformed thinking map values as unsupported", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
