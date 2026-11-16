@@ -3526,6 +3526,48 @@ describe("code review extension foreground lifecycle", () => {
     }
   });
 
+  test("tracked thinking-only file stays silent and keeps thinking", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved: Record<string, string | undefined> = {};
+    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    try {
+      mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+      writeFileSync(
+        join(repoRoot, ".pi", "code-review-settings.json"),
+        JSON.stringify({ reviewer: { thinking: "low" }, light: {} }),
+      );
+      runGit(repoRoot, "add", "-f", ".pi/code-review-settings.json");
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async () => {
+        throw new Error("Setup must not prompt when repo thinking exists.");
+      };
+      context.ui.confirm = async () => {
+        throw new Error("Setup must not prompt when repo thinking exists.");
+      };
+      await startReviewTurn(harness, "code-review", "", context);
+      expect(harness.notifications.some(({ message }) => message.includes("tracked in git"))).toBe(false);
+      expect(harness.notifications.some(({ message }) => message.includes("Could not verify whether"))).toBe(false);
+      const state = harness.appendedStates.at(-1);
+      if (!state?.generation) throw new Error("The review state did not retain its generation.");
+      const generationKey = createHash("sha256").update(state.generation).digest("hex");
+      const agentDir = join(repoRoot, ".pi/agents/pi-code-review", generationKey);
+      const reviewerFile = `pcr-${generationKey.slice(0, 32)}-${REVIEWER_CHECKLIST_IDS.indexOf("code-reviewer") + 1}-code-reviewer.md`;
+      const reviewerContent = readFileSync(join(agentDir, reviewerFile), "utf8");
+      expect(reviewerContent).toContain('thinking: "low"');
+      await finishReviewTurn(harness, context);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   test("--config save-error shows single notice without second dump", async () => {
     const { repoRoot } = createReviewRepository();
     const saved: Record<string, string | undefined> = {};
