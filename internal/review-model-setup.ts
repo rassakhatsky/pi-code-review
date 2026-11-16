@@ -166,7 +166,7 @@ function validateFreshReviewModel(
 }
 
 function promptLevelsForValidated(
-  validated: FreshReviewModel,
+  validated: Exclude<FreshReviewModel, { kind: "invalid" }>,
   currentThinking: string | undefined,
 ): readonly ReviewThinkingLevel[] {
   if (validated.kind === "inherit" && normalizeReviewThinking(currentThinking) === "off") return ["off"];
