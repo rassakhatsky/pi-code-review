@@ -507,6 +507,29 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("env pin wins over typo file without prompting", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    const savedFile = { reviewer: { model: "acme/does-not-exist", thinking: "low" as const } };
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify(savedFile));
+    process.env.PI_REVIEW_MODEL = "env/model";
+    let prompts = 0;
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }] },
+      ui: {
+        select: async () => { prompts++; return "inherit"; },
+        confirm: async () => { throw new Error("Env-pinned run must not confirm."); },
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("no-change");
+    expect(prompts).toBe(0);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual(savedFile);
+    delete process.env.PI_REVIEW_MODEL;
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("force re-prompt prompts only the tier without env cover", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     process.env.PI_REVIEW_MODEL_REVIEWER = "env/reviewer";
