@@ -3395,6 +3395,22 @@ describe("code review extension foreground lifecycle", () => {
     expect(headlessHarness.notifications.some(({ message }) => message.includes("Review models ("))).toBe(true);
   });
 
+  test("--config reports git access failure without starting a review", async () => {
+    // Deleted cwd makes resolveRepoRootAsync reject (not return undefined),
+    // so the handler must notify the access error instead of misreporting outside-a-repo.
+    const outside = mkdtempSync(join(testRoot, "review-deleted-cwd-"));
+    rmSync(outside, { recursive: true, force: true });
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(outside, harness);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--config", context);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.appendedStates).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("Could not verify git repository"))).toBe(true);
+    expect(harness.notifications.some(({ message }) => message.includes("Not a git repository"))).toBe(false);
+  });
+
   test("--config with tracked file warns and re-prompts without honoring pin", async () => {
     const { repoRoot } = createReviewRepository();
     const saved: Record<string, string | undefined> = {};
