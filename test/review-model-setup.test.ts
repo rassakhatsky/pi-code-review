@@ -936,4 +936,29 @@ describe("review model setup", () => {
     });
     rmSync(repoRoot, { recursive: true, force: true });
   });
+
+  test("shared inherit with session off offers follow/off only", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    let thinkingOptions: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [] },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (!title.includes("model")) thinkingOptions = options;
+          return title.includes("model") ? "inherit" : "Follow session (/thinking)";
+        },
+        confirm: async () => true,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], "off")).toBe("saved");
+    // shortcut: shared inherit with session off offers follow/off only, never the full list.
+    expect(thinkingOptions).toEqual(["Follow session (/thinking)", "off"]);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: {},
+      light: {},
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
 });
