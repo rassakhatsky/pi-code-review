@@ -61,8 +61,8 @@ describe("review git exclude", () => {
     rmSync(excludePath, { force: true });
     symlinkSync(target, excludePath);
 
-    expect(await ensureGitExcludeAsync(repoRoot)).toBe(false);
-    expect(await ensureGitExcludeAsync(repoRoot)).toBe(false);
+    expect((await ensureGitExcludeAsync(repoRoot)).ok).toBe(false);
+    expect((await ensureGitExcludeAsync(repoRoot)).ok).toBe(false);
 
     // The user's link must survive: no replacement, no writes through it.
     expect(lstatSync(excludePath).isSymbolicLink()).toBe(true);
@@ -78,7 +78,22 @@ describe("review git exclude", () => {
   });
 
   test("returns true on success and false outside a repo", async () => {
-    expect(await ensureGitExcludeAsync(initRepo())).toBe(true);
-    expect(await ensureGitExcludeAsync(mkdtempSync(join(tmpdir(), "pi-code-review-no-repo-")))).toBe(false);
+    expect((await ensureGitExcludeAsync(initRepo())).ok).toBe(true);
+    const outside = await ensureGitExcludeAsync(mkdtempSync(join(tmpdir(), "pi-code-review-no-repo-")));
+    expect(outside.ok).toBe(false);
+    expect(outside.reason).toBeDefined();
+  });
+
+  test("includes a reason when exclude cannot be updated", async () => {
+    const repoRoot = initRepo();
+    const infoDir = join(repoRoot, ".git", "info");
+    const target = join(infoDir, "global-ignore");
+    writeFileSync(target, "# global\n");
+    const excludePath = join(infoDir, "exclude");
+    rmSync(excludePath, { force: true });
+    symlinkSync(target, excludePath);
+    const result = await ensureGitExcludeAsync(repoRoot);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain("symlink");
   });
 });

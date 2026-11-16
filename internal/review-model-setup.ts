@@ -402,10 +402,11 @@ export async function ensureReviewModelSetup(
     );
     return "save-error";
   }
-  const excludeOk = await ensureGitExcludeAsync(repoRoot);
-  if (!excludeOk) {
+  const exclude = await ensureGitExcludeAsync(repoRoot);
+  if (!exclude.ok) {
+    const detail = exclude.reason ? ` (${exclude.reason})` : "";
     ctx.ui.notify(
-      `Review settings saved but unable to update git exclude: ${REVIEW_SETTINGS_RELATIVE_PATH} may not stay local-only.`,
+      `Review settings saved but unable to update git exclude${detail}: ${REVIEW_SETTINGS_RELATIVE_PATH} may not stay local-only.`,
       "warning",
     );
   }

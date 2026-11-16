@@ -25,23 +25,26 @@ export async function resolveRepoRootAsync(cwd: string): Promise<string | undefi
   }
 }
 
-export async function ensureGitExcludeAsync(repoRoot: string): Promise<boolean> {
+export type GitExcludeResult = { ok: boolean; reason?: string };
+
+export async function ensureGitExcludeAsync(repoRoot: string): Promise<GitExcludeResult> {
   try {
     const { stdout } = await execFileAsync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
     return applyGitExclude(repoRoot, stdout.trim());
-  } catch {
-    // Best-effort only: false lets callers warn instead of silently reporting success.
-    return false;
+  } catch (error) {
+    // Best-effort only: ok false lets callers warn instead of silently reporting success.
+    const reason = error instanceof Error ? error.message : String(error);
+    return { ok: false, reason };
   }
 }
 
-function applyGitExclude(repoRoot: string, gitDir: string): boolean {
+function applyGitExclude(repoRoot: string, gitDir: string): GitExcludeResult {
     const excludePath = isAbsolute(gitDir) ? join(gitDir, "info", "exclude") : join(repoRoot, gitDir, "info", "exclude");
     mkdirSync(dirname(excludePath), { recursive: true });
     try {
       // Never write through a symlinked exclude: leave the user's link alone.
-      // False propagates so callers warn instead of reporting local-only success.
-      if (lstatSync(excludePath).isSymbolicLink()) return false;
+      // ok false propagates so callers warn instead of reporting local-only success.
+      if (lstatSync(excludePath).isSymbolicLink()) return { ok: false, reason: "exclude is a symlink" };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -59,5 +62,5 @@ function applyGitExclude(repoRoot: string, gitDir: string): boolean {
       sweepStaleTempFiles(dirname(excludePath), `${basename(excludePath)}.tmp-`);
       writeAtomicFile(excludePath, next);
     }
-    return true;
+    return { ok: true };
 }
