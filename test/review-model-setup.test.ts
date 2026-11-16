@@ -515,7 +515,9 @@ describe("review model setup", () => {
     await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], "high");
     expect(thinkingOptions).not.toContain("Follow session (/thinking)");
     expect(thinkingOptions).not.toContain("high");
-    expect(thinkingOptions).toEqual(["low", "medium"]);
+    // Partial maps are denylist: missing levels count as supported and only
+    // explicit null is filtered, so this map disables high alone.
+    expect(thinkingOptions).toEqual(["off", "minimal", "low", "medium", "xhigh", "max"]);
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
