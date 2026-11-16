@@ -3598,6 +3598,33 @@ describe("code review extension foreground lifecycle", () => {
     }
   });
 
+  test("normal review warns and proceeds when settings cannot be saved", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved: Record<string, string | undefined> = {};
+    for (const key of ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"]) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    try {
+      writeFileSync(join(repoRoot, ".pi"), "blocking file");
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async (title: string) =>
+        title.includes("model") ? "inherit" : "Follow session (/thinking)";
+      context.ui.confirm = async () => false;
+      await startReviewTurn(harness, "code-review", "", context);
+      expect(harness.notifications.some(({ message }) => message.includes("Review proceeds on previous config"))).toBe(true);
+      expect(harness.sentMessages).toHaveLength(1);
+      await finishReviewTurn(harness, context);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   test("warns when git exclude cannot be updated during review", async () => {
     const { repoRoot } = createReviewRepository();
     const saved: Record<string, string | undefined> = {};
