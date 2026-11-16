@@ -961,4 +961,27 @@ describe("review model setup", () => {
     });
     rmSync(repoRoot, { recursive: true, force: true });
   });
+
+  test("trusted pinned model with session off keeps explicit thinking", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    const savedFile = { reviewer: { model: "acme/strong", thinking: "low" as const } };
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify(savedFile));
+    let prompts = 0;
+    const warnings: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }] },
+      ui: {
+        select: async () => { prompts++; throw new Error("Pinned valid config must not re-prompt."); },
+        confirm: async () => { throw new Error("Pinned valid config must not re-prompt."); },
+        notify: (message: string) => { warnings.push(message); },
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], "off")).toBe("no-change");
+    expect(prompts).toBe(0);
+    expect(warnings.some((w) => w.includes("unsupported thinking level"))).toBe(false);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual(savedFile);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
 });
