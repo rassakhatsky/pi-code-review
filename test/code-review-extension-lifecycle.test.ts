@@ -3244,6 +3244,14 @@ describe("code review extension foreground lifecycle", () => {
     expect(blockedSkip.details.error).toContain("Partial review_diff coverage");
     const blockedReport = await reviewTodo.execute("tool-call", { action: "complete", id: "report" }, undefined, undefined, context) as { details: { error?: string } };
     expect(blockedReport.details.error).toContain("Partial review_diff coverage");
+    const blockedSkipValidate = await reviewTodo.execute("tool-call", { action: "skip", id: "validate" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(blockedSkipValidate.details.error).toContain("Partial review_diff coverage");
+    const blockedSkipReport = await reviewTodo.execute("tool-call", { action: "skip", id: "report" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(blockedSkipReport.details.error).toContain("Partial review_diff coverage");
+    // Non-guarded ids must still succeed while a tail is unfetched; otherwise
+    // an over-broad guard would block unrelated todos without test failure.
+    const unrelated = await reviewTodo.execute("tool-call", { action: "complete", id: "checks" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(unrelated.details.error).toBeUndefined();
 
     let offset = head.details?.nextOffset;
     for (let i = 0; i < 5 && offset !== undefined; i++) {
