@@ -323,6 +323,24 @@ describe("review agent settings", () => {
     expect(resolveReviewAgentSettings({}, undefined, "reviewer", file, { tracked: true, uncertain: false }).thinking).toBe("low");
   });
 
+  test("ignores untrusted light-tier model pins and warns", () => {
+    const file = { light: { model: "repo/pinned-model", thinking: "low" as const } };
+    expect(resolveReviewAgentSettings({}, "high", "light", file, { tracked: false, uncertain: false })).toEqual({
+      model: "repo/pinned-model",
+      thinking: "low",
+    });
+    expect(resolveReviewAgentSettings({}, "high", "light", file, { tracked: true, uncertain: false })).toEqual({
+      model: "inherit",
+      thinking: "low",
+    });
+    expect(resolveReviewAgentSettings({}, "high", "light", file, { tracked: true, uncertain: true })).toEqual({
+      model: "inherit",
+      thinking: "low",
+    });
+    expect(reviewTrackedModelWarning({ tracked: true, uncertain: false }, file)).toContain("tracked in git");
+    expect(reviewTrackedModelWarning({ tracked: true, uncertain: true, reason: "boom" }, file)).toContain("Could not verify whether");
+  });
+
   test("drops malformed model pins with whitespace even when trusted", () => {
     const file = { reviewer: { model: "acme / strong", thinking: "low" as const } };
     expect(resolveReviewAgentSettings({}, "high", "reviewer", file, { tracked: false, uncertain: false }).model).toBe(
