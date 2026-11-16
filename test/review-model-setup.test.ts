@@ -243,6 +243,43 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("heals a typo tier even when another tier is missing", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ light: { model: "acme/does-not-exist", thinking: "low" } }),
+    );
+    const titles: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }],
+      },
+      ui: {
+        select: async (title: string) => {
+          titles.push(title);
+          return title.includes("model") ? "acme/strong" : "low";
+        },
+        confirm: async () => false,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    // Reviewer missing, light typo: heal must add light so typo cannot persist.
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined);
+    expect(titles).toEqual([
+      "Reviewer lenses model",
+      "Reviewer lenses thinking level",
+      "Light lenses model",
+      "Light lenses thinking level",
+    ]);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+      reviewer: { model: "acme/strong", thinking: "low" },
+      light: { model: "acme/strong", thinking: "low" },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("prints the current routing before setup", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     const details = await formatReviewCurrentConfig(repoRoot, "high");
