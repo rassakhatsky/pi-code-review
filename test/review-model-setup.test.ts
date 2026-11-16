@@ -494,6 +494,31 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("hides follow and session level for reasoning model with restricted map", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    let thinkingOptions: string[] = [];
+    const ctx = {
+      hasUI: true,
+      modelRegistry: {
+        getAvailable: () => [{ id: "narrow", provider: "acme", reasoning: true, thinkingLevelMap: { low: "low", medium: "medium", high: null } }],
+      },
+      ui: {
+        select: async (title: string, options: string[]) => {
+          if (!title.includes("model")) thinkingOptions = options;
+          return title.includes("model") ? "acme/narrow" : "low";
+        },
+        confirm: async () => false,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], "high");
+    expect(thinkingOptions).not.toContain("Follow session (/thinking)");
+    expect(thinkingOptions).not.toContain("high");
+    expect(thinkingOptions).toEqual(["low", "medium"]);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("prefers scoped catalogue over the registry and dedupes it", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     let modelOptions: string[] = [];
