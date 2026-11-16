@@ -434,7 +434,7 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
     lines.push(`Env overrides file for: ${envPinned.join(", ")}. Unset PI_REVIEW_* to let the file apply.`);
   }
   // shortcut: env wins over the file, file wins over the session. The file
-  // stays local-only (kept out of git); never commit it.
+  // is intended to stay local-only (kept out of git); do not commit it.
   lines.push("Precedence: PI_REVIEW_* env, then the repo file, then the session.");
   return lines.join("\n");
 }
