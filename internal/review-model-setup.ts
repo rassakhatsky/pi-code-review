@@ -165,6 +165,20 @@ function validateFreshReviewModel(
   return { kind: "invalid" };
 }
 
+function promptLevelsForValidated(
+  validated: FreshReviewModel,
+  currentThinking: string | undefined,
+): readonly ReviewThinkingLevel[] {
+  if (validated.kind === "inherit" && normalizeReviewThinking(currentThinking) === "off") return ["off"];
+  return thinkingLevelsForModel(validated.kind === "valid" ? validated.model : undefined);
+}
+
+function warnIfDegraded(ctx: ExtensionContext, model: string, resolvedModel: ReviewModelLike | undefined): void {
+  if (isThinkingLevelsDegraded(resolvedModel)) {
+    ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
+  }
+}
+
 async function promptForReviewModel(
   ctx: ExtensionContext,
   title: string,
@@ -358,15 +372,11 @@ export async function ensureReviewModelSetup(
     const validated = validateFreshReviewModel(ctx, byId, model, tier);
     if (validated.kind === "invalid") return false;
     const resolvedModel = validated.kind === "valid" ? validated.model : undefined;
-    if (isThinkingLevelsDegraded(resolvedModel)) {
-      ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
-    }
+    warnIfDegraded(ctx, model, resolvedModel);
     // shortcut: inherit uses the session model, so an explicit non-off pin
     // risks a future plain session (off-only). When the session is already
     // off, offer follow/off only instead of saving another unsupported pair.
-    const promptLevels = validated.kind === "inherit" && normalizeReviewThinking(currentThinking) === "off"
-      ? (["off"] as const)
-      : thinkingLevelsForModel(resolvedModel);
+    const promptLevels = promptLevelsForValidated(validated, currentThinking);
     const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking, promptLevels);
     if (thinking === undefined) return false;
     file[tier] = {
@@ -384,13 +394,8 @@ export async function ensureReviewModelSetup(
       const validated = validateFreshReviewModel(ctx, byId, model);
       if (validated.kind === "invalid") return "no-change";
       const resolvedModel = validated.kind === "valid" ? validated.model : undefined;
-      if (isThinkingLevelsDegraded(resolvedModel)) {
-        ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
-      }
-      // shortcut: see askTier inherit guard above; session-off inherit offers follow/off only.
-      const sharedLevels = validated.kind === "inherit" && normalizeReviewThinking(currentThinking) === "off"
-        ? (["off"] as const)
-        : thinkingLevelsForModel(resolvedModel);
+      warnIfDegraded(ctx, model, resolvedModel);
+      const sharedLevels = promptLevelsForValidated(validated, currentThinking);
       const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, sharedLevels);
       if (thinking === undefined) return "no-change";
       const shared = {
