@@ -1399,7 +1399,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             return;
           }
           if (setupResult === "reset") {
-            ctx.ui.notify("Review model settings reset - now following the session model and thinking level.", "info");
+            ctx.ui.notify("Review model settings reset - now following the session model and thinking level (except tiers still pinned by PI_REVIEW_*).", "info");
             ctx.ui.notify(await formatReviewCurrentConfig(configRoot, configThinking), "info");
             return;
           }

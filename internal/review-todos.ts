@@ -85,6 +85,23 @@ export const REVIEW_TODO_PARAMS = Type.Object({
 
 export type ReviewTodoParams = Static<typeof REVIEW_TODO_PARAMS>;
 
+// Strict internal shape: wire schema stays loose for Gemini/Copilot compat,
+// but validated params narrow to this so invalid states are unrepresentable
+// past the handler boundary.
+export type ValidReviewTodoParams =
+  | { action: "list" }
+  | { action: "start" | "complete" | "skip"; id: string; detail?: string }
+  | { action: "block"; id: string; detail: string };
+
+function isValidNonListReviewTodoParams(
+  params: ReviewTodoParams,
+): params is Exclude<ValidReviewTodoParams, { action: "list" }> {
+  if (params.action === "list") return false;
+  if (typeof params.id !== "string") return false;
+  if (params.action === "block") return typeof params.detail === "string";
+  return params.action === "start" || params.action === "complete" || params.action === "skip";
+}
+
 type ReviewAgentNameTuple = readonly [
   "code-reviewer",
   "code-simplifier",
@@ -347,6 +364,24 @@ export function applyReviewTodoAction(
     };
   }
 
+  if (!isValidNonListReviewTodoParams(params)) {
+    return {
+      state,
+      message: `Error: unknown action '${String((params as { action?: unknown }).action)}'.`,
+      error: "unknown action",
+    };
+  }
+  // Narrowed past the handler boundary: id/detail requirements checked above.
+  return applyValidReviewTodoAction(state, params, index, now);
+}
+
+function applyValidReviewTodoAction(
+  state: ReviewTodoState,
+  params: Exclude<ValidReviewTodoParams, { action: "list" }>,
+  index: number,
+  now: number,
+): { state: ReviewTodoState; message: string; error?: string } {
+  const item = state.items[index]!;
   let status: ReviewTodoStatus;
   switch (params.action) {
     case "start":

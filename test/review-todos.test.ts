@@ -38,12 +38,20 @@ describe("review todo tool schema", () => {
     expect((REVIEW_TODO_PARAMS as { type?: unknown }).type).toBe("object");
     expect((REVIEW_TODO_PARAMS as { anyOf?: unknown }).anyOf).toBeUndefined();
     expect(Value.Check(REVIEW_TODO_PARAMS, { action: "list" })).toBe(true);
+    // Loose wire shape stays valid so Gemini/Copilot translators accept
+    // incomplete calls; per-action requirements are runtime-enforced below.
+    expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete" })).toBe(true);
+    expect(Value.Check(REVIEW_TODO_PARAMS, { action: "block", id: "scope" })).toBe(true);
     expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete", id: "scope" })).toBe(true);
     expect(Value.Check(REVIEW_TODO_PARAMS, {
       action: "block",
       id: "scope",
       detail: "blocked because the reviewer failed",
     })).toBe(true);
+    // Length limits still hold at wire so a follow-up dropping them stays red.
+    expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete", id: "" })).toBe(false);
+    expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete", id: "x".repeat(65) })).toBe(false);
+    expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete", id: "scope", detail: "x".repeat(501) })).toBe(false);
 
     const state = createReviewTodoState("full", undefined, scope, 123);
     expect(applyReviewTodoAction(state, { action: "complete" } as ReviewTodoParams).error).toBe("id is required");
