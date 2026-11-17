@@ -38,6 +38,10 @@ describe("review todo tool schema", () => {
     expect((REVIEW_TODO_PARAMS as { type?: unknown }).type).toBe("object");
     expect((REVIEW_TODO_PARAMS as { anyOf?: unknown }).anyOf).toBeUndefined();
     expect(Value.Check(REVIEW_TODO_PARAMS, { action: "list" })).toBe(true);
+    // Loose wire shape stays valid so Gemini/Copilot translators accept
+    // incomplete calls; per-action requirements are runtime-enforced below.
+    expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete" })).toBe(true);
+    expect(Value.Check(REVIEW_TODO_PARAMS, { action: "block", id: "scope" })).toBe(true);
     expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete", id: "scope" })).toBe(true);
     expect(Value.Check(REVIEW_TODO_PARAMS, {
       action: "block",
