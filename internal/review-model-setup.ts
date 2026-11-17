@@ -26,6 +26,10 @@ const FOLLOW_SESSION_THINKING_LABEL = "Follow session (/thinking)";
 
 export const REVIEW_MODEL_INHERIT_ID = "inherit";
 
+export const REVIEW_SETUP_GATE_CHOICES = ["Keep current", "Update values", "Reset to inherit (delete file)"] as const;
+
+export type ReviewSetupGateChoice = (typeof REVIEW_SETUP_GATE_CHOICES)[number];
+
 export type ReviewModelSetupResult = "saved" | "reset" | "kept" | "no-change" | "save-error";
 
 // Minimal structural view of a catalogue entry: only what setup needs to
@@ -261,16 +265,17 @@ export async function ensureReviewModelSetup(
     if (tiers.some((tier) => !reviewTierCoveredByEnv(env, tier))) {
       const summarize = (tier: ReviewAgentTier): string =>
         `${tier} ${existing[tier]?.model ?? "inherit"} / ${existing[tier]?.thinking ?? "follow-session"}`;
+      const [KEEP_CURRENT, UPDATE_VALUES, RESET_TO_INHERIT] = REVIEW_SETUP_GATE_CHOICES;
       const choice = await ctx.ui.select(
         `Review setup - current: ${tiers.map(summarize).join(", ")} (missing keys follow the session)`,
-        ["Keep current", "Update values", "Reset to inherit (delete file)"],
+        [...REVIEW_SETUP_GATE_CHOICES],
       );
       if (choice === undefined) return "no-change";
-      if (choice === "Keep current") return "kept";
+      if (choice === KEEP_CURRENT) return "kept";
       // Unknown results return no-change instead of Update so an unexpected
       // select value can never clobber a good config.
-      if (choice !== "Update values" && choice !== "Reset to inherit (delete file)") return "no-change";
-      if (choice === "Reset to inherit (delete file)") {
+      if (choice !== UPDATE_VALUES && choice !== RESET_TO_INHERIT) return "no-change";
+      if (choice === RESET_TO_INHERIT) {
         try {
           deleteReviewSettingsFile(repoRoot);
         } catch (error) {
