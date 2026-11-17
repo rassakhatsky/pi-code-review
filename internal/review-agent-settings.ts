@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { sweepStaleTempFiles, writeAtomicFile } from "./review-atomic-file.js";
@@ -247,6 +247,13 @@ export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettin
   const dir = dirname(path);
   sweepStaleTempFiles(dir, `${basename(path)}.tmp-`);
   writeAtomicFile(path, `${JSON.stringify(settings, null, 2)}\n`);
+}
+
+export function deleteReviewSettingsFile(repoRoot: string): boolean {
+  const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
+  if (!existsSync(path)) return false;
+  rmSync(path, { force: true });
+  return true;
 }
 
 export function reviewSettingsSource(
