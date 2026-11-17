@@ -430,6 +430,29 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("--config gate Update then tier cancel leaves the file untouched", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    const before = { reviewer: { thinking: "low" }, light: { thinking: "low" } };
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify(before));
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }] },
+      ui: {
+        select: async (title: string) => {
+          if (title.startsWith("Review setup - current:")) return "Update values";
+          // Cancel at the first tier model prompt: Update must not clobber.
+          return undefined;
+        },
+        confirm: async () => true,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("no-change");
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual(before);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("--config gate resets to inherit by deleting the file", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
