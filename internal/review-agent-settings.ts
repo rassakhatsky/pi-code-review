@@ -32,9 +32,19 @@ export type ReviewTierFileSettings = {
   thinking?: ReviewThinkingLevel;
 };
 
+export const REVIEW_FIX_LANDINGS = ["unstaged", "per-fix-commit"] as const;
+export type ReviewFixLanding = (typeof REVIEW_FIX_LANDINGS)[number];
+
+export type ReviewFixSettings = {
+  includeOptional?: boolean;
+  landing?: ReviewFixLanding;
+  autoFix?: boolean;
+};
+
 export type ReviewSettingsFile = {
   reviewer?: ReviewTierFileSettings;
   light?: ReviewTierFileSettings;
+  fix?: ReviewFixSettings;
 };
 
 export type ReviewSettingsSource = "env" | "repo" | "session";
@@ -110,6 +120,27 @@ function normalizeFileTierSettings(value: unknown): ReviewTierFileSettings | und
   return settings;
 }
 
+export function normalizeReviewFixLanding(value: unknown): ReviewFixLanding | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return (REVIEW_FIX_LANDINGS as readonly string[]).includes(trimmed)
+    ? trimmed as ReviewFixLanding
+    : undefined;
+}
+
+export function normalizeReviewFixSettings(value: unknown): ReviewFixSettings | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const settings: ReviewFixSettings = {};
+  if (typeof record.includeOptional === "boolean") settings.includeOptional = record.includeOptional;
+  const landing = normalizeReviewFixLanding(record.landing);
+  if (landing) settings.landing = landing;
+  if (typeof record.autoFix === "boolean") settings.autoFix = record.autoFix;
+  // Keep an explicit-but-empty fix as a marker like tier settings; callers
+  // treat missing keys as safe defaults (findings-only, unstaged, no auto-fix).
+  return settings;
+}
+
 export function readReviewSettingsFile(repoRoot: string): ReviewSettingsFile | undefined {
   return readReviewSettingsFileWithStatus(repoRoot).file;
 }
@@ -150,6 +181,32 @@ export function reviewTrackedModelWarning(
     return "Review settings file is tracked in git; its saved model pin is ignored. Untrack it to use a local model pin.";
   }
   return undefined;
+}
+
+export function reviewTrackedFixWarning(
+  tracking: ReviewSettingsTracking,
+  file: ReviewSettingsFile | undefined,
+): string | undefined {
+  if (!file?.fix || Object.keys(file.fix).length === 0) return undefined;
+  if (tracking.uncertain) {
+    const detail = tracking.reason ? ` (${tracking.reason})` : "";
+    return `Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved fix defaults.${detail}`;
+  }
+  if (tracking.tracked) {
+    return "Review settings file is tracked in git; its saved fix defaults are ignored. Untrack it to use local fix defaults.";
+  }
+  return undefined;
+}
+
+export function resolveReviewFixSettings(
+  file: ReviewSettingsFile | undefined,
+  tracking: ReviewSettingsTracking,
+): ReviewFixSettings | undefined {
+  if (!isTrustedReviewModel(tracking)) return undefined;
+  if (!file?.fix) return undefined;
+  const normalized = normalizeReviewFixSettings(file.fix);
+  if (!normalized || Object.keys(normalized).length === 0) return undefined;
+  return normalized;
 }
 
 export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<ReviewSettingsTracking> {
@@ -194,9 +251,11 @@ export function readReviewSettingsFileWithStatus(repoRoot: string): {
   const file: ReviewSettingsFile = {};
   const reviewer = normalizeFileTierSettings(record.reviewer);
   const light = normalizeFileTierSettings(record.light);
+  const fix = normalizeReviewFixSettings(record.fix);
   if (reviewer) file.reviewer = reviewer;
   if (light) file.light = light;
-  if (file.reviewer === undefined && file.light === undefined) return { status: "unreadable", raw };
+  if (fix) file.fix = fix;
+  if (file.reviewer === undefined && file.light === undefined && file.fix === undefined) return { status: "unreadable", raw };
   return { status: "ok", file, raw };
 }
 

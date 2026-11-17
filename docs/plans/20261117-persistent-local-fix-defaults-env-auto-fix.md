@@ -32,11 +32,11 @@ Ralphex task iteration with per-task commits. Each task lands green with its tes
 
 ### Task 1: Fix settings schema and persistence
 
-- [ ] Add `fix` tier to settings type with `includeOptional`, `landing`, `autoFix` plus normalize helpers that drop malformed values.
-- [ ] Extend read/write so existing reviewer/light files load unchanged and round-trip with fix keys.
-- [ ] Keep local-only handling: exclude entry plus tracked-copy ignore with warning for fix keys.
-- [ ] Tests: normalize table, read/write round-trip, tracked-ignore behavior for fix keys.
-- [ ] Run targeted settings tests green before next task.
+- [x] Add `fix` tier to settings type with `includeOptional`, `landing`, `autoFix` plus normalize helpers that drop malformed values.
+- [x] Extend read/write so existing reviewer/light files load unchanged and round-trip with fix keys.
+- [x] Keep local-only handling: exclude entry plus tracked-copy ignore with warning for fix keys.
+- [x] Tests: normalize table, read/write round-trip, tracked-ignore behavior for fix keys.
+- [x] Run targeted settings tests green before next task.
 
 ### Task 2: Fix-mode uses defaults
 
