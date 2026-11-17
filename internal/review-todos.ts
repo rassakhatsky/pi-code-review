@@ -93,6 +93,15 @@ export type ValidReviewTodoParams =
   | { action: "start" | "complete" | "skip"; id: string; detail?: string }
   | { action: "block"; id: string; detail: string };
 
+function isValidNonListReviewTodoParams(
+  params: ReviewTodoParams,
+): params is Exclude<ValidReviewTodoParams, { action: "list" }> {
+  if (params.action === "list") return false;
+  if (typeof params.id !== "string") return false;
+  if (params.action === "block") return typeof params.detail === "string";
+  return params.action === "start" || params.action === "complete" || params.action === "skip";
+}
+
 type ReviewAgentNameTuple = readonly [
   "code-reviewer",
   "code-simplifier",
@@ -355,8 +364,15 @@ export function applyReviewTodoAction(
     };
   }
 
+  if (!isValidNonListReviewTodoParams(params)) {
+    return {
+      state,
+      message: `Error: unknown action '${(params as { action?: unknown }).action}'.`,
+      error: "unknown action",
+    };
+  }
   // Narrowed past the handler boundary: id/detail requirements checked above.
-  return applyValidReviewTodoAction(state, params as Exclude<ValidReviewTodoParams, { action: "list" }>, index, now);
+  return applyValidReviewTodoAction(state, params, index, now);
 }
 
 function applyValidReviewTodoAction(
