@@ -1,4 +1,5 @@
 import { expect, test, describe } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -9,6 +10,7 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -42,6 +44,23 @@ import type {
 } from "./code-review-extension-harness.ts";
 
 describe("code review extension foreground lifecycle", () => {
+  const REVIEW_ENV_KEYS = ["PI_REVIEW_MODEL", "PI_REVIEW_THINKING", "PI_REVIEW_MODEL_REVIEWER", "PI_REVIEW_MODEL_LIGHT", "PI_REVIEW_THINKING_REVIEWER", "PI_REVIEW_THINKING_LIGHT"] as const;
+
+  function saveReviewEnv(): Record<string, string | undefined> {
+    const saved: Record<string, string | undefined> = {};
+    for (const key of REVIEW_ENV_KEYS) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    return saved;
+  }
+
+  function restoreReviewEnv(saved: Record<string, string | undefined>): void {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
   test("runs the review in the foreground and finalizes after the matching prompt turn", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
@@ -413,8 +432,8 @@ describe("code review extension foreground lifecycle", () => {
         changedFiles: ["b.txt"],
       };
       const bridgePath = join(agentDir, "review-git-scope-guard.ts");
-      const expectedAgentFiles = Array.from({ length: 7 }, (_, index) =>
-        `pcr-${generationKey.slice(0, 32)}-${index + 1}.md`,
+      const expectedAgentFiles = REVIEWER_CHECKLIST_IDS.map((name, index) =>
+        `pcr-${generationKey.slice(0, 32)}-${index + 1}-${name}.md`,
       );
 
       expect(state.scope).toEqual(expectedScope);
@@ -470,25 +489,42 @@ describe("code review extension foreground lifecycle", () => {
       if (!state?.generation) throw new Error("The review state did not retain its generation.");
       const generationKey = createHash("sha256").update(state.generation).digest("hex");
       const agentDir = join(repoRoot, ".pi/agents/pi-code-review", generationKey);
-      const content = (index: number) =>
-        readFileSync(join(agentDir, `pcr-${generationKey.slice(0, 32)}-${index}.md`), "utf8");
+      const runtimeFile = (name: (typeof REVIEWER_CHECKLIST_IDS)[number]) =>
+        `pcr-${generationKey.slice(0, 32)}-${REVIEWER_CHECKLIST_IDS.indexOf(name) + 1}-${name}.md`;
+      const content = (name: (typeof REVIEWER_CHECKLIST_IDS)[number]) =>
+        readFileSync(join(agentDir, runtimeFile(name)), "utf8");
 
-      for (const index of [1, 5, 6, 7]) {
-        expect(content(index)).toContain('model: "reviewer-model"');
-        expect(content(index)).toContain('thinking: "xhigh"');
+      for (const name of ["code-reviewer", "silent-failure-hunter", "type-design-analyzer", "scale-lean-reviewer"] as const) {
+        expect(content(name)).toContain('model: "reviewer-model"');
+        expect(content(name)).toContain('thinking: "xhigh"');
       }
-      for (const index of [2, 3, 4]) {
-        expect(content(index)).toContain('model: "light-model"');
-        expect(content(index)).toContain('thinking: "minimal"');
+      for (const name of ["code-simplifier", "comment-analyzer", "pr-test-analyzer"] as const) {
+        expect(content(name)).toContain('model: "light-model"');
+        expect(content(name)).toContain('thinking: "minimal"');
       }
 
       await finishReviewTurn(harness, context);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
+  });
+
+  test("names runtime agents with their checklist slug so swaps are self-evident", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+
+    const state = harness.appendedStates.at(-1);
+    if (!state?.generation) throw new Error("The review state did not retain its generation.");
+    const generationKey = createHash("sha256").update(state.generation).digest("hex");
+    const prefix = `pcr-${generationKey.slice(0, 32)}`;
+    const input = reviewWorkflowInput(context);
+    for (const [index, name] of REVIEWER_CHECKLIST_IDS.entries()) {
+      expect(input.args.runtimeAgents[name]).toBe(`${prefix}-${index + 1}-${name}`);
+    }
+
+    await finishReviewTurn(harness, context);
   });
 
   test("asks once on first run, saves per repo, and stays silent afterwards", async () => {
@@ -507,7 +543,7 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      const selectAnswers: Array<string | undefined> = ["Follow session (/thinking)"];
+      const selectAnswers: Array<string | undefined> = ["inherit", "Follow session (/thinking)"];
       let selectCalls = 0;
       context.ui.select = async () => {
         selectCalls += 1;
@@ -516,15 +552,15 @@ describe("code review extension foreground lifecycle", () => {
       context.ui.confirm = async () => true;
       await startReviewTurn(harness, "code-review", "", context);
 
-      expect(selectCalls).toBe(1);
+      expect(selectCalls).toBe(2);
       const settingsPath = join(repoRoot, ".pi", "code-review-settings.json");
       expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
         reviewer: {},
         light: {},
       });
-      // No model is prompted for or saved; routing falls back to session.
+      // inherit keeps the session model and follow-session keeps thinking: nothing pinned.
       expect(harness.notifications.some(({ message }) =>
-        message.includes("Review models (the session): all lenses inherit / off."),
+        message.includes("Review models (.pi/code-review-settings.json): all lenses inherit / off."),
       )).toBe(true);
       const gitDir = runGit(repoRoot, "rev-parse", "--git-dir");
       expect(readFileSync(join(repoRoot, gitDir, "info", "exclude"), "utf8"))
@@ -543,10 +579,7 @@ describe("code review extension foreground lifecycle", () => {
       await startReviewTurn(secondHarness, "code-review", "", secondContext);
       await finishReviewTurn(secondHarness, secondContext);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
@@ -566,7 +599,7 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      const selectAnswers: Array<string | undefined> = ["low"];
+      const selectAnswers: Array<string | undefined> = ["inherit", "low"];
       let selectCalls = 0;
       context.ui.select = async () => {
         selectCalls += 1;
@@ -577,21 +610,18 @@ describe("code review extension foreground lifecycle", () => {
       };
       await startReviewTurn(harness, "code-review", "--only code-simplifier", context);
 
-      expect(selectCalls).toBe(1);
+      expect(selectCalls).toBe(2);
       const settingsPath = join(repoRoot, ".pi", "code-review-settings.json");
       expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
         light: { thinking: "low" },
       });
-      // Only `thinking:` is saved; the model always resolves from env or session.
+      // Model inherits the session; only `thinking:` is pinned by this answer.
       expect(harness.notifications.some(({ message }) =>
         message.includes("Review models (.pi/code-review-settings.json): reviewer inherit / off, light inherit / low."),
       )).toBe(true);
       await finishReviewTurn(harness, context);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
@@ -652,10 +682,7 @@ describe("code review extension foreground lifecycle", () => {
       )).toBe(true);
       await finishReviewTurn(harness, context);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
@@ -685,10 +712,7 @@ describe("code review extension foreground lifecycle", () => {
       )).toBe(true);
       await finishReviewTurn(harness, context);
     } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      restoreReviewEnv(saved);
     }
   });
 
@@ -3197,6 +3221,55 @@ describe("code review extension foreground lifecycle", () => {
     expect(details).toContain("Partial review_diff coverage");
   });
 
+  test("review_todo rejects diff and validate completion while a diff tail is unfetched", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeFileSync(join(repoRoot, "big.txt"), `${"x".repeat(72)}\n`.repeat(1000));
+    runGit(repoRoot, "add", "big.txt");
+    runGit(repoRoot, "commit", "-m", "big");
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const reviewDiff = harness.tools.get("review_diff");
+    if (!reviewDiff) throw new Error("review_diff was not registered.");
+    const reviewTodo = harness.tools.get("review_todo");
+    if (!reviewTodo) throw new Error("review_todo was not registered.");
+    const head = await reviewDiff.execute("tool-call", { path: "big.txt" }, undefined, undefined, context) as { details?: { truncated?: boolean; nextOffset?: number } };
+    expect(head.details?.truncated).toBe(true);
+
+    const blockedDiff = await reviewTodo.execute("tool-call", { action: "complete", id: "diff" }, undefined, undefined, context) as { content: Array<{ text: string }>; details: { error?: string } };
+    expect(blockedDiff.details.error).toContain("Partial review_diff coverage");
+    expect(blockedDiff.content[0]?.text).toContain("big.txt");
+    const blockedValidate = await reviewTodo.execute("tool-call", { action: "complete", id: "validate" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(blockedValidate.details.error).toContain("Partial review_diff coverage");
+    const blockedSkip = await reviewTodo.execute("tool-call", { action: "skip", id: "diff" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(blockedSkip.details.error).toContain("Partial review_diff coverage");
+    const blockedReport = await reviewTodo.execute("tool-call", { action: "complete", id: "report" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(blockedReport.details.error).toContain("Partial review_diff coverage");
+    const blockedSkipValidate = await reviewTodo.execute("tool-call", { action: "skip", id: "validate" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(blockedSkipValidate.details.error).toContain("Partial review_diff coverage");
+    const blockedSkipReport = await reviewTodo.execute("tool-call", { action: "skip", id: "report" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(blockedSkipReport.details.error).toContain("Partial review_diff coverage");
+    // Non-guarded ids must still succeed while a tail is unfetched; otherwise
+    // an over-broad guard would block unrelated todos without test failure.
+    const unrelated = await reviewTodo.execute("tool-call", { action: "complete", id: "checks" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(unrelated.details.error).toBeUndefined();
+
+    let offset = head.details?.nextOffset;
+    for (let i = 0; i < 5 && offset !== undefined; i++) {
+      const page = await reviewDiff.execute("tool-call", { path: "big.txt", offset }, undefined, undefined, context) as { details?: { truncated?: boolean; nextOffset?: number } };
+      if (!page.details?.truncated) {
+        offset = undefined;
+        break;
+      }
+      offset = page.details.nextOffset;
+    }
+    expect(offset).toBeUndefined();
+
+    const done = await reviewTodo.execute("tool-call", { action: "complete", id: "diff" }, undefined, undefined, context) as { details: { error?: string } };
+    expect(done.details.error).toBeUndefined();
+  });
+
   test("retries failed terminal persistence during session shutdown", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
@@ -3212,5 +3285,336 @@ describe("code review extension foreground lifecycle", () => {
       detail: expect.stringContaining("session shutdown"),
     });
     expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("--config shows routing, re-runs setup, and never starts a review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = saveReviewEnv();
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      const answers: Array<string | undefined> = ["inherit", "Follow session (/thinking)"];
+      context.ui.select = async () => answers.shift();
+      context.ui.confirm = async () => true;
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+      await command.handler("--config", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.appendedStates).toHaveLength(0);
+      const infos = harness.notifications.filter(({ message }) => message.includes("Review models ("));
+      expect(infos).toHaveLength(2);
+      expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(true);
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
+  test("--config reports no-op instead of a second dump when setup is cancelled", async () => {    const { repoRoot } = createReviewRepository();
+    const saved = saveReviewEnv();
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async () => undefined;
+      context.ui.confirm = async () => true;
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+      await command.handler("--config", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+      expect(harness.notifications.some(({ message }) => message.includes("made no changes"))).toBe(true);
+      expect(harness.notifications.filter(({ message }) => message.includes("Review models (")).length).toBe(1);
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
+  test("--config with env-pinned tiers skips prompts and never starts a review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = saveReviewEnv();
+    process.env.PI_REVIEW_MODEL = "env/model";
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      let prompts = 0;
+      context.ui.select = async () => { prompts++; return undefined; };
+      context.ui.confirm = async () => true;
+      const command = harness.commands.get("code-review");
+      if (!command) throw new Error("code-review was not registered.");
+      await command.handler("--config", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.appendedStates).toHaveLength(0);
+      expect(prompts).toBe(0);
+      expect(harness.notifications.some(({ message }) => message.includes("Review models (environment)"))).toBe(true);
+      expect(harness.notifications.some(({ message }) => message.includes("Env overrides file for:"))).toBe(true);
+      expect(harness.notifications.some(({ message }) => message.includes("made no changes"))).toBe(true);
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
+  test("--config errors outside a git working tree and in headless mode", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const outside = mkdtempSync(join(testRoot, "review-nogit-"));
+    const outsideContext = createReviewContext(outside, harness);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--config", outsideContext);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("Not a git repository"))).toBe(true);
+
+    const headlessHarness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const headlessContext = createReviewContext(repoRoot, headlessHarness);
+    (headlessContext as unknown as { hasUI?: boolean }).hasUI = false;
+    await headlessHarness.commands.get("code-review")!.handler("--config", headlessContext);
+    expect(headlessHarness.sentMessages).toHaveLength(0);
+    expect(headlessHarness.notifications.some(({ message }) => message.includes("needs interactive UI"))).toBe(true);
+    // Headless still dumps current routing; deleting the second notify must fail.
+    expect(headlessHarness.notifications.some(({ message }) => message.includes("Review models ("))).toBe(true);
+  });
+
+  test("--config reports git access failure without starting a review", async () => {
+    // Deleted cwd makes resolveRepoRootAsync reject (not return undefined),
+    // so the handler must notify the access error instead of misreporting outside-a-repo.
+    const outside = mkdtempSync(join(testRoot, "review-deleted-cwd-"));
+    rmSync(outside, { recursive: true, force: true });
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(outside, harness);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--config", context);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.appendedStates).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("Could not verify git repository"))).toBe(true);
+    expect(harness.notifications.some(({ message }) => message.includes("Not a git repository"))).toBe(false);
+  });
+
+  test("--config with tracked file warns and re-prompts without honoring pin", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = saveReviewEnv();
+    try {
+      mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+      writeFileSync(
+        join(repoRoot, ".pi", "code-review-settings.json"),
+        JSON.stringify({ reviewer: { model: "repo/pinned-model", thinking: "low" }, light: {} }),
+      );
+      runGit(repoRoot, "add", "-f", ".pi/code-review-settings.json");
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      const answers: Array<string | undefined> = ["inherit", "Follow session (/thinking)"];
+      context.ui.select = async () => answers.shift();
+      context.ui.confirm = async () => true;
+      await harness.commands.get("code-review")!.handler("--config", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.appendedStates).toHaveLength(0);
+      expect(harness.notifications.some(({ message }) => message.includes("tracked in git"))).toBe(true);
+      expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
+        reviewer: {},
+        light: {},
+      });
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
+  test("warns and ignores tracked model pin during review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = saveReviewEnv();
+    try {
+      mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+      writeFileSync(
+        join(repoRoot, ".pi", "code-review-settings.json"),
+        JSON.stringify({ reviewer: { model: "repo/pinned-model", thinking: "low" }, light: {} }),
+      );
+      runGit(repoRoot, "add", "-f", ".pi/code-review-settings.json");
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async () => {
+        throw new Error("Setup must not prompt when repo settings exist.");
+      };
+      context.ui.confirm = async () => {
+        throw new Error("Setup must not prompt when repo settings exist.");
+      };
+      await startReviewTurn(harness, "code-review", "", context);
+      expect(harness.notifications.some(({ message }) => message.includes("tracked in git"))).toBe(true);
+      expect(harness.notifications.some(({ message }) => message.includes("Review models (") && message.includes("tracked in git"))).toBe(true);
+      const state = harness.appendedStates.at(-1);
+      if (!state?.generation) throw new Error("The review state did not retain its generation.");
+      const generationKey = createHash("sha256").update(state.generation).digest("hex");
+      const agentDir = join(repoRoot, ".pi/agents/pi-code-review", generationKey);
+      const reviewerFile = `pcr-${generationKey.slice(0, 32)}-${REVIEWER_CHECKLIST_IDS.indexOf("code-reviewer") + 1}-code-reviewer.md`;
+      const reviewerContent = readFileSync(join(agentDir, reviewerFile), "utf8");
+      expect(reviewerContent).toContain('model: "inherit"');
+      expect(reviewerContent).toContain('thinking: "low"');
+      expect(reviewerContent).not.toContain("repo/pinned-model");
+      await finishReviewTurn(harness, context);
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
+  test("warns and ignores model pin when tracking is uncertain", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = saveReviewEnv();
+    const origPath = process.env.PATH ?? "";
+    const fakeBin = mkdtempSync(join(testRoot, "review-fakebin-"));
+    try {
+      mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+      writeFileSync(
+        join(repoRoot, ".pi", "code-review-settings.json"),
+        JSON.stringify({ reviewer: { model: "repo/pinned-model", thinking: "low" }, light: {} }),
+      );
+      const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim().split("\n").at(-1)!;
+      writeFileSync(
+        join(fakeBin, "git"),
+        `#!/bin/sh\ncase "$*" in\n*ls-files*) echo "fatal: simulated tracking failure" >&2; exit 128;;\n*) exec "${realGit}" "$@";;\nesac\n`,
+      );
+      chmodSync(join(fakeBin, "git"), 0o755);
+      process.env.PATH = `${fakeBin}:${origPath}`;
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async () => {
+        throw new Error("Setup must not prompt when repo settings exist.");
+      };
+      context.ui.confirm = async () => {
+        throw new Error("Setup must not prompt when repo settings exist.");
+      };
+      await startReviewTurn(harness, "code-review", "", context);
+      expect(harness.notifications.some(({ message }) => message.includes("Could not verify whether"))).toBe(true);
+      const state = harness.appendedStates.at(-1);
+      if (!state?.generation) throw new Error("The review state did not retain its generation.");
+      const generationKey = createHash("sha256").update(state.generation).digest("hex");
+      const agentDir = join(repoRoot, ".pi/agents/pi-code-review", generationKey);
+      const reviewerFile = `pcr-${generationKey.slice(0, 32)}-${REVIEWER_CHECKLIST_IDS.indexOf("code-reviewer") + 1}-code-reviewer.md`;
+      const reviewerContent = readFileSync(join(agentDir, reviewerFile), "utf8");
+      expect(reviewerContent).toContain('model: "inherit"');
+      expect(reviewerContent).toContain('thinking: "low"');
+      expect(reviewerContent).not.toContain("repo/pinned-model");
+      await finishReviewTurn(harness, context);
+    } finally {
+      process.env.PATH = origPath;
+      rmSync(fakeBin, { recursive: true, force: true });
+      restoreReviewEnv(saved);
+    }
+  });
+
+  test("tracked thinking-only file stays silent and keeps thinking", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = saveReviewEnv();
+    try {
+      mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+      writeFileSync(
+        join(repoRoot, ".pi", "code-review-settings.json"),
+        JSON.stringify({ reviewer: { thinking: "low" }, light: {} }),
+      );
+      runGit(repoRoot, "add", "-f", ".pi/code-review-settings.json");
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async () => {
+        throw new Error("Setup must not prompt when repo thinking exists.");
+      };
+      context.ui.confirm = async () => {
+        throw new Error("Setup must not prompt when repo thinking exists.");
+      };
+      await startReviewTurn(harness, "code-review", "", context);
+      expect(harness.notifications.some(({ message }) => message.includes("tracked in git"))).toBe(false);
+      expect(harness.notifications.some(({ message }) => message.includes("Could not verify whether"))).toBe(false);
+      const state = harness.appendedStates.at(-1);
+      if (!state?.generation) throw new Error("The review state did not retain its generation.");
+      const generationKey = createHash("sha256").update(state.generation).digest("hex");
+      const agentDir = join(repoRoot, ".pi/agents/pi-code-review", generationKey);
+      const reviewerFile = `pcr-${generationKey.slice(0, 32)}-${REVIEWER_CHECKLIST_IDS.indexOf("code-reviewer") + 1}-code-reviewer.md`;
+      const reviewerContent = readFileSync(join(agentDir, reviewerFile), "utf8");
+      expect(reviewerContent).toContain('thinking: "low"');
+      await finishReviewTurn(harness, context);
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
+  test("--config save-error shows single notice without second dump", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = saveReviewEnv();
+    try {
+      writeFileSync(join(repoRoot, ".pi"), "blocking file");
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async () => "inherit";
+      context.ui.confirm = async () => false;
+      await harness.commands.get("code-review")!.handler("--config", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.appendedStates).toHaveLength(0);
+      expect(harness.notifications.some(({ message }) => message.includes("Unable to save review model settings"))).toBe(true);
+      expect(harness.notifications.filter(({ message }) => message.includes("Review models ("))).toHaveLength(1);
+      expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
+  test("normal review warns and proceeds when settings cannot be saved", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = saveReviewEnv();
+    try {
+      writeFileSync(join(repoRoot, ".pi"), "blocking file");
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async (title: string) =>
+        title.includes("model") ? "inherit" : "Follow session (/thinking)";
+      context.ui.confirm = async () => false;
+      await startReviewTurn(harness, "code-review", "", context);
+      expect(harness.notifications.some(({ message }) => message.includes("Review proceeds on previous config"))).toBe(true);
+      expect(harness.sentMessages).toHaveLength(1);
+      await finishReviewTurn(harness, context);
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
+  test("warns when git exclude cannot be updated during review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = saveReviewEnv();
+    process.env.PI_REVIEW_MODEL = "env/model";
+    try {
+      const gitDir = runGit(repoRoot, "rev-parse", "--git-dir");
+      const excludePath = join(repoRoot, gitDir, "info", "exclude");
+      const target = join(repoRoot, "exclude-target");
+      writeFileSync(target, "target\n");
+      rmSync(excludePath, { force: true });
+      symlinkSync(target, excludePath);
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      await startReviewTurn(harness, "code-review", "", context);
+      // shortcut: symlinked info/exclude forces ensureGitExcludeAsync false, so review must warn local-only is at risk.
+      expect(harness.notifications.some(({ message }) => message.includes("Unable to update git exclude"))).toBe(true);
+      await finishReviewTurn(harness, context);
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
+  test("warns when git exclude cannot be updated during feedback", async () => {
+    const { repoRoot } = createReviewRepository();
+    const gitDir = runGit(repoRoot, "rev-parse", "--git-dir");
+    const excludePath = join(repoRoot, gitDir, "info", "exclude");
+    const target = join(repoRoot, "exclude-target");
+    writeFileSync(target, "target\n");
+    rmSync(excludePath, { force: true });
+    symlinkSync(target, excludePath);
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const command = harness.commands.get("code-review-feedback");
+    if (!command) throw new Error("code-review-feedback was not registered.");
+    await command.handler("code-reviewer fixed", context);
+    expect(harness.notifications.some(({ message }) => message.includes("Unable to update git exclude"))).toBe(true);
   });
 });
