@@ -212,7 +212,8 @@ async function promptForReviewThinking(
   const picked = await ctx.ui.select(title, followAvailable ? [FOLLOW_SESSION_THINKING_LABEL, ...ordered] : [...ordered]);
   if (picked === undefined) return undefined;
   if (picked === FOLLOW_SESSION_THINKING_LABEL) return "follow";
-  return normalizeReviewThinking(picked);
+  // An unrecognized pick collapses to follow-session instead of cancelling setup.
+  return normalizeReviewThinking(picked) ?? "follow";
 }
 
 export async function ensureReviewModelSetup(
@@ -345,14 +346,15 @@ export async function ensureReviewModelSetup(
   // unsupported pair if the session model is plain (off-only). Setup only
   // knows the session thinking here, not the session model, so re-prompt
   // conservatively. Follow and explicit off stay safe and never re-prompt.
-  // Tracking is irrelevant here (no model pin), so this runs even for
-  // tracked files whose thinking still applies.
+  // Only files we own are healed: tracked or uncertain copies stay silent
+  // (their pins resolve as ignored with a separate warning while their
+  // thinking still applies), so a committed file is never rewritten here.
   if (existing && ctx.hasUI && normalizeReviewThinking(currentThinking) === "off") {
     const inheritUnsupported = tiers.filter((tier) => {
       if (reviewTierCoveredByEnv(env, tier) || missing.includes(tier)) return false;
+      if (!trustedModel) return false;
       const savedModel = existing[tier]?.model?.trim() ?? "";
-      // Tracked pins are ignored at resolve time, so treat them as inherit here.
-      if (trustedModel && savedModel && savedModel !== REVIEW_MODEL_INHERIT_ID) return false;
+      if (savedModel && savedModel !== REVIEW_MODEL_INHERIT_ID) return false;
       const savedThinking = existing[tier]?.thinking;
       return !!savedThinking && savedThinking !== "off" && !invalidSet.has(tier);
     });
@@ -392,7 +394,9 @@ export async function ensureReviewModelSetup(
     const promptLevels = promptLevelsForValidated(validated, currentThinking);
     const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking, promptLevels);
     if (thinking === undefined) return false;
-    if (thinking !== "follow" && !promptLevels.includes(thinking)) {
+    // shortcut: the offered levels are advisory for inherit (the session
+    // model is unknown), so only a real pin is held to them.
+    if (thinking !== "follow" && validated.kind === "valid" && !promptLevels.includes(thinking)) {
       ctx.ui.notify(`Review thinking level "${thinking}" is not supported by the chosen model; setup made no changes for ${tier}.`, "warning");
       return false;
     }
@@ -416,7 +420,8 @@ export async function ensureReviewModelSetup(
       const sharedLevels = promptLevelsForValidated(validated, currentThinking);
       const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, sharedLevels);
       if (thinking === undefined) return "no-change";
-      if (thinking !== "follow" && !sharedLevels.includes(thinking)) {
+      // shortcut: see askTier guard; inherit picks are advisory, pins are held.
+      if (thinking !== "follow" && validated.kind === "valid" && !sharedLevels.includes(thinking)) {
         ctx.ui.notify(`Review thinking level "${thinking}" is not supported by the chosen model; setup made no changes.`, "warning");
         return "no-change";
       }

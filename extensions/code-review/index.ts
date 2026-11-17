@@ -8,9 +8,11 @@ import {
   statSync,
 } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   ensureReviewAgentDirectory,
+  isReviewAgentSymlinkRefusal,
   sweepReviewAgentTempFiles,
   writeReviewAgentAssetIfChanged,
 } from "../../internal/review-agent-assets.js";
@@ -281,8 +283,25 @@ async function ensureProjectReviewAgents(
 ): Promise<{ repoRoot: string; agentDir: string }> {
   const repoRoot = reviewScope.repoRoot;
   const { generationKey, agents } = reviewGenerationAssets(generation);
-  const agentDir = join(repoRoot, GENERATED_AGENT_DIR, generationKey);
-  ensureReviewAgentDirectory(repoRoot, agentDir);
+  // A blocked `.pi` (a regular file in its place, permissions) must not
+  // kill the review: stage the private agent files in tmp instead, since
+  // the settings-save failure already warned. Symlink refusals stay fatal
+  // and never fall back, so linked paths are never written through.
+  let agentDir = join(repoRoot, GENERATED_AGENT_DIR, generationKey);
+  try {
+    ensureReviewAgentDirectory(repoRoot, agentDir);
+  } catch (error) {
+    if (isReviewAgentSymlinkRefusal(error)) throw error;
+    const fallbackBase = join(tmpdir(), "pi-code-review-fallback-agents");
+    ensureReviewAgentDirectory(tmpdir(), fallbackBase);
+    agentDir = join(fallbackBase, generationKey);
+    ensureReviewAgentDirectory(fallbackBase, agentDir);
+    const detail = error instanceof Error ? error.message : String(error);
+    ctx.ui.notify(
+      `Unable to stage review agent files under ${GENERATED_AGENT_DIR} (${detail}); using a temporary directory instead.`,
+      "warning",
+    );
+  }
   const currentThinking = currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking);
   const settingsFile = readReviewSettingsFile(repoRoot);
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);

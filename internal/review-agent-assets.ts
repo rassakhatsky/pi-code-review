@@ -51,8 +51,11 @@ export function ensureReviewAgentDirectory(repoRoot: string, agentDir: string, d
       }
       entry = lstatFn(current);
     }
-    if (entry.isSymbolicLink() || !entry.isDirectory()) {
-      throw new Error(`Refusing to use symlinked or non-directory review agent path: ${current}`);
+    if (entry.isSymbolicLink()) {
+      throw new Error(`Refusing to use symlinked review agent path: ${current}`);
+    }
+    if (!entry.isDirectory()) {
+      throw new Error(`Refusing to use non-directory review agent path: ${current}`);
     }
   }
 
@@ -63,9 +66,19 @@ export function ensureReviewAgentDirectory(repoRoot: string, agentDir: string, d
 
 export function assertReviewAgentDir(agentDir: string): void {
   const entry = lstatSync(agentDir);
-  if (entry.isSymbolicLink() || !entry.isDirectory()) {
-    throw new Error(`Refusing to use symlinked or non-directory review agent path: ${agentDir}`);
+  if (entry.isSymbolicLink()) {
+    throw new Error(`Refusing to use symlinked review agent path: ${agentDir}`);
   }
+  if (!entry.isDirectory()) {
+    throw new Error(`Refusing to use non-directory review agent path: ${agentDir}`);
+  }
+}
+
+// Symlink refusals stay fatal everywhere: a link in the staging path could
+// redirect writes outside the repo. Any other staging failure (a blocking
+// file, permissions) may degrade to a temp fallback instead of killing the review.
+export function isReviewAgentSymlinkRefusal(error: unknown): boolean {
+  return error instanceof Error && error.message.includes("symlinked review agent");
 }
 
 export function writeReviewAgentAssetIfChanged(agentDir: string, filename: string, content: string) {
