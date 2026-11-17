@@ -14,7 +14,7 @@ export const REVIEW_COMMAND_OPTIONS = [
   { flag: "--reviewer", help: "Append compact per-issue comments for the PR author (location, issue, how to check; fix line only when self-contained)" },
   { flag: "--pr <n>", help: "Add PR #n title/body as author-intent context (uses gh)" },
   { flag: "--fix", help: "Apply fixes from the last completed review; run alone" },
-  { flag: "--config", help: "Show current model configuration and re-run setup" },
+  { flag: "--config", help: "Show current model configuration and offer Keep / Update / Reset" },
   { flag: "--help", help: "Show this help" },
 ] as const;
 

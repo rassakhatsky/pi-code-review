@@ -66,27 +66,22 @@ const MAX_TUI_DETAIL_CHARS = 500;
 
 const REVIEW_TODO_ID = Type.String({ minLength: 1, maxLength: 64 });
 const REVIEW_TODO_DETAIL = Type.String({ maxLength: 500 });
-const REVIEW_TODO_NON_BLOCK_ACTION = Type.Union([
-  Type.Literal("start"),
-  Type.Literal("complete"),
-  Type.Literal("skip"),
-]);
 
-export const REVIEW_TODO_PARAMS = Type.Union([
-  Type.Object({
-    action: Type.Literal("list"),
-  }),
-  Type.Object({
-    action: REVIEW_TODO_NON_BLOCK_ACTION,
-    id: REVIEW_TODO_ID,
-    detail: Type.Optional(REVIEW_TODO_DETAIL),
-  }),
-  Type.Object({
-    action: Type.Literal("block"),
-    id: REVIEW_TODO_ID,
-    detail: Type.String({ minLength: 1, maxLength: 500, pattern: "\\S" }),
-  }),
-]);
+// Single object schema: Gemini/Copilot rejects root-level anyOf, so per-action
+// id/detail requirements are enforced at runtime in applyReviewTodoAction.
+// The block detail keeps no pattern constraint (whitespace is rejected at
+// runtime) to stay within the Copilot-to-Gemini translator subset.
+export const REVIEW_TODO_PARAMS = Type.Object({
+  action: Type.Union([
+    Type.Literal("list"),
+    Type.Literal("start"),
+    Type.Literal("complete"),
+    Type.Literal("skip"),
+    Type.Literal("block"),
+  ]),
+  id: Type.Optional(REVIEW_TODO_ID),
+  detail: Type.Optional(REVIEW_TODO_DETAIL),
+});
 
 export type ReviewTodoParams = Static<typeof REVIEW_TODO_PARAMS>;
 

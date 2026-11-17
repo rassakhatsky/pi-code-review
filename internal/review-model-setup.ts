@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import {
+  deleteReviewSettingsFile,
   findInvalidReviewFileModel,
   findInvalidReviewFileThinking,
   getReviewSettingsTrackingAsync,
@@ -25,7 +26,7 @@ const FOLLOW_SESSION_THINKING_LABEL = "Follow session (/thinking)";
 
 export const REVIEW_MODEL_INHERIT_ID = "inherit";
 
-export type ReviewModelSetupResult = "saved" | "no-change" | "save-error";
+export type ReviewModelSetupResult = "saved" | "reset" | "kept" | "no-change" | "save-error";
 
 // Minimal structural view of a catalogue entry: only what setup needs to
 // offer models and their supported thinking levels.
@@ -251,6 +252,34 @@ export async function ensureReviewModelSetup(
   const trackingWarning = reviewTrackedModelWarning(tracking, existing);
   if (trackingWarning && ctx.hasUI) {
     ctx.ui.notify(trackingWarning, "warning");
+  }
+  // --config with a readable file offers Keep / Update / Reset first so a
+  // re-run never clobbers a good config and reset (delete file) restores
+  // session-follow without hand-deleting. Missing keys already resolve to
+  // the session via resolveReviewAgentSettings, so reset just deletes.
+  if (forceReprompt && ctx.hasUI && settingsStatus.status === "ok" && existing) {
+    if (tiers.some((tier) => !reviewTierCoveredByEnv(env, tier))) {
+      const summarize = (tier: ReviewAgentTier): string =>
+        `${tier} ${existing[tier]?.model ?? "inherit"} / ${existing[tier]?.thinking ?? "follow-session"}`;
+      const choice = await ctx.ui.select(
+        `Review setup - current: ${tiers.map(summarize).join(", ")} (missing keys follow the session)`,
+        ["Keep current", "Update values", "Reset to inherit (delete file)"],
+      );
+      if (choice === undefined) return "no-change";
+      if (choice === "Keep current") return "kept";
+      if (choice === "Reset to inherit (delete file)") {
+        try {
+          deleteReviewSettingsFile(repoRoot);
+        } catch (error) {
+          ctx.ui.notify(
+            `Unable to reset review model settings: ${error instanceof Error ? error.message : String(error)}`,
+            "warning",
+          );
+          return "save-error";
+        }
+        return "reset";
+      }
+    }
   }
   // A tier with an unrecognized saved thinking or model level counts as missing so
   // setup re-prompts and overwrites it instead of warning forever.

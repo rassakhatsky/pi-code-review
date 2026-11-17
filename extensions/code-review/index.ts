@@ -1394,6 +1394,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(await formatReviewCurrentConfig(configRoot, configThinking), "info");
           const setupResult = await ensureReviewModelSetup(ctx, configRoot, ["reviewer", "light"], configThinking, true);
           if (setupResult === "save-error") return;
+          if (setupResult === "kept") {
+            ctx.ui.notify("Review model setup kept the current configuration.", "info");
+            return;
+          }
+          if (setupResult === "reset") {
+            ctx.ui.notify("Review model settings reset - now following the session model and thinking level.", "info");
+            ctx.ui.notify(await formatReviewCurrentConfig(configRoot, configThinking), "info");
+            return;
+          }
           if (setupResult === "no-change") {
             ctx.ui.notify("Review model setup made no changes (cancelled, headless, or environment-pinned).", "warning");
             return;
