@@ -335,10 +335,12 @@ export async function ensureReviewModelSetup(
     }
   }
   // Heal inherit plus explicit non-off thinking when the session is off:
-  // inherit uses the session model, so a saved high/low with a plain
-  // (off-only) session would resolve to an unsupported pair. Follow and
-  // explicit off stay safe and never re-prompt. Tracking is irrelevant here
-  // (no model pin), so this runs even for tracked files whose thinking still applies.
+  // inherit uses the session model, so a saved high/low may resolve to an
+  // unsupported pair if the session model is plain (off-only). Setup only
+  // knows the session thinking here, not the session model, so re-prompt
+  // conservatively. Follow and explicit off stay safe and never re-prompt.
+  // Tracking is irrelevant here (no model pin), so this runs even for
+  // tracked files whose thinking still applies.
   if (existing && ctx.hasUI && normalizeReviewThinking(currentThinking) === "off") {
     const inheritUnsupported = tiers.filter((tier) => {
       if (reviewTierCoveredByEnv(env, tier) || missing.includes(tier)) return false;
@@ -378,7 +380,8 @@ export async function ensureReviewModelSetup(
     warnIfDegraded(ctx, model, resolvedModel);
     // shortcut: inherit uses the session model, so an explicit non-off pin
     // risks a future plain session (off-only). When the session is already
-    // off, offer follow/off only instead of saving another unsupported pair.
+    // off, offer follow/off only instead of saving another potentially
+    // unsupported pair (session model capability is unknown here).
     const promptLevels = promptLevelsForValidated(validated, currentThinking);
     const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking, promptLevels);
     if (thinking === undefined) return false;
