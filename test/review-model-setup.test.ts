@@ -337,6 +337,7 @@ describe("review model setup", () => {
       ui: {
         select: async (title: string) => {
           prompts++;
+          if (title.startsWith("Review setup - current:")) return "Update values";
           return title.includes("model") ? "acme/strong" : "high";
         },
         confirm: async () => true,

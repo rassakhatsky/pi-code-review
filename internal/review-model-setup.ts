@@ -267,6 +267,9 @@ export async function ensureReviewModelSetup(
       );
       if (choice === undefined) return "no-change";
       if (choice === "Keep current") return "kept";
+      // Unknown results return no-change instead of Update so an unexpected
+      // select value can never clobber a good config.
+      if (choice !== "Update values" && choice !== "Reset to inherit (delete file)") return "no-change";
       if (choice === "Reset to inherit (delete file)") {
         try {
           deleteReviewSettingsFile(repoRoot);
