@@ -367,7 +367,7 @@ export function applyReviewTodoAction(
   if (!isValidNonListReviewTodoParams(params)) {
     return {
       state,
-      message: `Error: unknown action '${(params as { action?: unknown }).action}'.`,
+      message: `Error: unknown action '${String((params as { action?: unknown }).action)}'.`,
       error: "unknown action",
     };
   }
