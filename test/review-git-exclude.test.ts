@@ -61,8 +61,8 @@ describe("review git exclude", () => {
     rmSync(excludePath, { force: true });
     symlinkSync(target, excludePath);
 
-    await ensureGitExcludeAsync(repoRoot);
-    await ensureGitExcludeAsync(repoRoot);
+    expect((await ensureGitExcludeAsync(repoRoot)).ok).toBe(false);
+    expect((await ensureGitExcludeAsync(repoRoot)).ok).toBe(false);
 
     // The user's link must survive: no replacement, no writes through it.
     expect(lstatSync(excludePath).isSymbolicLink()).toBe(true);
@@ -75,5 +75,38 @@ describe("review git exclude", () => {
     expect(await resolveRepoRootAsync(repoRoot)).toBe(repoRoot);
     const outside = mkdtempSync(join(tmpdir(), "pi-code-review-no-repo-"));
     expect(await resolveRepoRootAsync(outside)).toBeUndefined();
+  });
+
+  test("returns true on success and false outside a repo", async () => {
+    expect((await ensureGitExcludeAsync(initRepo())).ok).toBe(true);
+    const outside = await ensureGitExcludeAsync(mkdtempSync(join(tmpdir(), "pi-code-review-no-repo-")));
+    expect(outside.ok).toBe(false);
+    if (outside.ok) throw new Error("expected failure outside a repo");
+    expect(outside.reason).toBeDefined();
+  });
+
+  test("includes a reason when exclude cannot be updated", async () => {
+    const repoRoot = initRepo();
+    const infoDir = join(repoRoot, ".git", "info");
+    const target = join(infoDir, "global-ignore");
+    writeFileSync(target, "# global\n");
+    const excludePath = join(infoDir, "exclude");
+    rmSync(excludePath, { force: true });
+    symlinkSync(target, excludePath);
+    const result = await ensureGitExcludeAsync(repoRoot);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected symlink failure");
+    expect(result.reason).toContain("symlink");
+  });
+
+  test("returns ok false when the info dir cannot be written", async () => {
+    const repoRoot = initRepo();
+    const infoDir = join(repoRoot, ".git", "info");
+    rmSync(infoDir, { recursive: true, force: true });
+    writeFileSync(infoDir, "blocking file");
+    const result = await ensureGitExcludeAsync(repoRoot);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected write failure");
+    expect(result.reason).toBeDefined();
   });
 });

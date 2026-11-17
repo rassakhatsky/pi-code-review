@@ -275,6 +275,7 @@ describe("code review workflow delegation", () => {
     expect(tasks.every(({ async }) => async === false)).toBe(true);
     expect(tasks.every(({ task }) => task.startsWith("Return findings only."))).toBe(true);
     expect(tasks.every(({ task }) => task.includes("Always call the review_diff tool once for each changed file"))).toBe(true);
+    expect(tasks.every(({ task }) => task.includes("until details.truncated is false"))).toBe(true);
     expect(tasks[0]?.task).toContain("Branch: feature/review");
     expect(tasks[0]?.task).toContain("Merge-base: merge-base");
     expect(tasks[0]?.task).toContain("src/a.ts\nsrc/b.ts");

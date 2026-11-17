@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const execFileAsync = promisify(execFile);
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -79,25 +82,92 @@ export function reviewTierCoveredByEnv(
   );
 }
 
+function normalizeReviewModelPin(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  // Model ids are bare ids or provider/model with no whitespace; anything
+  // else is a hand-edit error, so drop it like an unrecognized thinking
+  // level. Catalogue membership (typos, ambiguous bare ids) is validated at
+  // setup/heal time, not here, so offline and empty-catalogue runs keep
+  // working and the resolver stays pure.
+  if (!trimmed || /\s/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
 function normalizeFileTierSettings(value: unknown): ReviewTierFileSettings | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const record = value as Record<string, unknown>;
   const settings: ReviewTierFileSettings = {};
-  if (typeof record.model === "string" && record.model.trim().length > 0) {
-    settings.model = record.model.trim();
-  }
+  const pin = normalizeReviewModelPin(record.model);
+  if (pin) settings.model = pin;
   if (typeof record.thinking === "string") {
     const thinking = normalizeReviewThinking(record.thinking);
     if (thinking) settings.thinking = thinking;
   }
   // Keep an explicit-but-empty tier as an "asked" marker so first-run setup
   // never re-prompts for a tier whose choice was "follow the session".
-  // Harmless: resolve honors `thinking:` only and ignores `model:`.
+  // Model pins are kept here; callers must check tracking trust before honoring them.
   return settings;
 }
 
 export function readReviewSettingsFile(repoRoot: string): ReviewSettingsFile | undefined {
   return readReviewSettingsFileWithStatus(repoRoot).file;
+}
+
+const reviewTrackingBrand: unique symbol = Symbol("review-settings-tracking");
+
+export type ReviewSettingsTracking =
+  | { tracked: true; uncertain: true; reason?: string; readonly [reviewTrackingBrand]: true }
+  | { tracked: true; uncertain: false; readonly [reviewTrackingBrand]: true }
+  | { tracked: false; uncertain: false; readonly [reviewTrackingBrand]: true };
+
+// Mint a tracking value in tests only; production must use
+// getReviewSettingsTrackingAsync so a stale or hardcoded trusted token
+// cannot silently honor a tracked model pin.
+export function reviewSettingsTrackingForTest(
+  tracking:
+    | { tracked: true; uncertain: true; reason?: string }
+    | { tracked: true; uncertain: false }
+    | { tracked: false; uncertain: false },
+): ReviewSettingsTracking {
+  return { ...tracking, [reviewTrackingBrand]: true as const };
+}
+
+export function isTrustedReviewModel(tracking: ReviewSettingsTracking): boolean {
+  return !tracking.tracked;
+}
+
+export function reviewTrackedModelWarning(
+  tracking: ReviewSettingsTracking,
+  file: ReviewSettingsFile | undefined,
+): string | undefined {
+  if (!(file?.reviewer?.model ?? file?.light?.model)) return undefined;
+  if (tracking.uncertain) {
+    const detail = tracking.reason ? ` (${tracking.reason})` : "";
+    return `Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved model pin.${detail}`;
+  }
+  if (tracking.tracked) {
+    return "Review settings file is tracked in git; its saved model pin is ignored. Untrack it to use a local model pin.";
+  }
+  return undefined;
+}
+
+export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<ReviewSettingsTracking> {
+  try {
+    await execFileAsync("git", ["ls-files", "--error-unmatch", REVIEW_SETTINGS_RELATIVE_PATH], {
+      cwd: repoRoot,
+      timeout: 15_000,
+    });
+    return { tracked: true, uncertain: false, [reviewTrackingBrand]: true as const };
+  } catch (error) {
+    // Promisified execFile reports the exit code as `code`; sync reports `status`.
+    const code = (error as { status?: number | string; code?: number | string })?.status
+      ?? (error as { status?: number | string; code?: number | string })?.code;
+    if (code === 1) return { tracked: false, uncertain: false, [reviewTrackingBrand]: true as const };
+    if (!existsSync(join(repoRoot, ".git"))) return { tracked: false, uncertain: false, [reviewTrackingBrand]: true as const };
+    const reason = error instanceof Error ? error.message : String(error);
+    return { tracked: true, uncertain: true, reason, [reviewTrackingBrand]: true as const };
+  }
 }
 
 // Separate missing (no file) from unreadable (corrupt/permission) so callers can warn instead of silently re-prompting.
@@ -130,8 +200,11 @@ export function readReviewSettingsFileWithStatus(repoRoot: string): {
   return { status: "ok", file, raw };
 }
 
-/** Tier names whose saved thinking value is a non-empty string no level normalizes. */
-export function findInvalidReviewFileThinking(repoRoot: string): string[] {
+function findInvalidReviewFileField(
+  repoRoot: string,
+  field: "model" | "thinking",
+  isValid: (value: string) => boolean,
+): string[] {
   const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
   let raw: string;
   try {
@@ -150,12 +223,22 @@ export function findInvalidReviewFileThinking(repoRoot: string): string[] {
   for (const tier of ["reviewer", "light"] as const) {
     const entry = (parsed as Record<string, unknown>)[tier];
     if (typeof entry !== "object" || entry === null) continue;
-    const thinking = (entry as Record<string, unknown>).thinking;
-    if (typeof thinking === "string" && thinking.trim().length > 0 && !normalizeReviewThinking(thinking)) {
+    const value = (entry as Record<string, unknown>)[field];
+    if (typeof value === "string" && value.trim().length > 0 && !isValid(value)) {
       invalid.push(tier);
     }
   }
   return invalid;
+}
+
+/** Tier names whose saved model value is a non-empty string no pin normalizes. */
+export function findInvalidReviewFileModel(repoRoot: string): string[] {
+  return findInvalidReviewFileField(repoRoot, "model", (value) => normalizeReviewModelPin(value) !== undefined);
+}
+
+/** Tier names whose saved thinking value is a non-empty string no level normalizes. */
+export function findInvalidReviewFileThinking(repoRoot: string): string[] {
+  return findInvalidReviewFileField(repoRoot, "thinking", (value) => normalizeReviewThinking(value) !== undefined);
 }
 
 export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettingsFile): void {
@@ -169,11 +252,25 @@ export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettin
 export function reviewSettingsSource(
   env: Readonly<Record<string, string | undefined>>,
   file: ReviewSettingsFile | undefined,
+  tracking: ReviewSettingsTracking,
 ): ReviewSettingsSource {
   if (hasReviewEnvOverrides(env)) return "env";
-  // security: repo `model:` is untrusted routing and is never honored
-  // (P10-004), so only repo `thinking:` counts as a repo source.
-  if (file?.reviewer?.thinking !== undefined || file?.light?.thinking !== undefined) return "repo";
+  const trustedModel = isTrustedReviewModel(tracking);
+  // Tracked copies ignore `model:` (see resolveReviewAgentSettings), so a
+  // model-only file must not report as a repo source when untrusted.
+  // Thinking and explicit asked-markers still apply, so they keep repo source.
+  if (!trustedModel && file) {
+    const usable = [file.reviewer, file.light].some(
+      (tier) => tier !== undefined && (tier.thinking !== undefined || Object.keys(tier).length === 0),
+    );
+    return usable ? "repo" : "session";
+  }
+  // Repo file counts when it supplies anything usable: model, thinking, or
+  // an explicit asked-marker. The file is intended to stay local-only (kept
+  // out of git via .git/info/exclude) — never commit it. Callers must pass
+  // the tracking result from getReviewSettingsTrackingAsync (untrusted when
+  // tracked) so model-only pins report as session.
+  if (file?.reviewer !== undefined || file?.light !== undefined) return "repo";
   return "session";
 }
 
@@ -181,16 +278,22 @@ export function resolveReviewAgentSettings(
   env: Readonly<Record<string, string | undefined>>,
   currentThinking: string | undefined,
   tier: ReviewAgentTier = "reviewer",
-  file?: ReviewSettingsFile,
+  file: ReviewSettingsFile | undefined,
+  tracking: ReviewSettingsTracking,
 ): ReviewAgentSettings {
   const modelEnv = tier === "light" ? LIGHT_MODEL_ENV : REVIEWER_MODEL_ENV;
   const thinkingEnv = tier === "light" ? LIGHT_THINKING_ENV : REVIEWER_THINKING_ENV;
   const tierFile = tier === "light" ? file?.light : file?.reviewer;
-  // security: never honor repo `model:` — an untrusted checkout could pin
-  // the reviewer to a weak/biased/costly model. Model comes from env or
-  // session only; repo scope supplies `thinking:` alone.
+  // Repo-file model applies only when tracking shows the file is not
+  // tracked (getReviewSettingsTrackingAsync). A tracked copy in a reviewed
+  // branch must not pin reviewer models. Taking the tracking object (not a
+  // boolean) keeps the trust check from drifting from its provenance. Env still wins.
+  // Shape alone is normalized here; catalogue membership is validated at
+  // setup/heal time so offline and empty-catalogue runs keep working.
+  const trustedModel = isTrustedReviewModel(tracking);
+  const fileModel = trustedModel ? normalizeReviewModelPin(tierFile?.model) : undefined;
   return {
-    model: env[modelEnv]?.trim() || env[REVIEW_MODEL_ENV]?.trim() || DEFAULT_REVIEW_MODEL,
+    model: env[modelEnv]?.trim() || env[REVIEW_MODEL_ENV]?.trim() || fileModel || DEFAULT_REVIEW_MODEL,
     thinking: normalizeReviewThinking(env[thinkingEnv])
       ?? normalizeReviewThinking(env[REVIEW_THINKING_ENV])
       ?? (tierFile?.thinking !== undefined ? normalizeReviewThinking(tierFile.thinking) : undefined)

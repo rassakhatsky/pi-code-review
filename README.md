@@ -132,7 +132,7 @@ Re-runs on an unchanged committed diff are skipped: if a completed full review a
 
 ### Reviewer model and thinking level
 
-First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (including `--only`) prompts for that tier's thinking level, saves it to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`, same as the feedback log), and never asks again. The reviewer model is never prompted for and never read from the saved file: it resolves from `PI_REVIEW_*` environment variables or the session model, because a repo file is untrusted routing. Delete that file to get prompted again. Cancelling the prompt runs the review on the session thinking level instead and asks again next time. There is no per-run confirmation and no slash-command flag for models.
+First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (including `--only`) prompts for that tier's model (from the same catalogue `/models` shows) and thinking level, saves both to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`, same as the feedback log), and never asks again. The thinking choices are filtered by the chosen model: each model supports different levels, and non-reasoning models offer `off` only. Delete that file to get prompted again. Cancelling the prompt runs the review on the session model and thinking level instead and asks again next time. There is no per-run model override flag; `/code-review --config` prints the current model configuration and re-runs setup (model and thinking) without starting a review.
 
 Every run prints one line saying what the reviewers use and where it came from, for example `Review models (.pi/code-review-settings.json): reviewer inherit / xhigh, light inherit / low.`
 
@@ -144,7 +144,7 @@ The seven lenses are split into two tiers, so you can spend a strong model on bu
 | Reviewer | `code-reviewer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer` | `PI_REVIEW_MODEL_REVIEWER` | `PI_REVIEW_THINKING_REVIEWER` |
 | Light | `code-simplifier`, `comment-analyzer`, `pr-test-analyzer` | `PI_REVIEW_MODEL_LIGHT` | `PI_REVIEW_THINKING_LIGHT` |
 
-Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the current session's model or thinking level. Model defaults to `inherit` (the session model). The saved repo file supplies only `thinking:`; its `model:` is ignored because an untrusted checkout could otherwise pin the reviewer model. Thinking defaults to the session level, then `off`. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
+Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the repo file, then the current session's model or thinking level. Model defaults to `inherit` (the session model). The repo file is local-only: it is kept out of git, so never commit it — a tracked copy's saved model pin is ignored with a warning (only thinking still applies), but committing it still leaks thinking levels to anyone who reviews that branch. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
 
 ```bash
 # one model for every lens
@@ -158,7 +158,7 @@ export PI_REVIEW_MODEL_LIGHT="github-copilot/gpt-5.1-mini"
 export PI_REVIEW_THINKING_LIGHT="low"
 ```
 
-Models take a bare id or `provider/model`, and the value must resolve in `/model` for the reviewer process. Thinking accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; an unrecognized value is ignored and falls through to the next level.
+Models take a bare id or `provider/model`, and the value must resolve in `/model` for the reviewer process. Setup offers the catalogue as `provider/model` ids plus `inherit`. Thinking accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; an unrecognized value is ignored and falls through to the next level. A model with no reasoning support only offers `off`.
 
 ### Run a single review lens
 

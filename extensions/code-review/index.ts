@@ -8,9 +8,11 @@ import {
   statSync,
 } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   ensureReviewAgentDirectory,
+  isReviewAgentSymlinkRefusal,
   sweepReviewAgentTempFiles,
   writeReviewAgentAssetIfChanged,
 } from "../../internal/review-agent-assets.js";
@@ -63,9 +65,11 @@ import {
 import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
 import {
   currentReviewThinking,
+  getReviewSettingsTrackingAsync,
   readReviewSettingsFile,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
+  reviewTrackedModelWarning,
   type ReviewAgentTier,
 } from "../../internal/review-agent-settings.js";
 import {
@@ -75,7 +79,7 @@ import {
   REVIEW_FEEDBACK_RELATIVE_PATH,
 } from "../../internal/review-feedback.js";
 import { ensureGitExcludeAsync, resolveRepoRootAsync } from "../../internal/review-git-exclude.js";
-import { ensureReviewModelSetup, reviewRoutingNotice } from "../../internal/review-model-setup.js";
+import { ensureReviewModelSetup, formatReviewCurrentConfig, reviewRoutingNotice } from "../../internal/review-model-setup.js";
 import {
   assistantMessageText,
   runReviewFixMode,
@@ -180,9 +184,10 @@ function reviewGenerationAssets(generation: string) {
   const generationKey = createHash("sha256").update(generation).digest("hex");
   return {
     generationKey,
+    // Slug suffix keeps a swapped agent copy-paste self-evident in mapping diagnostics.
     agents: REVIEW_AGENT_SPECS.map((spec, index) => ({
       ...spec,
-      runtimeName: `pcr-${generationKey.slice(0, 32)}-${index + 1}`,
+      runtimeName: `pcr-${generationKey.slice(0, 32)}-${index + 1}-${spec.name}`,
     })),
   };
 }
@@ -278,13 +283,33 @@ async function ensureProjectReviewAgents(
 ): Promise<{ repoRoot: string; agentDir: string }> {
   const repoRoot = reviewScope.repoRoot;
   const { generationKey, agents } = reviewGenerationAssets(generation);
-  const agentDir = join(repoRoot, GENERATED_AGENT_DIR, generationKey);
-  ensureReviewAgentDirectory(repoRoot, agentDir);
+  // A blocked `.pi` (a regular file in its place, permissions) must not
+  // kill the review: stage the private agent files in tmp instead, since
+  // the settings-save failure already warned. Symlink refusals stay fatal
+  // and never fall back, so linked paths are never written through.
+  let agentDir = join(repoRoot, GENERATED_AGENT_DIR, generationKey);
+  try {
+    ensureReviewAgentDirectory(repoRoot, agentDir);
+  } catch (error) {
+    if (isReviewAgentSymlinkRefusal(error)) throw error;
+    const fallbackBase = join(tmpdir(), "pi-code-review-fallback-agents");
+    ensureReviewAgentDirectory(tmpdir(), fallbackBase);
+    agentDir = join(fallbackBase, generationKey);
+    ensureReviewAgentDirectory(fallbackBase, agentDir);
+    const detail = error instanceof Error ? error.message : String(error);
+    ctx.ui.notify(
+      `Unable to stage review agent files under ${GENERATED_AGENT_DIR} (${detail}); using a temporary directory instead.`,
+      "warning",
+    );
+  }
   const currentThinking = currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking);
   const settingsFile = readReviewSettingsFile(repoRoot);
+  const tracking = await getReviewSettingsTrackingAsync(repoRoot);
+  const trackingWarning = reviewTrackedModelWarning(tracking, settingsFile);
+  if (trackingWarning) ctx.ui.notify(trackingWarning, "warning");
   const settingsByTier = {
-    reviewer: resolveReviewAgentSettings(process.env, currentThinking, "reviewer", settingsFile),
-    light: resolveReviewAgentSettings(process.env, currentThinking, "light", settingsFile),
+    reviewer: resolveReviewAgentSettings(process.env, currentThinking, "reviewer", settingsFile, tracking),
+    light: resolveReviewAgentSettings(process.env, currentThinking, "light", settingsFile, tracking),
   };
   const scopeGuardBridgePath = join(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME);
   const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
@@ -301,7 +326,11 @@ async function ensureProjectReviewAgents(
     writeReviewAgentAssetIfChanged(agentDir, `${agent.runtimeName}.md`, content);
   }
 
-  await ensureGitExcludeAsync(repoRoot);
+  const exclude = await ensureGitExcludeAsync(repoRoot);
+  if (!exclude.ok) {
+    const detail = exclude.reason ? ` (${exclude.reason})` : "";
+    ctx.ui.notify(`Unable to update git exclude${detail}: .pi/code-review-settings.json may not stay local-only.`, "warning");
+  }
   return { repoRoot, agentDir };
 }
 
@@ -1014,6 +1043,22 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         };
       }
 
+      // Fail fast on partial diff coverage: a truncated first page is never
+      // a complete file. Rejecting here forces the tail fetch within the
+      // same turn instead of failing closed at settlement with --fix blocked.
+      if ((params.action === "complete" || params.action === "skip")
+        && (params.id === "diff" || params.id === "validate" || params.id === "report")) {
+        const incomplete = getReviewDiffIncompleteFiles();
+        if (incomplete.length > 0) {
+          const diagnostic = formatReviewDiffTruncatedDiagnostic(incomplete) ?? REVIEW_DIFF_TRUNCATED_SIGNAL;
+          const message = `Cannot ${params.action} review todo '${params.id}': ${diagnostic}.`;
+          return {
+            content: [{ type: "text", text: message }],
+            details: { state, error: message },
+          };
+        }
+      }
+
       const todoLabel = params.id;
       const persistence = setReviewTodoState(ctx, result.state, {
         operation: `todo '${todoLabel}'`,
@@ -1319,7 +1364,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, prNumber, mode, agent } = parsed;
+        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, prNumber, mode, agent } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1328,6 +1373,34 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         // commit block is stale from a dropped fix dispatch; reset it.
         lifecycle.reviewFixCommitBlockActive = false;
         if (notifyIfReviewIsInProgress(ctx)) return;
+        if (configReview) {
+          let configRoot: string | undefined;
+          try {
+            configRoot = await resolveRepoRootAsync(ctx.cwd);
+          } catch (error) {
+            ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+            return;
+          }
+          if (configRoot === undefined) {
+            ctx.ui.notify("Not a git repository; run /code-review --config inside a git working tree.", "error");
+            return;
+          }
+          if (!ctx.hasUI) {
+            ctx.ui.notify("/code-review --config needs interactive UI to re-run setup; showing the current configuration only.", "error");
+            ctx.ui.notify(await formatReviewCurrentConfig(configRoot, currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel())), "info");
+            return;
+          }
+          const configThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
+          ctx.ui.notify(await formatReviewCurrentConfig(configRoot, configThinking), "info");
+          const setupResult = await ensureReviewModelSetup(ctx, configRoot, ["reviewer", "light"], configThinking, true);
+          if (setupResult === "save-error") return;
+          if (setupResult === "no-change") {
+            ctx.ui.notify("Review model setup made no changes (cancelled, headless, or environment-pinned).", "warning");
+            return;
+          }
+          ctx.ui.notify(await formatReviewCurrentConfig(configRoot, configThinking), "info");
+          return;
+        }
         lifecycle.reviewNitsEnabled = nitsReview;
         lifecycle.reviewDeepEnabled = deepReview;
         lifecycle.reviewReviewerEnabled = reviewerReview;
@@ -1410,7 +1483,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           const setupTiers: readonly ReviewAgentTier[] = mode === "single"
             ? [REVIEW_AGENT_SPECS.find((spec) => spec.name === agent)?.tier ?? "reviewer"]
             : ["reviewer", "light"];
-          await ensureReviewModelSetup(ctx, setupRepoRoot, setupTiers, setupThinking);
+          const setupResult = await ensureReviewModelSetup(ctx, setupRepoRoot, setupTiers, setupThinking);
+          if (setupResult === "save-error") {
+            ctx.ui.notify("Review proceeds on previous config; picks were not saved.", "warning");
+          }
         }
         let preparedReview: PreparedReview;
         try {
@@ -1433,7 +1509,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
         // Notify routing only once preparation succeeded so doomed runs
         // (empty diff, main branch, detached HEAD) show just the error.
-        ctx.ui.notify(reviewRoutingNotice(setupRepoRoot, setupThinking), "info");
+        ctx.ui.notify(await reviewRoutingNotice(setupRepoRoot, setupThinking), "info");
 
         try {
           beginReviewTodo(ctx, preparedReview.state);
@@ -1501,7 +1577,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       }
       try {
         const entry = appendReviewFeedback(repoRoot, parsed.lens, parsed.outcome);
-        await ensureGitExcludeAsync(repoRoot);
+        const exclude = await ensureGitExcludeAsync(repoRoot);
+        if (!exclude.ok) {
+          const detail = exclude.reason ? ` (${exclude.reason})` : "";
+          ctx.ui.notify(`Unable to update git exclude${detail}: .pi/code-review-settings.json may not stay local-only.`, "warning");
+        }
         const tuningNote = entry.lens.startsWith("finding-")
           ? " Finding-number entries are log-only and do not tune per-lens accuracy; use a lens name to influence future reviews."
           : "";

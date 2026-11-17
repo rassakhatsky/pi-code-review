@@ -1,13 +1,17 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import {
+  findInvalidReviewFileModel,
   findInvalidReviewFileThinking,
+  getReviewSettingsTrackingAsync,
+  isTrustedReviewModel,
   normalizeReviewThinking,
   readReviewSettingsFile,
   readReviewSettingsFileWithStatus,
   resolveReviewAgentSettings,
   reviewSettingsSource,
   reviewTierCoveredByEnv,
+  reviewTrackedModelWarning,
   writeReviewSettingsFile,
   REVIEW_SETTINGS_RELATIVE_PATH,
   REVIEW_THINKING_LEVELS,
@@ -19,18 +23,196 @@ import {
 // Added: a follow-session thinking choice so first-run setup never pins a level the user didn't pick.
 const FOLLOW_SESSION_THINKING_LABEL = "Follow session (/thinking)";
 
+export const REVIEW_MODEL_INHERIT_ID = "inherit";
+
+export type ReviewModelSetupResult = "saved" | "no-change" | "save-error";
+
+// Minimal structural view of a catalogue entry: only what setup needs to
+// offer models and their supported thinking levels.
+export type ReviewModelLike = {
+  id: string;
+  provider: string;
+  reasoning: boolean;
+  thinkingLevelMap?: Partial<Record<ReviewThinkingLevel, string | null>>;
+};
+
+function reviewModelLabel(model: ReviewModelLike): string {
+  return `${model.provider}/${model.id}`;
+}
+
+export function thinkingLevelsForModel(model?: ReviewModelLike): ReviewThinkingLevel[] {
+  if (!model) return [...REVIEW_THINKING_LEVELS];
+  if (!model.reasoning) return ["off"];
+  const levels = REVIEW_THINKING_LEVELS.filter((level) => model.thinkingLevelMap?.[level] !== null);
+  // Degraded catalogue entry (every level null, e.g. upstream bug or
+  // sanitized malformed values): offer the full list instead of silently
+  // degrading to off-only. Callers warn via ctx.ui when prompting.
+  if (levels.length > 0) return levels;
+  return [...REVIEW_THINKING_LEVELS];
+}
+
+/** True when a reasoning model reports zero usable thinking levels (broken catalogue entry). */
+export function isThinkingLevelsDegraded(model?: ReviewModelLike): boolean {
+  return !!model && model.reasoning && REVIEW_THINKING_LEVELS.every((level) => model.thinkingLevelMap?.[level] === null);
+}
+
+// Same catalogue `/models` shows: scoped set when the session narrows it,
+// else every available model. Sorted for a stable prompt order. Pure: collects
+// load warnings for the caller to emit on the prompt path, so no-op runs stay silent.
+function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: Map<string, ReviewModelLike>; warnings: string[] } {
+  const byId = new Map<string, ReviewModelLike>();
+  const warnings: string[] = [];
+  const scoped = ctx.scopedModels ?? [];
+  let loadWarned = false;
+  let skipped = 0;
+  let sanitized = 0;
+  const models: readonly unknown[] = scoped.length > 0
+    ? scoped.map((entry) => (entry as { model?: unknown }).model)
+    : (() => {
+      try {
+        return (ctx.modelRegistry?.getAvailable() ?? []) as readonly unknown[];
+      } catch (error) {
+        loadWarned = true;
+        warnings.push(`Unable to load model catalogue (${error instanceof Error ? error.message : String(error)}); offering inherit only.`);
+        return [];
+      }
+    })();
+  for (const candidate of models) {
+    // Narrow unknown catalogue input before trusting its shape.
+    const model = candidate as Partial<ReviewModelLike> | null | undefined;
+    if (!model || typeof model.id !== "string" || typeof model.provider !== "string" || typeof model.reasoning !== "boolean") {
+      skipped += 1;
+      continue;
+    }
+    // Validated above: rebuild as full shape so later spreads stay typed.
+    // Sanitize optional map so malformed upstream data cannot skew thinking levels; drop the map, not the model.
+    // Malformed values fail closed as unsupported so a numeric/boolean map entry never counts as supported.
+    let entry: ReviewModelLike = {
+      id: model.id,
+      provider: model.provider,
+      reasoning: model.reasoning,
+      ...(model.thinkingLevelMap !== undefined ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
+    };
+    const map = model.thinkingLevelMap;
+    if (map !== undefined) {
+      if (typeof map !== "object" || map === null || Array.isArray(map)) {
+        entry = { ...entry, thinkingLevelMap: undefined };
+        sanitized += 1;
+      } else {
+        const clean: Partial<Record<ReviewThinkingLevel, string | null>> = {};
+        let dirty = false;
+        for (const [key, value] of Object.entries(map)) {
+          if (!(REVIEW_THINKING_LEVELS as readonly string[]).includes(key)) {
+            dirty = true;
+            continue;
+          }
+          if (typeof value === "string" || value === null) {
+            (clean as Record<string, string | null>)[key] = value;
+          } else {
+            dirty = true;
+            (clean as Record<string, string | null>)[key] = null;
+          }
+        }
+        if (dirty) {
+          entry = { ...entry, thinkingLevelMap: clean };
+          sanitized += 1;
+        }
+      }
+    }
+    const label = reviewModelLabel(entry);
+    if (!byId.has(label) && !byId.has(entry.id)) byId.set(label, entry);
+  }
+  const ids = [REVIEW_MODEL_INHERIT_ID, ...[...byId.keys()].sort()];
+  if (skipped > 0) {
+    warnings.push(`Skipped ${skipped} malformed model catalogue entries; offering the remaining models only.`);
+  }
+  if (sanitized > 0) {
+    warnings.push(`Cleaned ${sanitized} models with invalid thinking-level entries; malformed levels are ignored or treated as unsupported.`);
+  }
+  if (byId.size === 0 && !loadWarned) {
+    warnings.push(`Model catalogue empty or no usable entries; offering inherit only.`);
+  }
+  return { ids, byId, warnings };
+}
+
+function notifyReviewCatalogueWarnings(ctx: ExtensionContext, catalogue: { warnings: string[] }): void {
+  if (!ctx.hasUI) return;
+  for (const warning of catalogue.warnings) ctx.ui.notify(warning, "warning");
+}
+
+type ReviewModelLookup = { kind: "found"; model: ReviewModelLike } | { kind: "ambiguous" } | { kind: "unknown" };
+
+function lookupReviewModel(byId: Map<string, ReviewModelLike>, id: string): ReviewModelLookup {
+  const direct = byId.get(id);
+  if (direct) return { kind: "found", model: direct };
+  const matches = [...byId.values()].filter((model) => model.id === id);
+  // Ambiguous bare ids must not silently pick one provider: require the
+  // qualified provider/model id instead.
+  if (matches.length === 1 && matches[0]) return { kind: "found", model: matches[0] };
+  return matches.length > 1 ? { kind: "ambiguous" } : { kind: "unknown" };
+}
+
+// shortcut: shared fresh-save guard mirrors askTier; centralize so one path
+// cannot drift to persist an off-list or ambiguous bare-id pin.
+type FreshReviewModel = { kind: "inherit" } | { kind: "valid"; model: ReviewModelLike } | { kind: "invalid" };
+function validateFreshReviewModel(
+  ctx: ExtensionContext,
+  byId: Map<string, ReviewModelLike>,
+  model: string,
+  forTier?: string,
+): FreshReviewModel {
+  if (model === REVIEW_MODEL_INHERIT_ID) return { kind: "inherit" };
+  const lookup = lookupReviewModel(byId, model);
+  if (lookup.kind === "found") return { kind: "valid", model: lookup.model };
+  const suffix = forTier ? ` for ${forTier}.` : `.`;
+  if (lookup.kind === "ambiguous") ctx.ui.notify(`Review model "${model}" is ambiguous; use provider/model instead of a bare id.`, "warning");
+  else ctx.ui.notify(`Review model "${model}" is not in the model catalogue; setup made no changes${suffix}`, "warning");
+  return { kind: "invalid" };
+}
+
+function promptLevelsForValidated(
+  validated: Exclude<FreshReviewModel, { kind: "invalid" }>,
+  currentThinking: string | undefined,
+): readonly ReviewThinkingLevel[] {
+  if (validated.kind === "inherit" && normalizeReviewThinking(currentThinking) === "off") return ["off"];
+  return thinkingLevelsForModel(validated.kind === "valid" ? validated.model : undefined);
+}
+
+function warnIfDegraded(ctx: ExtensionContext, model: string, resolvedModel: ReviewModelLike | undefined): void {
+  if (isThinkingLevelsDegraded(resolvedModel)) {
+    ctx.ui.notify(`Model ${model} reports no usable thinking levels; offering the full list.`, "warning");
+  }
+}
+
+async function promptForReviewModel(
+  ctx: ExtensionContext,
+  title: string,
+  options: string[],
+): Promise<string | undefined> {
+  const picked = await ctx.ui.select(title, options);
+  if (picked === undefined) return undefined;
+  const trimmed = picked.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 async function promptForReviewThinking(
   ctx: ExtensionContext,
   title: string,
   currentThinking: string | undefined,
+  levels: readonly ReviewThinkingLevel[] = REVIEW_THINKING_LEVELS,
 ): Promise<ReviewThinkingLevel | "follow" | undefined> {
   const current = normalizeReviewThinking(currentThinking);
-  const levels = current === undefined
-    ? [...REVIEW_THINKING_LEVELS]
-    : [current, ...REVIEW_THINKING_LEVELS.filter((level) => level !== current)];
-  const picked = await ctx.ui.select(title, [FOLLOW_SESSION_THINKING_LABEL, ...levels]);
+  const ordered = current !== undefined && (levels as readonly string[]).includes(current)
+    ? [current, ...levels.filter((level) => level !== current)]
+    : [...levels];
+  // shortcut: following the session is only offered when the session level
+  // is usable by the chosen model; otherwise follow would save an empty
+  // thinking that later resolves to an unsupported level (e.g. plain + high).
+  const followAvailable = current === undefined || (levels as readonly string[]).includes(current);
+  const picked = await ctx.ui.select(title, followAvailable ? [FOLLOW_SESSION_THINKING_LABEL, ...ordered] : [...ordered]);
   if (picked === undefined) return undefined;
   if (picked === FOLLOW_SESSION_THINKING_LABEL) return "follow";
+  // An unrecognized pick collapses to follow-session instead of cancelling setup.
   return normalizeReviewThinking(picked) ?? "follow";
 }
 
@@ -39,7 +221,8 @@ export async function ensureReviewModelSetup(
   repoRoot: string,
   tiers: readonly ReviewAgentTier[],
   currentThinking: string | undefined,
-): Promise<void> {
+  forceReprompt = false,
+): Promise<ReviewModelSetupResult> {
   const env = process.env;
   const settingsStatus = readReviewSettingsFileWithStatus(repoRoot);
   const existing = settingsStatus.file;
@@ -56,64 +239,265 @@ export async function ensureReviewModelSetup(
       "warning",
     );
   }
-  // A tier with an unrecognized saved thinking level counts as missing so
+  const invalidModel = findInvalidReviewFileModel(repoRoot);
+  if (invalidModel.length > 0 && ctx.hasUI) {
+    ctx.ui.notify(
+      `Review settings file has an unrecognized model for ${invalidModel.join(", ")}; setup will re-prompt for it.`,
+      "warning",
+    );
+  }
+  const tracking = await getReviewSettingsTrackingAsync(repoRoot);
+  const trustedModel = isTrustedReviewModel(tracking);
+  const trackingWarning = reviewTrackedModelWarning(tracking, existing);
+  if (trackingWarning && ctx.hasUI) {
+    ctx.ui.notify(trackingWarning, "warning");
+  }
+  // A tier with an unrecognized saved thinking or model level counts as missing so
   // setup re-prompts and overwrites it instead of warning forever.
-  const invalidSet = new Set(invalidThinking);
-  const missing = tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && (existing?.[tier] === undefined || invalidSet.has(tier)));
-  if (missing.length === 0) return;
-  if (!ctx.hasUI) return;
+  // --config forces a re-prompt of every tier the environment does not pin
+  // (env always wins, so prompting for an env-pinned tier would mislead).
+  const invalidSet = new Set([...invalidThinking, ...invalidModel]);
+  const missing = forceReprompt
+    ? tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier))
+    : tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && (existing?.[tier] === undefined || invalidSet.has(tier)));
+  // Single catalogue snapshot per setup call so heal-vs-prompt cannot skew on a flaky registry.
+  // Load stays silent; warnings emit once below, only when prompting will happen.
+  let catalogue: { ids: string[]; byId: Map<string, ReviewModelLike>; warnings: string[] } | undefined;
+  const getCatalogue = () => (catalogue ??= listReviewModelOptions(ctx));
+  // Heal unknown saved models even when other tiers are missing, so a typo
+  // in one tier does not persist because another tier prompted first.
+  // Skip when the catalogue failed to load (empty byId): every saved pin
+  // would look unknown against an inherit-only snapshot and clobber valid config.
+  if (trustedModel && existing && ctx.hasUI) {
+    const needsModelCheck = tiers.filter(
+      (tier) => !reviewTierCoveredByEnv(env, tier) && existing[tier]?.model && !missing.includes(tier),
+    );
+    if (needsModelCheck.length > 0) {
+      const { byId } = getCatalogue();
+      if (byId.size > 0) {
+        const unknown: ReviewAgentTier[] = [];
+        const ambiguous: ReviewAgentTier[] = [];
+        const unsupported: ReviewAgentTier[] = [];
+        const degraded: ReviewAgentTier[] = [];
+        for (const tier of needsModelCheck) {
+          const saved = existing[tier]?.model?.trim() ?? "";
+          if (!saved || saved === REVIEW_MODEL_INHERIT_ID) continue;
+          const lookup = lookupReviewModel(byId, saved);
+          if (lookup.kind !== "found") {
+            if (lookup.kind === "ambiguous") ambiguous.push(tier);
+            else unknown.push(tier);
+            continue;
+          }
+          if (isThinkingLevelsDegraded(lookup.model)) degraded.push(tier);
+          const savedThinking = existing[tier]?.thinking;
+          const levels = thinkingLevelsForModel(lookup.model);
+          // shortcut: model→levels coupling; re-prompt stale pair (e.g. non-reasoning + high).
+          // Follow-session (no saved thinking) resolves to currentThinking, so flag it when the session level is unusable.
+          if (savedThinking) {
+            if (!levels.includes(savedThinking)) {
+              unsupported.push(tier);
+            }
+          } else {
+            const normalizedCurrent = normalizeReviewThinking(currentThinking);
+            if (normalizedCurrent && !levels.includes(normalizedCurrent)) {
+              unsupported.push(tier);
+            }
+          }
+        }
+        if (unknown.length > 0) {
+          if (ctx.hasUI) {
+            ctx.ui.notify(
+              `Review settings file has an unrecognized model for ${unknown.join(", ")}; setup will re-prompt for it.`,
+              "warning",
+            );
+          }
+          // Fall through to prompt by treating unknown tiers as missing.
+          missing.push(...unknown.filter((t) => !missing.includes(t)));
+        }
+        if (ambiguous.length > 0) {
+          if (ctx.hasUI) {
+            ctx.ui.notify(
+              `Review settings file has an ambiguous model for ${ambiguous.join(", ")}; use provider/model instead of a bare id.`,
+              "warning",
+            );
+          }
+          missing.push(...ambiguous.filter((t) => !missing.includes(t)));
+        }
+        if (unsupported.length > 0) {
+          if (ctx.hasUI) {
+            ctx.ui.notify(
+              `Review settings file has an unsupported thinking level for ${unsupported.join(", ")}; setup will re-prompt for it.`,
+              "warning",
+            );
+          }
+          missing.push(...unsupported.filter((t) => !missing.includes(t)));
+        }
+        if (degraded.length > 0 && ctx.hasUI) {
+          ctx.ui.notify(
+            `Review settings file uses a model with no usable thinking levels for ${degraded.join(", ")}; proceeding with the saved thinking level.`,
+            "warning",
+          );
+        }
+      }
+    }
+  }
+  // Heal inherit plus explicit non-off thinking when the session is off:
+  // inherit uses the session model, so a saved high/low may resolve to an
+  // unsupported pair if the session model is plain (off-only). Setup only
+  // knows the session thinking here, not the session model, so re-prompt
+  // conservatively. Follow and explicit off stay safe and never re-prompt.
+  // Only files we own are healed: tracked or uncertain copies stay silent
+  // (their pins resolve as ignored with a separate warning while their
+  // thinking still applies), so a committed file is never rewritten here.
+  if (existing && ctx.hasUI && normalizeReviewThinking(currentThinking) === "off") {
+    const inheritUnsupported = tiers.filter((tier) => {
+      if (reviewTierCoveredByEnv(env, tier) || missing.includes(tier)) return false;
+      if (!trustedModel) return false;
+      const savedModel = existing[tier]?.model?.trim() ?? "";
+      if (savedModel && savedModel !== REVIEW_MODEL_INHERIT_ID) return false;
+      const savedThinking = existing[tier]?.thinking;
+      return !!savedThinking && savedThinking !== "off" && !invalidSet.has(tier);
+    });
+    if (inheritUnsupported.length > 0) {
+      ctx.ui.notify(
+        `Review settings file has an unsupported thinking level for ${inheritUnsupported.join(", ")}; setup will re-prompt for it.`,
+        "warning",
+      );
+      missing.push(...inheritUnsupported.filter((t) => !missing.includes(t)));
+    }
+  }
+  if (missing.length === 0) return "no-change";
+  if (!ctx.hasUI) return "no-change";
+  notifyReviewCatalogueWarnings(ctx, getCatalogue());
   const file: ReviewSettingsFile = {};
   if (existing?.reviewer !== undefined) file.reviewer = existing.reviewer;
   if (existing?.light !== undefined) file.light = existing.light;
-  // Setup prompts for the thinking level only. The reviewer model is never
-  // asked for and never saved: repo files are untrusted routing, so the model
-  // always resolves from `PI_REVIEW_*` env or the session (`inherit`).
-  const askTier = async (tier: ReviewAgentTier): Promise<boolean> => {
+  // Setup prompts for model (from the same catalogue `/models` shows) and
+  // thinking level per tier and saves both to the local-only repo file.
+  // Env still wins at resolve time, which is how CI pins models headlessly.
+  const askTier = async (
+    tier: ReviewAgentTier,
+    options: string[],
+    byId: Map<string, ReviewModelLike>,
+  ): Promise<boolean> => {
     const label = tier === "light" ? "Light lenses" : "Reviewer lenses";
-    const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking);
+    const model = await promptForReviewModel(ctx, `${label} model`, options);
+    if (model === undefined) return false;
+    const validated = validateFreshReviewModel(ctx, byId, model, tier);
+    if (validated.kind === "invalid") return false;
+    const resolvedModel = validated.kind === "valid" ? validated.model : undefined;
+    warnIfDegraded(ctx, model, resolvedModel);
+    // shortcut: inherit uses the session model, so an explicit non-off pin
+    // risks a future plain session (off-only). When the session is already
+    // off, offer follow/off only instead of saving another potentially
+    // unsupported pair (session model capability is unknown here).
+    const promptLevels = promptLevelsForValidated(validated, currentThinking);
+    const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking, promptLevels);
     if (thinking === undefined) return false;
-    file[tier] = thinking === "follow" ? {} : { thinking };
+    // shortcut: the offered levels are advisory for inherit (the session
+    // model is unknown), so only a real pin is held to them.
+    if (thinking !== "follow" && validated.kind === "valid" && !promptLevels.includes(thinking)) {
+      ctx.ui.notify(`Review thinking level "${thinking}" is not supported by the chosen model; setup made no changes for ${tier}.`, "warning");
+      return false;
+    }
+    const modelPin = validated.kind === "valid" ? reviewModelLabel(validated.model) : undefined;
+    file[tier] = {
+      ...(modelPin ? { model: modelPin } : {}),
+      ...(thinking === "follow" ? {} : { thinking }),
+    };
     return true;
   };
   if (missing.length > 1) {
-    const shareOne = await ctx.ui.confirm("Review models", "Use one thinking level for all seven review lenses?");
+    const shareOne = await ctx.ui.confirm("Review models", "Use one model and thinking level for all seven review lenses?");
     if (shareOne) {
-      const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking);
-      if (thinking === undefined) return;
-      if (thinking === "follow") {
-        file.reviewer = {};
-        file.light = {};
-      } else {
-        file.reviewer = { thinking };
-        file.light = { thinking };
+      const { ids, byId } = getCatalogue();
+      const model = await promptForReviewModel(ctx, "Review model", ids);
+      if (model === undefined) return "no-change";
+      const validated = validateFreshReviewModel(ctx, byId, model);
+      if (validated.kind === "invalid") return "no-change";
+      const resolvedModel = validated.kind === "valid" ? validated.model : undefined;
+      warnIfDegraded(ctx, model, resolvedModel);
+      const sharedLevels = promptLevelsForValidated(validated, currentThinking);
+      const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, sharedLevels);
+      if (thinking === undefined) return "no-change";
+      // shortcut: see askTier guard; inherit picks are advisory, pins are held.
+      if (thinking !== "follow" && validated.kind === "valid" && !sharedLevels.includes(thinking)) {
+        ctx.ui.notify(`Review thinking level "${thinking}" is not supported by the chosen model; setup made no changes.`, "warning");
+        return "no-change";
       }
+      const sharedPin = validated.kind === "valid" ? reviewModelLabel(validated.model) : undefined;
+      const shared = {
+        ...(sharedPin ? { model: sharedPin } : {}),
+        ...(thinking === "follow" ? {} : { thinking }),
+      };
+      file.reviewer = { ...shared };
+      file.light = { ...shared };
     } else {
+      const { ids, byId } = getCatalogue();
       for (const tier of missing) {
-        if (!(await askTier(tier))) return;
+        if (!(await askTier(tier, ids, byId))) return "no-change";
       }
     }
   } else if (missing[0] !== undefined) {
-    if (!(await askTier(missing[0]))) return;
+    const { ids, byId } = getCatalogue();
+    if (!(await askTier(missing[0], ids, byId))) return "no-change";
   }
   try {
     writeReviewSettingsFile(repoRoot, file);
-    await ensureGitExcludeAsync(repoRoot);
   } catch (error) {
     ctx.ui.notify(
       `Unable to save review model settings: ${error instanceof Error ? error.message : String(error)}`,
       "warning",
     );
+    return "save-error";
   }
+  const exclude = await ensureGitExcludeAsync(repoRoot);
+  if (!exclude.ok) {
+    const detail = exclude.reason ? ` (${exclude.reason})` : "";
+    ctx.ui.notify(
+      `Review settings saved but unable to update git exclude${detail}: ${REVIEW_SETTINGS_RELATIVE_PATH} may not stay local-only.`,
+      "warning",
+    );
+  }
+  return "saved";
 }
 
-export function reviewRoutingNotice(repoRoot: string, currentThinking: string | undefined): string {
+export async function formatReviewCurrentConfig(repoRoot: string, currentThinking: string | undefined): Promise<string> {
+  const status = readReviewSettingsFileWithStatus(repoRoot);
+  const file = status.file;
+  const tracking = await getReviewSettingsTrackingAsync(repoRoot);
+  const source = reviewSettingsSource(process.env, file, tracking);
+  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, tracking);
+  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, tracking);
+  const where = source === "env" ? "environment" : source === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
+  const lines = [
+    `Review models (${where}): reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}.`,
+    `File: ${REVIEW_SETTINGS_RELATIVE_PATH} (${status.status}${status.status === "ok" ? `, reviewer ${file?.reviewer?.model ?? "inherit"} / ${file?.reviewer?.thinking ?? "follow-session"}, light ${file?.light?.model ?? "inherit"} / ${file?.light?.thinking ?? "follow-session"}` : ""}).`,
+  ];
+  const trackingWarning = reviewTrackedModelWarning(tracking, file);
+  if (trackingWarning) lines.push(trackingWarning);
+  const envPinned: string[] = [];
+  if (reviewTierCoveredByEnv(process.env, "reviewer")) envPinned.push("reviewer");
+  if (reviewTierCoveredByEnv(process.env, "light")) envPinned.push("light");
+  if (envPinned.length > 0) {
+    lines.push(`Env overrides file for: ${envPinned.join(", ")}. Unset PI_REVIEW_* to let the file apply.`);
+  }
+  // shortcut: env wins over the file, file wins over the session. The file
+  // is intended to stay local-only (kept out of git); do not commit it.
+  lines.push("Precedence: PI_REVIEW_* env, then the repo file, then the session.");
+  return lines.join("\n");
+}
+
+export async function reviewRoutingNotice(repoRoot: string, currentThinking: string | undefined): Promise<string> {
   const file = readReviewSettingsFile(repoRoot);
-  const source = reviewSettingsSource(process.env, file);
-  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file);
-  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file);
+  const tracking = await getReviewSettingsTrackingAsync(repoRoot);
+  const source = reviewSettingsSource(process.env, file, tracking);
+  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, tracking);
+  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, tracking);
   const where = source === "env" ? "environment" : source === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
   const detail = reviewer.model === light.model && reviewer.thinking === light.thinking
     ? `all lenses ${reviewer.model} / ${reviewer.thinking}`
     : `reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}`;
-  return `Review models (${where}): ${detail}.`;
+  const trackingWarning = reviewTrackedModelWarning(tracking, file);
+  return `Review models (${where}): ${detail}.${trackingWarning ? ` ${trackingWarning}` : ""}`;
 }
