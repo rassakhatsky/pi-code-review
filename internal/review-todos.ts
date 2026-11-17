@@ -85,6 +85,14 @@ export const REVIEW_TODO_PARAMS = Type.Object({
 
 export type ReviewTodoParams = Static<typeof REVIEW_TODO_PARAMS>;
 
+// Strict internal shape: wire schema stays loose for Gemini/Copilot compat,
+// but validated params narrow to this so invalid states are unrepresentable
+// past the handler boundary.
+export type ValidReviewTodoParams =
+  | { action: "list" }
+  | { action: "start" | "complete" | "skip"; id: string; detail?: string }
+  | { action: "block"; id: string; detail: string };
+
 type ReviewAgentNameTuple = readonly [
   "code-reviewer",
   "code-simplifier",
@@ -347,6 +355,17 @@ export function applyReviewTodoAction(
     };
   }
 
+  // Narrowed past the handler boundary: id/detail requirements checked above.
+  return applyValidReviewTodoAction(state, params as Exclude<ValidReviewTodoParams, { action: "list" }>, index, now);
+}
+
+function applyValidReviewTodoAction(
+  state: ReviewTodoState,
+  params: Exclude<ValidReviewTodoParams, { action: "list" }>,
+  index: number,
+  now: number,
+): { state: ReviewTodoState; message: string; error?: string } {
+  const item = state.items[index]!;
   let status: ReviewTodoStatus;
   switch (params.action) {
     case "start":
