@@ -114,10 +114,24 @@ export function readReviewSettingsFile(repoRoot: string): ReviewSettingsFile | u
   return readReviewSettingsFileWithStatus(repoRoot).file;
 }
 
+const reviewTrackingBrand: unique symbol = Symbol("review-settings-tracking");
+
 export type ReviewSettingsTracking =
-  | { tracked: true; uncertain: true; reason?: string }
-  | { tracked: true; uncertain: false }
-  | { tracked: false; uncertain: false };
+  | { tracked: true; uncertain: true; reason?: string; readonly [reviewTrackingBrand]: true }
+  | { tracked: true; uncertain: false; readonly [reviewTrackingBrand]: true }
+  | { tracked: false; uncertain: false; readonly [reviewTrackingBrand]: true };
+
+// Mint a tracking value in tests only; production must use
+// getReviewSettingsTrackingAsync so a stale or hardcoded trusted token
+// cannot silently honor a tracked model pin.
+export function reviewSettingsTrackingForTest(
+  tracking:
+    | { tracked: true; uncertain: true; reason?: string }
+    | { tracked: true; uncertain: false }
+    | { tracked: false; uncertain: false },
+): ReviewSettingsTracking {
+  return { ...tracking, [reviewTrackingBrand]: true as const };
+}
 
 export function isTrustedReviewModel(tracking: ReviewSettingsTracking): boolean {
   return !tracking.tracked;
@@ -144,15 +158,15 @@ export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<
       cwd: repoRoot,
       timeout: 15_000,
     });
-    return { tracked: true, uncertain: false };
+    return { tracked: true, uncertain: false, [reviewTrackingBrand]: true as const };
   } catch (error) {
     // Promisified execFile reports the exit code as `code`; sync reports `status`.
     const code = (error as { status?: number; code?: number })?.status
       ?? (error as { status?: number; code?: number })?.code;
-    if (code === 1) return { tracked: false, uncertain: false };
-    if (!existsSync(join(repoRoot, ".git"))) return { tracked: false, uncertain: false };
+    if (code === 1) return { tracked: false, uncertain: false, [reviewTrackingBrand]: true as const };
+    if (!existsSync(join(repoRoot, ".git"))) return { tracked: false, uncertain: false, [reviewTrackingBrand]: true as const };
     const reason = error instanceof Error ? error.message : String(error);
-    return { tracked: true, uncertain: true, reason };
+    return { tracked: true, uncertain: true, reason, [reviewTrackingBrand]: true as const };
   }
 }
 

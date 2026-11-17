@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureReviewModelSetup, formatReviewCurrentConfig, isThinkingLevelsDegraded, reviewRoutingNotice, thinkingLevelsForModel } from "../internal/review-model-setup.ts";
-import { getReviewSettingsTrackingAsync, readReviewSettingsFile, resolveReviewAgentSettings } from "../internal/review-agent-settings.ts";
+import { getReviewSettingsTrackingAsync, readReviewSettingsFile, resolveReviewAgentSettings, reviewSettingsTrackingForTest } from "../internal/review-agent-settings.ts";
 
 const saved: Record<string, string | undefined> = {};
 for (const key of [
@@ -1060,7 +1060,7 @@ describe("review model setup", () => {
       join(repoRoot, ".pi", "code-review-settings.json"),
       JSON.stringify({ reviewer: { model: "repo/pinned-model", thinking: "low" } }),
     );
-    expect(await getReviewSettingsTrackingAsync(repoRoot)).toMatchObject({ tracked: true, uncertain: true });
+    expect(await getReviewSettingsTrackingAsync(repoRoot)).toMatchObject(reviewSettingsTrackingForTest({ tracked: true, uncertain: true }));
     const warnings: string[] = [];
     const ctx = {
       hasUI: true,
@@ -1074,7 +1074,7 @@ describe("review model setup", () => {
     expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], "off")).toBe("no-change");
     expect(warnings.some((w) => w.includes("Could not verify whether"))).toBe(true);
     const file = readReviewSettingsFile(repoRoot);
-    expect(resolveReviewAgentSettings({}, "off", "reviewer", file, { tracked: true, uncertain: true })).toEqual({
+    expect(resolveReviewAgentSettings({}, "off", "reviewer", file, reviewSettingsTrackingForTest({ tracked: true, uncertain: true }))).toEqual({
       model: "inherit",
       thinking: "low",
     });

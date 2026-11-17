@@ -14,6 +14,7 @@ import {
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
   reviewSettingsSource,
+  reviewSettingsTrackingForTest,
   reviewTierCoveredByEnv,
   reviewTrackedModelWarning,
   writeReviewSettingsFile,
@@ -30,7 +31,7 @@ describe("review agent settings", () => {
       "high",
       "reviewer",
       undefined,
-      { tracked: true, uncertain: false },
+      reviewSettingsTrackingForTest({ tracked: true, uncertain: false }),
     );
 
     expect(settings).toEqual({
@@ -53,15 +54,15 @@ describe("review agent settings", () => {
   });
 
   test("falls back from unsupported thinking overrides", () => {
-    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: " unsupported " }, "high", "reviewer", undefined, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: " unsupported " }, "high", "reviewer", undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "inherit",
       thinking: "high",
     });
-    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "max" }, "high", "reviewer", undefined, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "max" }, "high", "reviewer", undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "inherit",
       thinking: "max",
     });
-    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "unsupported" }, undefined, "reviewer", undefined, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "unsupported" }, undefined, "reviewer", undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "inherit",
       thinking: "off",
     });
@@ -134,11 +135,11 @@ describe("review agent settings", () => {
   });
 
   test("inherits the current session settings when environment overrides are absent", () => {
-    expect(resolveReviewAgentSettings({}, "high", "reviewer", undefined, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "inherit",
       thinking: "high",
     });
-    expect(resolveReviewAgentSettings({}, "max", "reviewer", undefined, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({}, "max", "reviewer", undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "inherit",
       thinking: "max",
     });
@@ -148,7 +149,7 @@ describe("review agent settings", () => {
     expect(resolveReviewAgentSettings({
       PI_REVIEW_MODEL: "  ",
       PI_REVIEW_THINKING: "  ",
-    }, undefined, "reviewer", undefined, { tracked: true, uncertain: false })).toEqual({
+    }, undefined, "reviewer", undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "inherit",
       thinking: "off",
     });
@@ -164,11 +165,11 @@ describe("review agent settings", () => {
       PI_REVIEW_THINKING_LIGHT: " minimal ",
     };
 
-    expect(resolveReviewAgentSettings(env, "high", "reviewer", undefined, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings(env, "high", "reviewer", undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "strong/model",
       thinking: "xhigh",
     });
-    expect(resolveReviewAgentSettings(env, "high", "light", undefined, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings(env, "high", "light", undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "cheap/model",
       thinking: "minimal",
     });
@@ -180,22 +181,22 @@ describe("review agent settings", () => {
       PI_REVIEW_THINKING: " high ",
     };
 
-    expect(resolveReviewAgentSettings(env, "low", "reviewer", undefined, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings(env, "low", "reviewer", undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "legacy/model",
       thinking: "high",
     });
-    expect(resolveReviewAgentSettings(env, "low", "light", undefined, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings(env, "low", "light", undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "legacy/model",
       thinking: "high",
     });
   });
 
   test("keeps legacy defaults when no tier override is set", () => {
-    expect(resolveReviewAgentSettings({}, "high", "reviewer", undefined, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "inherit",
       thinking: "high",
     });
-    expect(resolveReviewAgentSettings({}, undefined, "light", undefined, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({}, undefined, "light", undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "inherit",
       thinking: "off",
     });
@@ -239,19 +240,19 @@ describe("review agent settings", () => {
   test("prefers environment over the settings file over the session", () => {
     // Repo file supplies model and thinking; env wins over both, session is last.
     const file = { reviewer: { model: "file/model", thinking: "low" as const } };
-    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, { tracked: false, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, reviewSettingsTrackingForTest({ tracked: false, uncertain: false }))).toEqual({
       model: "file/model",
       thinking: "low",
     });
-    expect(resolveReviewAgentSettings({ PI_REVIEW_MODEL: "env/model" }, "high", "reviewer", file, { tracked: false, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({ PI_REVIEW_MODEL: "env/model" }, "high", "reviewer", file, reviewSettingsTrackingForTest({ tracked: false, uncertain: false }))).toEqual({
       model: "env/model",
       thinking: "low",
     });
-    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "xhigh" }, "high", "reviewer", file, { tracked: false, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({ PI_REVIEW_THINKING: "xhigh" }, "high", "reviewer", file, reviewSettingsTrackingForTest({ tracked: false, uncertain: false }))).toEqual({
       model: "file/model",
       thinking: "xhigh",
     });
-    expect(resolveReviewAgentSettings({}, undefined, "light", file, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({}, undefined, "light", file, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "inherit",
       thinking: "off",
     });
@@ -304,53 +305,53 @@ describe("review agent settings", () => {
 
   test("honors repo model pins and lets env override them", () => {
     const file = { reviewer: { model: "repo/pinned-model", thinking: "low" as const } };
-    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, { tracked: false, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, reviewSettingsTrackingForTest({ tracked: false, uncertain: false }))).toEqual({
       model: "repo/pinned-model",
       thinking: "low",
     });
-    expect(resolveReviewAgentSettings({ PI_REVIEW_MODEL: "operator/safe-model" }, "high", "reviewer", file, { tracked: true, uncertain: false }).model).toBe(
+    expect(resolveReviewAgentSettings({ PI_REVIEW_MODEL: "operator/safe-model" }, "high", "reviewer", file, reviewSettingsTrackingForTest({ tracked: true, uncertain: false })).model).toBe(
       "operator/safe-model",
     );
   });
 
   test("ignores untrusted repo model pins and falls back to inherit", () => {
     const file = { reviewer: { model: "repo/pinned-model", thinking: "low" as const } };
-    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "inherit",
       thinking: "low",
     });
     // Thinking from an untrusted file is still usable; only the model is dropped.
-    expect(resolveReviewAgentSettings({}, undefined, "reviewer", file, { tracked: true, uncertain: false }).thinking).toBe("low");
+    expect(resolveReviewAgentSettings({}, undefined, "reviewer", file, reviewSettingsTrackingForTest({ tracked: true, uncertain: false })).thinking).toBe("low");
   });
 
   test("ignores untrusted light-tier model pins and warns", () => {
     const file = { light: { model: "repo/pinned-model", thinking: "low" as const } };
-    expect(resolveReviewAgentSettings({}, "high", "light", file, { tracked: false, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "light", file, reviewSettingsTrackingForTest({ tracked: false, uncertain: false }))).toEqual({
       model: "repo/pinned-model",
       thinking: "low",
     });
-    expect(resolveReviewAgentSettings({}, "high", "light", file, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "light", file, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "inherit",
       thinking: "low",
     });
-    expect(resolveReviewAgentSettings({}, "high", "light", file, { tracked: true, uncertain: true })).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "light", file, reviewSettingsTrackingForTest({ tracked: true, uncertain: true }))).toEqual({
       model: "inherit",
       thinking: "low",
     });
-    expect(reviewTrackedModelWarning({ tracked: true, uncertain: false }, file)).toContain("tracked in git");
-    expect(reviewTrackedModelWarning({ tracked: true, uncertain: true, reason: "boom" }, file)).toContain("Could not verify whether");
+    expect(reviewTrackedModelWarning(reviewSettingsTrackingForTest({ tracked: true, uncertain: false }), file)).toContain("tracked in git");
+    expect(reviewTrackedModelWarning(reviewSettingsTrackingForTest({ tracked: true, uncertain: true, reason: "boom" }), file)).toContain("Could not verify whether");
   });
 
   test("drops malformed model pins with whitespace even when trusted", () => {
     const file = { reviewer: { model: "acme / strong", thinking: "low" as const } };
-    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, { tracked: false, uncertain: false }).model).toBe(
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, reviewSettingsTrackingForTest({ tracked: false, uncertain: false })).model).toBe(
       "inherit",
     );
   });
 
   test("treats untracked temp dirs as untrusted-model safe (not tracked)", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
-    expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual({ tracked: false, uncertain: false });
+    expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual(reviewSettingsTrackingForTest({ tracked: false, uncertain: false }));
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
@@ -361,9 +362,9 @@ describe("review agent settings", () => {
     execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoRoot, stdio: "ignore" });
     writeReviewSettingsFile(repoRoot, { reviewer: { model: "repo/pinned-model", thinking: "low" } });
     execFileSync("git", ["add", "-f", REVIEW_SETTINGS_RELATIVE_PATH], { cwd: repoRoot, stdio: "ignore" });
-    expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual({ tracked: true, uncertain: false });
+    expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual(reviewSettingsTrackingForTest({ tracked: true, uncertain: false }));
     const file = readReviewSettingsFile(repoRoot);
-    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, { tracked: true, uncertain: false })).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toEqual({
       model: "inherit",
       thinking: "low",
     });
@@ -377,7 +378,7 @@ describe("review agent settings", () => {
     execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoRoot, stdio: "ignore" });
     writeReviewSettingsFile(repoRoot, { reviewer: { model: "repo/pinned-model", thinking: "low" } });
     // ls-files --error-unmatch exits 1 for an untracked file: trusted, not uncertain.
-    expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual({ tracked: false, uncertain: false });
+    expect(await getReviewSettingsTrackingAsync(repoRoot)).toEqual(reviewSettingsTrackingForTest({ tracked: false, uncertain: false }));
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
@@ -385,35 +386,35 @@ describe("review agent settings", () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
     mkdirSync(join(repoRoot, ".git"), { recursive: true });
     writeReviewSettingsFile(repoRoot, { reviewer: { model: "repo/pinned-model", thinking: "low" } });
-    expect(await getReviewSettingsTrackingAsync(repoRoot)).toMatchObject({ tracked: true, uncertain: true });
+    expect(await getReviewSettingsTrackingAsync(repoRoot)).toMatchObject(reviewSettingsTrackingForTest({ tracked: true, uncertain: true }));
     const file = readReviewSettingsFile(repoRoot);
-    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, { tracked: true, uncertain: true })).toEqual({
+    expect(resolveReviewAgentSettings({}, "high", "reviewer", file, reviewSettingsTrackingForTest({ tracked: true, uncertain: true }))).toEqual({
       model: "inherit",
       thinking: "low",
     });
-    expect(reviewSettingsSource({}, { reviewer: { model: "m" } }, { tracked: true, uncertain: true })).toBe("session");
+    expect(reviewSettingsSource({}, { reviewer: { model: "m" } }, reviewSettingsTrackingForTest({ tracked: true, uncertain: true }))).toBe("session");
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
   test("centralizes the tracked-model warning", () => {
     const modelFile = { reviewer: { model: "m" } };
-    expect(isTrustedReviewModel({ tracked: false, uncertain: false })).toBe(true);
-    expect(isTrustedReviewModel({ tracked: true, uncertain: false })).toBe(false);
-    expect(isTrustedReviewModel({ tracked: true, uncertain: true })).toBe(false);
-    expect(reviewTrackedModelWarning({ tracked: false, uncertain: false }, modelFile)).toBeUndefined();
-    expect(reviewTrackedModelWarning({ tracked: true, uncertain: false }, undefined)).toBeUndefined();
+    expect(isTrustedReviewModel(reviewSettingsTrackingForTest({ tracked: false, uncertain: false }))).toBe(true);
+    expect(isTrustedReviewModel(reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toBe(false);
+    expect(isTrustedReviewModel(reviewSettingsTrackingForTest({ tracked: true, uncertain: true }))).toBe(false);
+    expect(reviewTrackedModelWarning(reviewSettingsTrackingForTest({ tracked: false, uncertain: false }), modelFile)).toBeUndefined();
+    expect(reviewTrackedModelWarning(reviewSettingsTrackingForTest({ tracked: true, uncertain: false }), undefined)).toBeUndefined();
     // Thinking-only files stay silent: no model pin to distrust.
-    expect(reviewTrackedModelWarning({ tracked: true, uncertain: false }, { reviewer: { thinking: "low" } })).toBeUndefined();
-    expect(reviewTrackedModelWarning({ tracked: true, uncertain: false }, modelFile)).toContain("tracked in git");
-    expect(reviewTrackedModelWarning({ tracked: true, uncertain: true, reason: "boom" }, modelFile)).toContain("Could not verify whether");
+    expect(reviewTrackedModelWarning(reviewSettingsTrackingForTest({ tracked: true, uncertain: false }), { reviewer: { thinking: "low" } })).toBeUndefined();
+    expect(reviewTrackedModelWarning(reviewSettingsTrackingForTest({ tracked: true, uncertain: false }), modelFile)).toContain("tracked in git");
+    expect(reviewTrackedModelWarning(reviewSettingsTrackingForTest({ tracked: true, uncertain: true, reason: "boom" }), modelFile)).toContain("Could not verify whether");
   });
 
   test("reports where the settings came from", () => {
-    expect(reviewSettingsSource({ PI_REVIEW_MODEL: "m" }, undefined, { tracked: true, uncertain: false })).toBe("env");
-    expect(reviewSettingsSource({}, { light: { model: "m" } }, { tracked: true, uncertain: false })).toBe("session");
-    expect(reviewSettingsSource({}, { light: { model: "m" } }, { tracked: false, uncertain: false })).toBe("repo");
-    expect(reviewSettingsSource({}, { light: { thinking: "low" } }, { tracked: true, uncertain: false })).toBe("repo");
-    expect(reviewSettingsSource({}, undefined, { tracked: true, uncertain: false })).toBe("session");
-    expect(reviewSettingsSource({}, {}, { tracked: true, uncertain: false })).toBe("session");
+    expect(reviewSettingsSource({ PI_REVIEW_MODEL: "m" }, undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toBe("env");
+    expect(reviewSettingsSource({}, { light: { model: "m" } }, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toBe("session");
+    expect(reviewSettingsSource({}, { light: { model: "m" } }, reviewSettingsTrackingForTest({ tracked: false, uncertain: false }))).toBe("repo");
+    expect(reviewSettingsSource({}, { light: { thinking: "low" } }, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toBe("repo");
+    expect(reviewSettingsSource({}, undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toBe("session");
+    expect(reviewSettingsSource({}, {}, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toBe("session");
   });
 });
