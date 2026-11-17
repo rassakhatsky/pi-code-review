@@ -453,6 +453,58 @@ describe("review model setup", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("--config gate with a partially env-pinned tier still offers Keep", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    const before = { reviewer: { thinking: "low" }, light: { thinking: "low" } };
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify(before));
+    process.env.PI_REVIEW_MODEL_REVIEWER = "acme/strong";
+    let tierPrompts = 0;
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }] },
+      ui: {
+        select: async (title: string) => {
+          if (title.startsWith("Review setup - current:")) return "Keep current";
+          tierPrompts++;
+          return title.includes("model") ? "acme/strong" : "high";
+        },
+        confirm: async () => true,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("kept");
+    expect(tierPrompts).toBe(0);
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual(before);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("--config gate reset with a partially env-pinned tier keeps env routing", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ reviewer: { model: "acme/strong", thinking: "high" } }),
+    );
+    process.env.PI_REVIEW_MODEL_REVIEWER = "acme/strong";
+    const ctx = {
+      hasUI: true,
+      modelRegistry: { getAvailable: () => [{ id: "strong", provider: "acme", reasoning: true }] },
+      ui: {
+        select: async (title: string) => {
+          if (title.startsWith("Review setup - current:")) return "Reset to inherit (delete file)";
+          throw new Error("must not prompt tiers after reset");
+        },
+        confirm: async () => true,
+        notify: () => {},
+      },
+    } as unknown as ExtensionContext;
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("reset");
+    expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+    expect(await formatReviewCurrentConfig(repoRoot, undefined)).toContain("acme/strong");
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("--config gate resets to inherit by deleting the file", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
