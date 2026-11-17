@@ -57,9 +57,11 @@ export function isThinkingLevelsDegraded(model?: ReviewModelLike): boolean {
 }
 
 // Same catalogue `/models` shows: scoped set when the session narrows it,
-// else every available model. Sorted for a stable prompt order.
-function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: Map<string, ReviewModelLike> } {
+// else every available model. Sorted for a stable prompt order. Pure: collects
+// load warnings for the caller to emit on the prompt path, so no-op runs stay silent.
+function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: Map<string, ReviewModelLike>; warnings: string[] } {
   const byId = new Map<string, ReviewModelLike>();
+  const warnings: string[] = [];
   const scoped = ctx.scopedModels ?? [];
   let loadWarned = false;
   let skipped = 0;
@@ -71,9 +73,7 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
         return (ctx.modelRegistry?.getAvailable() ?? []) as readonly unknown[];
       } catch (error) {
         loadWarned = true;
-        if (ctx.hasUI) {
-          ctx.ui.notify(`Unable to load model catalogue (${error instanceof Error ? error.message : String(error)}); offering inherit only.`, "warning");
-        }
+        warnings.push(`Unable to load model catalogue (${error instanceof Error ? error.message : String(error)}); offering inherit only.`);
         return [];
       }
     })();
@@ -123,16 +123,21 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
     if (!byId.has(label) && !byId.has(entry.id)) byId.set(label, entry);
   }
   const ids = [REVIEW_MODEL_INHERIT_ID, ...[...byId.keys()].sort()];
-  if (skipped > 0 && ctx.hasUI) {
-    ctx.ui.notify(`Skipped ${skipped} malformed model catalogue entries; offering the remaining models only.`, "warning");
+  if (skipped > 0) {
+    warnings.push(`Skipped ${skipped} malformed model catalogue entries; offering the remaining models only.`);
   }
-  if (sanitized > 0 && ctx.hasUI) {
-    ctx.ui.notify(`Cleaned ${sanitized} models with invalid thinking-level entries; malformed levels are ignored or treated as unsupported.`, "warning");
+  if (sanitized > 0) {
+    warnings.push(`Cleaned ${sanitized} models with invalid thinking-level entries; malformed levels are ignored or treated as unsupported.`);
   }
-  if (byId.size === 0 && !loadWarned && ctx.hasUI) {
-    ctx.ui.notify(`Model catalogue empty or no usable entries; offering inherit only.`, "warning");
+  if (byId.size === 0 && !loadWarned) {
+    warnings.push(`Model catalogue empty or no usable entries; offering inherit only.`);
   }
-  return { ids, byId };
+  return { ids, byId, warnings };
+}
+
+function notifyReviewCatalogueWarnings(ctx: ExtensionContext, catalogue: { warnings: string[] }): void {
+  if (!ctx.hasUI) return;
+  for (const warning of catalogue.warnings) ctx.ui.notify(warning, "warning");
 }
 
 type ReviewModelLookup = { kind: "found"; model: ReviewModelLike } | { kind: "ambiguous" } | { kind: "unknown" };
@@ -255,7 +260,8 @@ export async function ensureReviewModelSetup(
     ? tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier))
     : tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && (existing?.[tier] === undefined || invalidSet.has(tier)));
   // Single catalogue snapshot per setup call so heal-vs-prompt cannot skew on a flaky registry.
-  let catalogue: { ids: string[]; byId: Map<string, ReviewModelLike> } | undefined;
+  // Load stays silent; warnings emit once below, only when prompting will happen.
+  let catalogue: { ids: string[]; byId: Map<string, ReviewModelLike>; warnings: string[] } | undefined;
   const getCatalogue = () => (catalogue ??= listReviewModelOptions(ctx));
   // Heal unknown saved models even when other tiers are missing, so a typo
   // in one tier does not persist because another tier prompted first.
@@ -360,6 +366,7 @@ export async function ensureReviewModelSetup(
   }
   if (missing.length === 0) return "no-change";
   if (!ctx.hasUI) return "no-change";
+  notifyReviewCatalogueWarnings(ctx, getCatalogue());
   const file: ReviewSettingsFile = {};
   if (existing?.reviewer !== undefined) file.reviewer = existing.reviewer;
   if (existing?.light !== undefined) file.light = existing.light;
