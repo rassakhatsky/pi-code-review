@@ -16,6 +16,7 @@ import {
   REVIEW_AGENT_NAMES,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
+  type ReviewTodoParams,
   type ReviewTodoScope,
 } from "../internal/review-todos.ts";
 import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
@@ -32,16 +33,26 @@ describe("review todo tool schema", () => {
   });
 
   test("requires fields based on the requested action", () => {
+    // Single object schema for Gemini/Copilot compat: root has type object,
+    // never anyOf. Per-action id/detail requirements are runtime-enforced.
+    expect((REVIEW_TODO_PARAMS as { type?: unknown }).type).toBe("object");
+    expect((REVIEW_TODO_PARAMS as { anyOf?: unknown }).anyOf).toBeUndefined();
     expect(Value.Check(REVIEW_TODO_PARAMS, { action: "list" })).toBe(true);
-    expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete" })).toBe(false);
     expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete", id: "scope" })).toBe(true);
-    expect(Value.Check(REVIEW_TODO_PARAMS, { action: "block", id: "scope" })).toBe(false);
-    expect(Value.Check(REVIEW_TODO_PARAMS, { action: "block", id: "scope", detail: "  " })).toBe(false);
     expect(Value.Check(REVIEW_TODO_PARAMS, {
       action: "block",
       id: "scope",
       detail: "blocked because the reviewer failed",
     })).toBe(true);
+
+    const state = createReviewTodoState("full", undefined, scope, 123);
+    expect(applyReviewTodoAction(state, { action: "complete" } as ReviewTodoParams).error).toBe("id is required");
+    expect(applyReviewTodoAction(state, { action: "block", id: "scope" } as ReviewTodoParams).error).toBe(
+      "detail is required when blocking a review todo",
+    );
+    expect(
+      applyReviewTodoAction(state, { action: "block", id: "scope", detail: "  " }).error,
+    ).toBe("detail is required when blocking a review todo");
   });
 });
 

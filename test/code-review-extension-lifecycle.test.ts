@@ -3405,7 +3405,7 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      const answers: Array<string | undefined> = ["inherit", "Follow session (/thinking)"];
+      const answers: Array<string | undefined> = ["Update values", "inherit", "Follow session (/thinking)"];
       context.ui.select = async () => answers.shift();
       context.ui.confirm = async () => true;
       await harness.commands.get("code-review")!.handler("--config", context);
