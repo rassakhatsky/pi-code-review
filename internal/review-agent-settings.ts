@@ -161,8 +161,8 @@ export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<
     return { tracked: true, uncertain: false, [reviewTrackingBrand]: true as const };
   } catch (error) {
     // Promisified execFile reports the exit code as `code`; sync reports `status`.
-    const code = (error as { status?: number; code?: number })?.status
-      ?? (error as { status?: number; code?: number })?.code;
+    const code = (error as { status?: number | string; code?: number | string })?.status
+      ?? (error as { status?: number | string; code?: number | string })?.code;
     if (code === 1) return { tracked: false, uncertain: false, [reviewTrackingBrand]: true as const };
     if (!existsSync(join(repoRoot, ".git"))) return { tracked: false, uncertain: false, [reviewTrackingBrand]: true as const };
     const reason = error instanceof Error ? error.message : String(error);
