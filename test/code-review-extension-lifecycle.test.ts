@@ -3330,6 +3330,63 @@ describe("code review extension foreground lifecycle", () => {
     }
   });
 
+  test("--config keep preserves the file and never starts a review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = saveReviewEnv();
+    try {
+      mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+      const before = { reviewer: { thinking: "low" }, light: { thinking: "low" } };
+      writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify(before));
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      let tierPrompts = 0;
+      context.ui.select = async (title: string) => {
+        if (title.startsWith("Review setup - current:")) return "Keep current";
+        tierPrompts++;
+        return undefined;
+      };
+      context.ui.confirm = async () => true;
+      await harness.commands.get("code-review")!.handler("--config", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.appendedStates).toHaveLength(0);
+      expect(tierPrompts).toBe(0);
+      expect(harness.notifications.some(({ message }) => message.includes("kept the current configuration"))).toBe(true);
+      expect(harness.notifications.filter(({ message }) => message.includes("Review models (")).length).toBe(1);
+      expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual(before);
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
+  test("--config reset deletes the file and re-prints routing without starting a review", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = saveReviewEnv();
+    try {
+      mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+      writeFileSync(
+        join(repoRoot, ".pi", "code-review-settings.json"),
+        JSON.stringify({ reviewer: { model: "acme/strong", thinking: "high" } }),
+      );
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      context.ui.select = async (title: string) => {
+        if (title.startsWith("Review setup - current:")) return "Reset to inherit (delete file)";
+        throw new Error("must not prompt tiers after reset");
+      };
+      context.ui.confirm = async () => true;
+      await harness.commands.get("code-review")!.handler("--config", context);
+      expect(harness.sentMessages).toHaveLength(0);
+      expect(harness.appendedStates).toHaveLength(0);
+      expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+      expect(harness.notifications.some(({ message }) => message.includes("now following the session"))).toBe(true);
+      expect(harness.notifications.filter(({ message }) => message.includes("Review models (")).length).toBe(2);
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
   test("--config with env-pinned tiers skips prompts and never starts a review", async () => {
     const { repoRoot } = createReviewRepository();
     const saved = saveReviewEnv();
