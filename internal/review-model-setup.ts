@@ -207,7 +207,7 @@ async function promptForReviewThinking(
   const picked = await ctx.ui.select(title, followAvailable ? [FOLLOW_SESSION_THINKING_LABEL, ...ordered] : [...ordered]);
   if (picked === undefined) return undefined;
   if (picked === FOLLOW_SESSION_THINKING_LABEL) return "follow";
-  return normalizeReviewThinking(picked) ?? "follow";
+  return normalizeReviewThinking(picked);
 }
 
 export async function ensureReviewModelSetup(
