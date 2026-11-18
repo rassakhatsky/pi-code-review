@@ -40,11 +40,11 @@ Ralphex task iteration with per-task commits. Each task lands green with its tes
 
 ### Task 2: Fix-mode uses defaults
 
-- [ ] Resolve effective scope/landing as env, then file, then safe defaults; skip answered prompts when configured.
-- [ ] Keep zero-findings optional offer and unparsable-optional notices; headless keeps current stop/skip behavior using resolved defaults.
-- [ ] Preserve baseline guards (HEAD/main moved, missing report, truncation-incomplete refusal) and working-tree warnings.
-- [ ] Tests: default resolution precedence, prompt-skipped paths, headless fallbacks.
-- [ ] Run targeted fix-mode tests green before next task.
+- [x] Resolve effective scope/landing as env, then file, then safe defaults; skip answered prompts when configured.
+- [x] Keep zero-findings optional offer and unparsable-optional notices; headless keeps current stop/skip behavior using resolved defaults.
+- [x] Preserve baseline guards (HEAD/main moved, missing report, truncation-incomplete refusal) and working-tree warnings.
+- [x] Tests: default resolution precedence, prompt-skipped paths, headless fallbacks.
+- [x] Run targeted fix-mode tests green before next task.
 
 ### Task 3: Override flags and auto-fix
 

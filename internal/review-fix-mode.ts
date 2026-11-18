@@ -1,6 +1,13 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+  getReviewSettingsTrackingAsync,
+  readReviewSettingsFile,
+  resolveReviewFixDefaults,
+  type ReviewSettingsFile,
+  type ReviewSettingsTracking,
+} from "./review-agent-settings.js";
 import { resolveRepoRootAsync } from "./review-git-exclude.js";
 import { REVIEW_DIFF_TRUNCATED_SIGNAL } from "./review-git-scope-guard.js";
 import { isRecord, REVIEW_TODO_ENTRY, type ReviewTodoState } from "./review-todos.js";
@@ -166,11 +173,18 @@ export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): str
   return undefined;
 }
 
+export type ReviewFixModeOverrides = {
+  env?: Readonly<Record<string, string | undefined>>;
+  file?: ReviewSettingsFile | undefined;
+  tracking?: ReviewSettingsTracking;
+};
+
 export async function runReviewFixMode(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   state: ReviewTodoState | undefined,
   onFixDispatch?: (unstaged: boolean) => void,
+  fixOverrides?: ReviewFixModeOverrides,
 ): Promise<void> {
   const completed = state
     && !state.active
@@ -243,6 +257,13 @@ export async function runReviewFixMode(
     );
   }
   const effectiveFindingsCount = textFindingsCount ?? completed.findingsCount;
+  // Effective scope/landing is env, then repo file, then safe defaults
+  // (findings-only, unstaged). Configured answers skip their prompts;
+  // unconfigured paths keep the existing ask/stop behavior.
+  const fixEnv = fixOverrides?.env ?? process.env;
+  const fixFile = fixOverrides?.file !== undefined ? fixOverrides.file : readReviewSettingsFile(fixRepoRoot);
+  const fixTracking = fixOverrides?.tracking ?? await getReviewSettingsTrackingAsync(fixRepoRoot);
+  const fixDefaults = resolveReviewFixDefaults(fixEnv, fixFile, fixTracking);
   let fixOptionalOnly = false;
   let fixIncludeOptional = false;
   if (effectiveFindingsCount === 0) {
@@ -260,17 +281,26 @@ export async function runReviewFixMode(
       ctx.ui.notify("Optional feedback is present but has no actionable suggestions to apply; apply any remaining items manually.", "info");
       return;
     }
-    // Non-UI cannot ask, so stop with an actionable message.
-    if (!ctx.hasUI) {
-      ctx.ui.notify(`Last review reported no Findings, but ${optional.count} suggestions in Optional feedback. Rerun with UI to apply them.`, "info");
-      return;
+    // Non-UI cannot ask, so stop with an actionable message unless the
+    // stored scope already answers (includeOptional true applies without UI).
+    if (fixDefaults.scopeConfigured) {
+      if (!fixDefaults.includeOptional) {
+        ctx.ui.notify("Last review reported no findings to fix.", "info");
+        return;
+      }
+      fixOptionalOnly = true;
+    } else {
+      if (!ctx.hasUI) {
+        ctx.ui.notify(`Last review reported no Findings, but ${optional.count} suggestions in Optional feedback. Rerun with UI to apply them.`, "info");
+        return;
+      }
+      const optionalChoice = await ctx.ui.select(`No Findings, ${optional.count} suggestions in Optional feedback. Apply them?`, [
+        "Apply suggestions",
+        "Stop",
+      ]);
+      if (optionalChoice !== "Apply suggestions") return;
+      fixOptionalOnly = true;
     }
-    const optionalChoice = await ctx.ui.select(`No Findings, ${optional.count} suggestions in Optional feedback. Apply them?`, [
-      "Apply suggestions",
-      "Stop",
-    ]);
-    if (optionalChoice !== "Apply suggestions") return;
-    fixOptionalOnly = true;
   } else {
     // Findings and actionable Optional feedback coexist: let the user pick the fix scope, like the commit landing menu below.
     const optional = describePublishedReviewOptional(lastReport);
@@ -278,7 +308,9 @@ export async function runReviewFixMode(
       ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
     }
     if (optional.kind === "count" && optional.count > 0) {
-      if (!ctx.hasUI) {
+      if (fixDefaults.scopeConfigured) {
+        fixIncludeOptional = fixDefaults.includeOptional;
+      } else if (!ctx.hasUI) {
         ctx.ui.notify(`${optional.count} optional suggestions skipped; rerun with UI for Findings + optional.`, "info");
       } else {
       const findingsOnlyOption = "Findings only";
@@ -311,7 +343,9 @@ export async function runReviewFixMode(
     );
   }
   let fixCommitPerFinding = false;
-  if (ctx.hasUI) {
+  if (fixDefaults.landingConfigured) {
+    fixCommitPerFinding = fixDefaults.landing === "per-fix-commit";
+  } else if (ctx.hasUI) {
     const fixCommitChoice = await ctx.ui.select("How should review fixes land?", [
       "Leave fixes unstaged",
       "Commit each fix as you go (one commit per fix)",

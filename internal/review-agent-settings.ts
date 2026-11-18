@@ -209,6 +209,60 @@ export function resolveReviewFixSettings(
   return normalized;
 }
 
+export const REVIEW_FIX_SCOPE_ENV = "PI_REVIEW_FIX_SCOPE";
+export const REVIEW_FIX_LANDING_ENV = "PI_REVIEW_FIX_LANDING";
+export const REVIEW_FIX_AUTO_ENV = "PI_REVIEW_FIX_AUTO";
+
+export function normalizeReviewFixScopeEnv(value: string | undefined): boolean | undefined {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (normalized === "findings") return false;
+  if (normalized === "findings-optional") return true;
+  return undefined;
+}
+
+export function normalizeReviewFixLandingEnv(value: string | undefined): ReviewFixLanding | undefined {
+  return normalizeReviewFixLanding(value?.trim().toLowerCase());
+}
+
+export function normalizeReviewFixAutoEnv(value: string | undefined): boolean | undefined {
+  const normalized = value?.trim();
+  if (normalized === "1") return true;
+  if (normalized === "0") return false;
+  return undefined;
+}
+
+export type ReviewFixDefaults = {
+  includeOptional: boolean;
+  landing: ReviewFixLanding;
+  scopeConfigured: boolean;
+  landingConfigured: boolean;
+  autoFix: boolean;
+  autoConfigured: boolean;
+};
+
+export function resolveReviewFixDefaults(
+  env: Readonly<Record<string, string | undefined>>,
+  file: ReviewSettingsFile | undefined,
+  tracking: ReviewSettingsTracking,
+): ReviewFixDefaults {
+  const envScope = normalizeReviewFixScopeEnv(env[REVIEW_FIX_SCOPE_ENV]);
+  const envLanding = normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]);
+  const envAuto = normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]);
+  const fileFix = resolveReviewFixSettings(file, tracking);
+  const includeOptional = envScope ?? fileFix?.includeOptional ?? false;
+  const landing = envLanding ?? fileFix?.landing ?? "unstaged";
+  const autoFix = envAuto ?? fileFix?.autoFix ?? false;
+  return {
+    includeOptional,
+    landing,
+    scopeConfigured: envScope !== undefined || fileFix?.includeOptional !== undefined,
+    landingConfigured: envLanding !== undefined || fileFix?.landing !== undefined,
+    autoFix,
+    autoConfigured: envAuto !== undefined || fileFix?.autoFix !== undefined,
+  };
+}
+
 export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<ReviewSettingsTracking> {
   try {
     await execFileAsync("git", ["ls-files", "--error-unmatch", REVIEW_SETTINGS_RELATIVE_PATH], {
