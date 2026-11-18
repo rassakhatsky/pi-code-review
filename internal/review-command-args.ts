@@ -13,6 +13,7 @@ export const REVIEW_COMMAND_OPTIONS = [
   { flag: "--nits", help: "Include nitpick (non-blocking) feedback; dropped by default" },
   { flag: "--reviewer", help: "Append compact per-issue comments for the PR author (location, issue, how to check; fix line only when self-contained)" },
   { flag: "--pr <n>", help: "Add PR #n title/body as author-intent context (uses gh)" },
+  { flag: "--loop", help: "Review, auto-fix, and re-review until clean (max 3 rounds)" },
   { flag: "--fix", help: "Apply fixes from the last completed review; run alone" },
   { flag: "--findings-only", help: "Apply Findings only (only with --fix)" },
   { flag: "--include-optional", help: "Apply Findings + optional suggestions (only with --fix)" },
@@ -44,6 +45,7 @@ export type ParsedReviewCommand =
     deepReview: boolean;
     fixReview: boolean;
     configReview: boolean;
+    loopReview: boolean;
     // One optional per fix axis (undefined = flag absent): a single value
     // per axis keeps mutually exclusive pairs unrepresentable in the type.
     // fixScope false = --findings-only, true = --include-optional.
@@ -67,6 +69,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   let deepReview = false;
   let fixReview = false;
   let configReview = false;
+  let loopReview = false;
   let findingsOnly = false;
   let includeOptional = false;
   let commitPerFix = false;
@@ -130,6 +133,10 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       configReview = true;
       continue;
     }
+    if (token === "--loop") {
+      loopReview = true;
+      continue;
+    }
     if (token === "--only") {
       if (onlyAgent !== undefined) {
         return {
@@ -188,6 +195,30 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     };
   }
   if (hasHelp) return { kind: "help" };
+  if (loopReview && fixReview) {
+    return {
+      kind: "error",
+      message: "/code-review --loop cannot be combined with --fix; --loop runs its own review with auto-fix and re-review.",
+    };
+  }
+  if (loopReview && configReview) {
+    return {
+      kind: "error",
+      message: "/code-review --loop cannot be combined with --config; run it alone to show the current configuration and re-run setup.",
+    };
+  }
+  if (loopReview && noAutoFix) {
+    return {
+      kind: "error",
+      message: "/code-review --loop cannot be combined with --no-auto-fix; --loop always runs auto-fix with per-fix commits.",
+    };
+  }
+  if (loopReview && reviewerReview && !fullReview && !nitsReview && !deepReview && !quickReview && onlyAgent === undefined && prNumber === undefined) {
+    return {
+      kind: "error",
+      message: "/code-review --loop cannot be combined with bare --reviewer; --loop runs a fresh review with auto-fix and re-review, while bare --reviewer reuses the last report without re-running reviewers.",
+    };
+  }
   if (findingsOnly && includeOptional) {
     return {
       kind: "error",
@@ -264,5 +295,5 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     mode = "single";
     agent = "code-reviewer";
   }
-  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, fixScope, fixLanding, noAutoFix, prNumber, mode, agent };
+  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixScope, fixLanding, noAutoFix, prNumber, mode, agent };
 }

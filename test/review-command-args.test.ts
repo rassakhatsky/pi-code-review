@@ -85,6 +85,7 @@ describe("review command args", () => {
       deepReview: false,
       fixReview: false,
       configReview: true,
+      loopReview: false,
       fixScope: undefined,
       fixLanding: undefined,
       noAutoFix: false,
@@ -99,6 +100,34 @@ describe("review command args", () => {
       expect(parsed.kind).toBe("error");
       if (parsed.kind === "error") expect(parsed.message).toContain("--config");
     }
+  });
+
+  test("parses --loop alone and with compatible intent flags", () => {
+    expect(parseReviewCommandArgs("--loop")).toEqual(
+      expect.objectContaining({ kind: "run", loopReview: true }),
+    );
+    for (const args of ["--loop --quick", "--loop --deep", "--loop --full", "--loop --nits", "--loop --pr 123", "--loop --only code-reviewer", "--loop --reviewer --quick", "--loop --reviewer --nits"]) {
+      expect(parseReviewCommandArgs(args)).toEqual(
+        expect.objectContaining({ kind: "run", loopReview: true }),
+      );
+    }
+    expect(parseReviewCommandArgs("")).toEqual(expect.objectContaining({ kind: "run", loopReview: false }));
+  });
+
+  test("rejects --loop with --fix, --config, --no-auto-fix, and bare --reviewer", () => {
+    for (const args of ["--loop --fix", "--loop --config", "--loop --no-auto-fix", "--loop --reviewer"]) {
+      const parsed = parseReviewCommandArgs(args);
+      expect(parsed.kind).toBe("error");
+      if (parsed.kind === "error") expect(parsed.message).toContain("--loop");
+    }
+    const fixError = parseReviewCommandArgs("--loop --fix");
+    if (fixError.kind === "error") expect(fixError.message).toContain("--fix");
+    const configError = parseReviewCommandArgs("--loop --config");
+    if (configError.kind === "error") expect(configError.message).toContain("--config");
+    const noAutoFixError = parseReviewCommandArgs("--loop --no-auto-fix");
+    if (noAutoFixError.kind === "error") expect(noAutoFixError.message).toContain("--no-auto-fix");
+    const reviewerError = parseReviewCommandArgs("--loop --reviewer");
+    if (reviewerError.kind === "error") expect(reviewerError.message).toContain("--reviewer");
   });
 
   test("answers --help without running", () => {
