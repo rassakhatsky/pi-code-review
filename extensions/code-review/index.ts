@@ -1322,20 +1322,26 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const skipAutoFix = lifecycle.reviewNoAutoFix;
       lifecycle.reviewNoAutoFix = false;
       if (completedState && !completedState.active && completedState.outcome === "complete" && completedState.scope) {
+        let autoRepoRoot: string | undefined;
+        let autoDefaults: { autoFix: boolean } | undefined;
         try {
-          const autoRepoRoot = completedState.scope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
+          autoRepoRoot = completedState.scope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
           if (autoRepoRoot) {
             const autoFile = readReviewSettingsFile(autoRepoRoot);
             const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
-            const autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
-            if (shouldAutoFixAfterReview(completedState, autoDefaults, skipAutoFix)) {
-              await runReviewFixMode(pi, ctx, completedState, (unstaged) => {
-                lifecycle.reviewFixCommitBlockActive = unstaged;
-              });
-            }
+            autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
           }
         } catch {
           // Best-effort: a failed auto-fix resolve never breaks the review.
+        }
+        if (autoRepoRoot && autoDefaults && shouldAutoFixAfterReview(completedState, autoDefaults, skipAutoFix)) {
+          try {
+            await runReviewFixMode(pi, ctx, completedState, (unstaged) => {
+              lifecycle.reviewFixCommitBlockActive = unstaged;
+            });
+          } catch (error) {
+            ctx.ui.notify(`Auto-fix failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
+          }
         }
       }
     }
