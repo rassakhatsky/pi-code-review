@@ -1005,6 +1005,37 @@ describe("code review extension foreground lifecycle", () => {
     }, context)).toBeUndefined();
   });
 
+  test("fix CLI overrides win once over file without prompting and leave file unchanged", async () => {
+    const { repoRoot } = createReviewRepository();
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ fix: { includeOptional: true, landing: "per-fix-commit", autoFix: false } }),
+    );
+    const before = readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8");
+    const completed = completedScopeState(repoRoot, 1);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n",
+    ]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    const selects: string[] = [];
+    (context.ui as unknown as { select: (label: string, choices: string[]) => Promise<string | undefined> }).select = async (label: string) => {
+      selects.push(label);
+      return undefined;
+    };
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix --findings-only --leave-unstaged", context);
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("suggestion blocks and the concrete fix directions under Findings");
+    expect(harness.sentMessages[0]).toContain("Keep fixes unstaged");
+    expect(selects).toEqual([]);
+    expect(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8")).toBe(before);
+  });
+
   test("lists the active checklist without persisting an unchanged snapshot", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
