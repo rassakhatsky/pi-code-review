@@ -410,6 +410,9 @@ export function findInvalidReviewFixFields(fixValue: unknown): string[] {
   if ("includeOptional" in record && typeof record.includeOptional !== "boolean") invalid.push("includeOptional");
   if ("autoFix" in record && typeof record.autoFix !== "boolean") invalid.push("autoFix");
   if ("landing" in record && normalizeReviewFixLanding(record.landing) === undefined) invalid.push("landing");
+  for (const key of Object.keys(record)) {
+    if (key !== "includeOptional" && key !== "autoFix" && key !== "landing") invalid.push(key);
+  }
   return invalid;
 }
 
