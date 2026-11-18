@@ -254,4 +254,10 @@ describe("auto-fix on/off paths", () => {
     expect(shouldAutoFixAfterReview({ ...complete, active: true }, { autoFix: true }, false)).toBe(false);
     expect(shouldAutoFixAfterReview({ ...complete, outcome: "incomplete" }, { autoFix: true }, false)).toBe(false);
   });
+
+  test("one-shot skip does not stick for the next review", () => {
+    const complete = completedState(scope as never, "complete");
+    expect(shouldAutoFixAfterReview(complete, { autoFix: true }, true)).toBe(false);
+    expect(shouldAutoFixAfterReview(complete, { autoFix: true }, false)).toBe(true);
+  });
 });
