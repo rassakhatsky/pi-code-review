@@ -1339,17 +1339,20 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
             autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
             autoOverrides = { env: process.env, file: autoFile ?? null, tracking: autoTracking };
-            // Gate-false path never runs fix mode, so surface bad fix config here.
+            // Raw disk problems surface here on every path: gate-true
+            // dispatches with a normalized snapshot that can no longer see
+            // them, so fix mode cannot warn once for these.
+            if (autoStatus.status === "unreadable") {
+              ctx.ui.notify(`Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); falling back to safe defaults until fixed.`, "warning");
+            } else {
+              const invalidFix = findInvalidReviewFileFix(autoRepoRoot);
+              if (invalidFix.length > 0) {
+                ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
+              }
+            }
+            // Gate-false path never runs fix mode, so surface remaining bad fix config here.
             // Gate-true path lets fix mode warn once when it dispatches.
             if (!shouldAutoFixAfterReview(completedState, autoDefaults, skipAutoFix)) {
-              if (autoStatus.status === "unreadable") {
-                ctx.ui.notify(`Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); falling back to safe defaults until fixed.`, "warning");
-              } else {
-                const invalidFix = findInvalidReviewFileFix(autoRepoRoot);
-                if (invalidFix.length > 0) {
-                  ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
-                }
-              }
               const trackedWarning = reviewTrackedFixWarning(autoTracking, autoFile);
               if (trackedWarning) ctx.ui.notify(trackedWarning, "warning");
               for (const warning of collectInvalidReviewFixEnvWarnings(process.env)) {
