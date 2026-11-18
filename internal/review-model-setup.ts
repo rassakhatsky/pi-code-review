@@ -558,7 +558,7 @@ export async function ensureReviewModelSetup(
     const { ids, byId } = getCatalogue();
     if (!(await askTier(missing[0], ids, byId))) return "no-change";
   }
-  // --config Update also refreshes fix defaults without touching tiers:
+  // --config Update also refreshes fix defaults; unpinned tiers still re-prompt first:
   // only non-env fix keys prompt, and cancelling keeps the whole file.
   if (configUpdate) {
     const coverage = reviewFixEnvCoverage(env);
