@@ -64,13 +64,18 @@ import {
 } from "../../internal/review-fanout-validation.js";
 import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
 import {
+  collectInvalidReviewFixEnvWarnings,
   currentReviewThinking,
+  findInvalidReviewFileFix,
   getReviewSettingsTrackingAsync,
   readReviewSettingsFile,
+  readReviewSettingsFileWithStatus,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
   resolveReviewFixDefaults,
+  reviewTrackedFixWarning,
   reviewTrackedModelWarning,
+  REVIEW_SETTINGS_RELATIVE_PATH,
   type ReviewAgentTier,
 } from "../../internal/review-agent-settings.js";
 import {
@@ -1327,8 +1332,21 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         try {
           autoRepoRoot = completedState.scope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
           if (autoRepoRoot) {
-            const autoFile = readReviewSettingsFile(autoRepoRoot);
+            const autoStatus = readReviewSettingsFileWithStatus(autoRepoRoot);
+            if (autoStatus.status === "unreadable") {
+              ctx.ui.notify(`Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); falling back to safe defaults until fixed.`, "warning");
+            }
+            const autoFile = autoStatus.file ?? readReviewSettingsFile(autoRepoRoot);
             const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
+            for (const warning of collectInvalidReviewFixEnvWarnings(process.env)) {
+              ctx.ui.notify(warning, "warning");
+            }
+            const invalidFix = findInvalidReviewFileFix(autoRepoRoot);
+            if (invalidFix.length > 0) {
+              ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
+            }
+            const fixTrackingWarning = reviewTrackedFixWarning(autoTracking, autoFile);
+            if (fixTrackingWarning) ctx.ui.notify(fixTrackingWarning, "warning");
             autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
           }
         } catch (error) {
