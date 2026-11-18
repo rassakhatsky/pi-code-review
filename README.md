@@ -136,6 +136,15 @@ Fix answers are remembered per repo so repeat runs stop asking. The first unconf
 /code-review --fix --findings-only --leave-unstaged
 ```
 
+Loop until clean from bash (same session so `--fix` finds the report; `--commit` lands inside, no extra git step):
+
+```bash
+pi --print --session-id review-loop "/code-review" > /tmp/review.txt
+grep -q "No issues found" /tmp/review.txt || pi --print --session-id review-loop "/code-review --fix --commit --include-optional"
+```
+
+Repeat; stop on incomplete/truncated coverage.
+
 When auto-fix is on, a completed review with actionable findings applies fixes without a second `--fix` invocation. Enable it via `/code-review --config` Update, or `export PI_REVIEW_FIX_AUTO="1"`; pass `--no-auto-fix` once to skip it for a single run.
 
 Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same `main`/`HEAD`/changed-file set, the command reports `No changes since last review at <headSha>; N findings stand.` instead of re-running; a completed single-lens review never satisfies the skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review.

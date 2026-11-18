@@ -1412,6 +1412,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "  /code-review --pr 123",
     "  /code-review --reviewer",
     "  /code-review --fix",
+    "",
+    "Loop until clean (bash, same session so --fix finds the report):",
+    "  pi --print --session-id review-loop \"/code-review\" > /tmp/review.txt",
+    "  grep -q \"No issues found\" /tmp/review.txt || pi --print --session-id review-loop \"/code-review --fix --commit --include-optional\"",
+    "  Repeat; stop on incomplete/truncated coverage."
   ].join("\n");
 
   pi.registerCommand("code-review", {
