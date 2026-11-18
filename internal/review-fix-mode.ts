@@ -332,7 +332,8 @@ export async function runReviewFixMode(
     // stored scope already answers (includeOptional true applies without UI).
     if (effectiveScopeConfigured) {
       if (!effectiveIncludeDefault) {
-        ctx.ui.notify("Last review reported no findings to fix.", "info");
+        const skipped = optional.kind === "count" ? ` ${optional.count} optional suggestions skipped due to Findings-only scope.` : "";
+        ctx.ui.notify(`Last review reported no findings to fix.${skipped}`, "info");
         return;
       }
       fixOptionalOnly = true;
@@ -357,6 +358,9 @@ export async function runReviewFixMode(
     if (optional.kind === "count" && optional.count > 0) {
       if (effectiveScopeConfigured) {
         fixIncludeOptional = effectiveIncludeDefault;
+        if (!effectiveIncludeDefault) {
+          ctx.ui.notify(`${optional.count} optional suggestions skipped due to Findings-only scope.`, "info");
+        }
       } else if (!ctx.hasUI) {
         ctx.ui.notify(`${optional.count} optional suggestions skipped; rerun with UI for Findings + optional.`, "info");
       } else {
