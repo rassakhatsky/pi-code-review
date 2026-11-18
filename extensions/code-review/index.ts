@@ -1521,10 +1521,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "  /code-review --reviewer",
     "  /code-review --fix",
     "",
-    "Loop until clean (bash, same session so --fix finds the report):",
-    "  pi --print --session-id review-loop \"/code-review\" > /tmp/review.txt",
-    "  grep -q \"No issues found\" /tmp/review.txt || pi --print --session-id review-loop \"/code-review --fix --commit --include-optional\"",
-    "  Repeat; stop on incomplete/truncated coverage."
+    "Loop until clean (bash, each run independent; auto-fix commits inside):",
+    "  export PI_REVIEW_FIX_AUTO=1 PI_REVIEW_FIX_LANDING=per-fix-commit PI_REVIEW_FIX_SCOPE=findings-optional",
+    "  for i in 1 2 3 4 5; do pi --print \"/code-review\" > /tmp/review.txt",
+    "    grep -q \"No issues found\" /tmp/review.txt && break",
+    "    grep -qi \"incomplete\\|truncated\" /tmp/review.txt && break; done",
   ].join("\n");
 
   pi.registerCommand("code-review", {

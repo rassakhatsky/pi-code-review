@@ -136,14 +136,18 @@ Fix answers are remembered per repo so repeat runs stop asking. The first unconf
 /code-review --fix --findings-only --leave-unstaged
 ```
 
-Loop until clean from bash (same session so `--fix` finds the report; `--commit` lands inside, no extra git step):
+Loop until clean from bash. Each run is independent (no `--session-id` needed): with auto-fix on, one `/code-review` reviews and commits fixes in the same session, and the next run sees the new `HEAD`. Start with a clean tree; `--commit` refuses on dirty trees.
 
 ```bash
-pi --print --session-id review-loop "/code-review" > /tmp/review.txt
-grep -q "No issues found" /tmp/review.txt || pi --print --session-id review-loop "/code-review --fix --commit --include-optional"
+export PI_REVIEW_FIX_AUTO="1" PI_REVIEW_FIX_LANDING="per-fix-commit" PI_REVIEW_FIX_SCOPE="findings-optional"
+for i in 1 2 3 4 5; do
+  pi --print "/code-review" > /tmp/review.txt
+  grep -q "No issues found" /tmp/review.txt && break
+  grep -qi "incomplete\\|truncated" /tmp/review.txt && break
+done
 ```
 
-Repeat; stop on incomplete/truncated coverage.
+Stop on clean, on incomplete/truncated coverage, or after 5 rounds. (`--fix` alone still needs the same session as its review; the loop above avoids that by fixing inside each run.)
 
 When auto-fix is on, a completed review with actionable findings applies fixes without a second `--fix` invocation. Enable it via `/code-review --config` Update, or `export PI_REVIEW_FIX_AUTO="1"`; pass `--no-auto-fix` once to skip it for a single run.
 
