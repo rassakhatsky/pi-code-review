@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { writeReviewSettingsFile } from "../internal/review-agent-settings.ts";
+import { writeReviewSettingsFile, type ReviewFixLanding } from "../internal/review-agent-settings.ts";
 import { runReviewFixMode } from "../internal/review-fix-mode.ts";
 import { REVIEW_TODO_ENTRY } from "../internal/review-todos.ts";
 import {
@@ -16,7 +16,7 @@ import {
 
 const REPORT = "## Findings\n1. issue (blocking): fix the leak\n";
 
-async function runSettlement(repoRoot: string, settingsFix: { includeOptional: boolean; landing: "unstaged"; autoFix: boolean }, args: string, report?: string) {
+async function runSettlement(repoRoot: string, settingsFix: { includeOptional: boolean; landing: ReviewFixLanding; autoFix: boolean }, args: string, report?: string) {
   writeReviewSettingsFile(repoRoot, { fix: settingsFix });
   const { createReviewTodoState, finalizeReviewTodoState } = await import("../internal/review-todos.ts");
   const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
@@ -190,5 +190,17 @@ describe("auto-fix settlement dispatch", () => {
     expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
     const newNotifies = harness.notifications.slice(notifyBefore);
     expect(newNotifies.filter((n) => n.message.includes("unrecognized fix defaults")).length).toBe(1);
+  });
+
+  test("settlement forwards file landing to the fixer dispatch", async () => {
+    // Landing only surfaces in the dispatched fixer message, which proxies
+    // the commit-block callback settlement cannot observe from the harness.
+    for (const [landing, text] of [["per-fix-commit", "Commit each Finding"], ["unstaged", "Keep fixes unstaged"]] as const) {
+      const { repoRoot } = createReviewRepository();
+      const { harness, sentBefore } = await runSettlement(repoRoot, { includeOptional: false, landing, autoFix: true }, "", REPORT);
+      const dispatched = harness.sentMessages.slice(sentBefore);
+      expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
+      expect(dispatched.some((m) => m.includes(text))).toBe(true);
+    }
   });
 });
