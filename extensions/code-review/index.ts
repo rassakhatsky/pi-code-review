@@ -1338,7 +1338,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             const autoFile = autoStatus.file;
             const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
             autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
-            autoOverrides = { env: process.env, file: autoFile ?? null, tracking: autoTracking };
+            autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking };
             // Raw disk problems surface here on every path: gate-true
             // dispatches with a normalized snapshot that can no longer see
             // them, so fix mode cannot warn once for these.

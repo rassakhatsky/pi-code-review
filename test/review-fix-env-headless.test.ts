@@ -158,7 +158,7 @@ describe("fix headless stays prompt-free", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: { PI_REVIEW_FIX_SCOPE: "bogus", PI_REVIEW_FIX_LANDING: "bogus" },
-        file: { fix: { includeOptional: true, landing: "per-fix-commit" } },
+        fileResolution: { kind: "snapshot", file: { fix: { includeOptional: true, landing: "per-fix-commit" } } },
         tracking: trusted,
       });
       expect(sent).toHaveLength(1);
@@ -182,7 +182,7 @@ describe("fix headless stays prompt-free", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        file: undefined,
+        fileResolution: { kind: "disk" },
         tracking: trusted,
       });
       expect(sent).toHaveLength(1);
@@ -206,7 +206,7 @@ describe("fix headless stays prompt-free", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        file: undefined,
+        fileResolution: { kind: "disk" },
         tracking: trusted,
       });
       expect(sent).toHaveLength(0);

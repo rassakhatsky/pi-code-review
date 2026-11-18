@@ -84,7 +84,7 @@ describe("zero findings with configured findings-only", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        file: { fix: { includeOptional: false, landing: "unstaged" } },
+        fileResolution: { kind: "snapshot", file: { fix: { includeOptional: false, landing: "unstaged" } } },
         tracking: trusted,
       });
       expect(sent).toHaveLength(0);
@@ -106,7 +106,7 @@ describe("zero findings with configured findings-only", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: { PI_REVIEW_FIX_SCOPE: "findings" },
-        file: undefined,
+        fileResolution: { kind: "disk" },
         tracking: trusted,
       });
       expect(sent).toHaveLength(0);
@@ -128,7 +128,7 @@ describe("zero findings with configured findings-only", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        file: undefined,
+        fileResolution: { kind: "disk" },
         tracking: trusted,
         cli: { includeOptional: true },
       });
@@ -151,7 +151,7 @@ describe("zero findings with configured findings-only", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        file: undefined,
+        fileResolution: { kind: "disk" },
         tracking: trusted,
         cli: { includeOptional: false },
       });

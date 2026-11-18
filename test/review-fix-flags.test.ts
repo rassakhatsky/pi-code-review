@@ -153,7 +153,7 @@ describe("fix-mode CLI overrides win once", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        file: { fix: { includeOptional: false, landing: "unstaged" } },
+        fileResolution: { kind: "snapshot", file: { fix: { includeOptional: false, landing: "unstaged" } } },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
         cli: { includeOptional: true },
       });
@@ -177,7 +177,7 @@ describe("fix-mode CLI overrides win once", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        file: { fix: { includeOptional: true } },
+        fileResolution: { kind: "snapshot", file: { fix: { includeOptional: true } } },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
         cli: { includeOptional: false },
       });
@@ -201,7 +201,7 @@ describe("fix-mode CLI overrides win once", () => {
       const calls: boolean[] = [];
       await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => { calls.push(unstaged); }, {
         env: { PI_REVIEW_FIX_LANDING: "unstaged" },
-        file: { fix: { landing: "unstaged" } },
+        fileResolution: { kind: "snapshot", file: { fix: { landing: "unstaged" } } },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
         cli: { landing: "per-fix-commit" },
       });

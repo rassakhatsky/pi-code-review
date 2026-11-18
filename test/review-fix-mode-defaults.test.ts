@@ -155,7 +155,7 @@ describe("fix-mode skips configured prompts", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        file: { fix: { includeOptional: false } },
+        fileResolution: { kind: "snapshot", file: { fix: { includeOptional: false } } },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
       });
       expect(sent).toHaveLength(1);
@@ -180,7 +180,7 @@ describe("fix-mode skips configured prompts", () => {
       const calls: boolean[] = [];
       await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => { calls.push(unstaged); }, {
         env: {},
-        file: { fix: { landing: "per-fix-commit" } },
+        fileResolution: { kind: "snapshot", file: { fix: { landing: "per-fix-commit" } } },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
       });
       expect(sent).toHaveLength(1);
@@ -204,7 +204,7 @@ describe("fix-mode skips configured prompts", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: { PI_REVIEW_FIX_SCOPE: "findings-optional", PI_REVIEW_FIX_LANDING: "unstaged" },
-        file: undefined,
+        fileResolution: { kind: "disk" },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
       });
       expect(sent).toHaveLength(1);
@@ -228,7 +228,7 @@ describe("fix-mode skips configured prompts", () => {
       const calls: boolean[] = [];
       await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => { calls.push(unstaged); }, {
         env: { PI_REVIEW_FIX_LANDING: "per-fix-commit" },
-        file: undefined,
+        fileResolution: { kind: "disk" },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
       });
       expect(sent).toHaveLength(1);
@@ -250,7 +250,7 @@ describe("fix-mode skips configured prompts", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        file: undefined,
+        fileResolution: { kind: "disk" },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
       });
       expect(sent).toHaveLength(1);
@@ -334,9 +334,9 @@ describe("fix-mode skips configured prompts", () => {
       const report = "## Findings\n1. issue (blocking): fix the leak\n";
       const trusted = reviewSettingsTrackingForTest({ tracked: false, uncertain: false });
       const variants = [
-        { env: {}, file: { fix: { landing: "unstaged" as const } }, cli: undefined },
-        { env: { PI_REVIEW_FIX_LANDING: "unstaged" }, file: undefined, cli: undefined },
-        { env: {}, file: { fix: { landing: "per-fix-commit" as const } }, cli: { landing: "unstaged" as const } },
+        { env: {}, fileResolution: { kind: "snapshot" as const, file: { fix: { landing: "unstaged" as const } } }, cli: undefined },
+        { env: { PI_REVIEW_FIX_LANDING: "unstaged" }, fileResolution: { kind: "disk" as const }, cli: undefined },
+        { env: {}, fileResolution: { kind: "snapshot" as const, file: { fix: { landing: "per-fix-commit" as const } } }, cli: { landing: "unstaged" as const } },
       ];
       for (const variant of variants) {
         const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
@@ -346,7 +346,7 @@ describe("fix-mode skips configured prompts", () => {
         const calls: boolean[] = [];
         await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => { calls.push(unstaged); }, {
           env: variant.env,
-          file: variant.file,
+          fileResolution: variant.fileResolution,
           tracking: trusted,
           ...(variant.cli ? { cli: variant.cli } : {}),
         });
@@ -372,7 +372,7 @@ describe("fix-mode skips configured prompts", () => {
       const calls: boolean[] = [];
       await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => { calls.push(unstaged); }, {
         env: {},
-        file: { fix: { includeOptional: true, landing: "per-fix-commit" as const } },
+        fileResolution: { kind: "snapshot", file: { fix: { includeOptional: true, landing: "per-fix-commit" as const } } },
         tracking: reviewSettingsTrackingForTest({ tracked: true, uncertain: false }),
       });
       expect(sent).toHaveLength(1);
@@ -400,7 +400,7 @@ describe("fix-mode skips configured prompts", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        file: { fix: { includeOptional: true, landing: "unstaged" as const } },
+        fileResolution: { kind: "snapshot", file: { fix: { includeOptional: true, landing: "unstaged" as const } } },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
       });
       expect(sent).toHaveLength(1);
@@ -424,7 +424,7 @@ describe("fix-mode skips configured prompts", () => {
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        file: { fix: { landing: "bogus" as never } },
+        fileResolution: { kind: "snapshot", file: { fix: { landing: "bogus" as never } } },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
       });
       expect(sent).toHaveLength(1);

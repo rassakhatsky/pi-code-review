@@ -184,10 +184,15 @@ export type ReviewFixCliOverrides = {
   landing?: ReviewFixLanding;
 };
 
+export type ReviewFixFileResolution =
+  | { kind: "disk" }
+  | { kind: "absent" }
+  | { kind: "snapshot"; file: ReviewSettingsFile | undefined };
+
 export type ReviewFixModeOverrides = {
   env?: Readonly<Record<string, string | undefined>>;
-  // undefined omits (read from disk); null forces absent without disk I/O.
-  file?: ReviewSettingsFile | null | undefined;
+  // Undefined resolution reads from disk; absent skips disk I/O entirely.
+  fileResolution?: ReviewFixFileResolution;
   tracking?: ReviewSettingsTracking;
   cli?: ReviewFixCliOverrides;
 };
@@ -285,16 +290,20 @@ export async function runReviewFixMode(
   // safe defaults (findings-only, unstaged). Configured answers skip
   // their prompts; unconfigured paths keep the ask/stop behavior.
   const fixEnv = fixOverrides?.env ?? process.env;
+  const fileResolution = fixOverrides?.fileResolution;
   let fixFile: ReviewSettingsFile | undefined;
-  if (fixOverrides?.file !== undefined) {
-    fixFile = fixOverrides.file ?? undefined;
-    // Snapshot override resolves without disk I/O: validate the effective
-    // snapshot, not disk. Settlement already warned on the gate-false path,
-    // gate-true warns once here on dispatch.
-    const invalidSnapshotFix = findInvalidReviewFixFields(fixFile?.fix);
-    if (invalidSnapshotFix.length > 0) {
-      ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidSnapshotFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
+  if (fileResolution !== undefined && fileResolution.kind !== "disk") {
+    if (fileResolution.kind === "snapshot") {
+      fixFile = fileResolution.file;
+      // Snapshot override resolves without disk I/O: validate the effective
+      // snapshot, not disk. Settlement already warned on the gate-false path,
+      // gate-true warns once here on dispatch.
+      const invalidSnapshotFix = findInvalidReviewFixFields(fixFile?.fix);
+      if (invalidSnapshotFix.length > 0) {
+        ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidSnapshotFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
+      }
     }
+    // Absent skips disk I/O entirely: nothing on disk to validate.
   } else {
     const fixStatus = readReviewSettingsFileWithStatus(fixRepoRoot);
     if (fixStatus.status === "unreadable") {
@@ -306,7 +315,7 @@ export async function runReviewFixMode(
   for (const warning of collectInvalidReviewFixEnvWarnings(fixEnv)) {
     ctx.ui.notify(warning, "warning");
   }
-  if (fixOverrides?.file === undefined) {
+  if (fileResolution === undefined || fileResolution.kind === "disk") {
     const invalidFix = findInvalidReviewFileFix(fixRepoRoot);
     if (invalidFix.length > 0) {
       ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
