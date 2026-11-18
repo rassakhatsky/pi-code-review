@@ -24,7 +24,7 @@ Ralphex task iteration with per-task commits. Each task lands green with its tes
 
 - File schema: `fix?: { includeOptional?: boolean; landing?: "unstaged" | "per-fix-commit"; autoFix?: boolean }`. Absent keys mean follow safe defaults: findings-only, unstaged, no auto-fix.
 - Env: `PI_REVIEW_FIX_SCOPE` (`findings` / `findings-optional`), `PI_REVIEW_FIX_LANDING` (`unstaged` / `per-fix-commit`), `PI_REVIEW_FIX_AUTO` (`0` / `1`). Env wins over file; empty means inherit.
-- Flags (only with `--fix`): `--findings-only`, `--include-optional`, `--commit`, `--leave-unstaged`, `--no-auto-fix`. `--fix` stays incompatible with `--quick`, `--deep`, `--full`, `--nits`, `--reviewer`, `--config`, `--only`, `--pr`.
+- Flags: scope/landing flags only with `--fix` (`--findings-only`, `--include-optional`, `--commit`, `--leave-unstaged`); `--no-auto-fix` skips auto-fix once on a normal review run and is ignored with `--fix`. `--fix` stays incompatible with `--quick`, `--deep`, `--full`, `--nits`, `--reviewer`, `--config`, `--only`, `--pr`.
 - Trust: local-only via `.git/info/exclude`, never commit. Tracked copy ignores `fix` keys with a warning (same posture as model pins). Headless (`ctx.hasUI` false) never prompts; uses env, then file, then safe defaults.
 - Display: `--config` prints fix source (environment / repo file / session) plus current values; gate offers Keep current / Update values / Reset to inherit.
 
@@ -48,7 +48,7 @@ Ralphex task iteration with per-task commits. Each task lands green with its tes
 
 ### Task 3: Override flags and auto-fix
 
-- [x] Add `--findings-only`, `--include-optional`, `--commit`, `--leave-unstaged`, `--no-auto-fix` to option table, help text, and parser as `--fix`-only flags.
+- [x] Add `--findings-only`, `--include-optional`, `--commit`, `--leave-unstaged` as `--fix`-only flags plus `--no-auto-fix` for normal runs to option table, help text, and parser.
 - [x] Keep `--fix`-alone rule against review flags; update error strings from the single option source.
 - [x] Add `autoFix` flow: after a completed review with actionable findings, apply fix flow without a second `--fix` invocation when enabled; explicit `--no-auto-fix` skips once.
 - [x] Tests: parser accept/reject matrix, flag-overrides-config precedence, auto-fix on/off paths.
