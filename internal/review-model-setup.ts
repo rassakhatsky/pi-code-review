@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import {
+  collectInvalidReviewFixEnvWarnings,
   deleteReviewSettingsFile,
   findInvalidReviewFileFix,
   findInvalidReviewFileModel,
@@ -317,7 +318,7 @@ export async function ensureReviewModelSetup(
     );
   }
   const invalidFix = findInvalidReviewFileFix(repoRoot);
-  if (invalidFix.length > 0 && ctx.hasUI) {
+  if (invalidFix.length > 0) {
     ctx.ui.notify(
       `Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`,
       "warning",
@@ -330,8 +331,11 @@ export async function ensureReviewModelSetup(
     ctx.ui.notify(trackingWarning, "warning");
   }
   const fixTrackingWarning = reviewTrackedFixWarning(tracking, existing);
-  if (fixTrackingWarning && ctx.hasUI) {
+  if (fixTrackingWarning) {
     ctx.ui.notify(fixTrackingWarning, "warning");
+  }
+  for (const warning of collectInvalidReviewFixEnvWarnings(env)) {
+    ctx.ui.notify(warning, "warning");
   }
   // --config with a readable file offers Keep / Update / Reset first so a
   // re-run never clobbers a good config and reset (delete file) restores
@@ -634,6 +638,9 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   if (fixTrackingWarning) lines.push(fixTrackingWarning);
   const invalidFix = findInvalidReviewFileFix(repoRoot);
   if (invalidFix.length > 0) lines.push(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`);
+  for (const warning of collectInvalidReviewFixEnvWarnings(process.env)) {
+    lines.push(warning);
+  }
   const envPinned: string[] = [];
   if (reviewTierCoveredByEnv(process.env, "reviewer")) envPinned.push("reviewer");
   if (reviewTierCoveredByEnv(process.env, "light")) envPinned.push("light");
