@@ -325,4 +325,37 @@ describe("fix-mode skips configured prompts", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("configured unstaged landing reports unstaged dispatch via callback", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
+      const trusted = reviewSettingsTrackingForTest({ tracked: false, uncertain: false });
+      const variants = [
+        { env: {}, file: { fix: { landing: "unstaged" as const } }, cli: undefined },
+        { env: { PI_REVIEW_FIX_LANDING: "unstaged" }, file: undefined, cli: undefined },
+        { env: {}, file: { fix: { landing: "per-fix-commit" as const } }, cli: { landing: "unstaged" as const } },
+      ];
+      for (const variant of variants) {
+        const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
+        const { pi, ctx, sent } = harness({ hasUI: false });
+        ctx.cwd = root;
+        withReport(ctx, state, report);
+        const calls: boolean[] = [];
+        await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => { calls.push(unstaged); }, {
+          env: variant.env,
+          file: variant.file,
+          tracking: trusted,
+          ...(variant.cli ? { cli: variant.cli } : {}),
+        });
+        expect(calls).toEqual([true]);
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toContain("Keep fixes unstaged");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
