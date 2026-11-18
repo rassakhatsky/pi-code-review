@@ -184,6 +184,40 @@ describe("config fix display and gate", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("--config gate stays available when all model tiers are env-pinned", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ reviewer: { thinking: "low" }, light: { thinking: "low" } }),
+    );
+    const savedModelEnv = process.env.PI_REVIEW_MODEL;
+    process.env.PI_REVIEW_MODEL = "acme/strong";
+    try {
+      const seen: string[] = [];
+      const ctx = makeCtx({
+        select: async (title) => {
+          seen.push(title);
+          if (title.startsWith("Review setup - current:")) return "Update values";
+          if (title === "Review fix scope") return "Findings + optional";
+          if (title === "Review fix landing") return "Leave fixes unstaged";
+          if (title === "Review auto-fix after review") return "Off";
+          throw new Error(`must not prompt tiers when env-pinned: ${title}`);
+        },
+        confirm: async () => true,
+      });
+      expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("saved");
+      expect(seen).toContain("Review fix scope");
+      const saved = JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"));
+      expect(saved.fix).toEqual({ includeOptional: true, landing: "unstaged", autoFix: false });
+      expect(saved.reviewer).toEqual({ thinking: "low" });
+    } finally {
+      if (savedModelEnv === undefined) delete process.env.PI_REVIEW_MODEL;
+      else process.env.PI_REVIEW_MODEL = savedModelEnv;
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
   test("tier setup preserves existing fix keys without prompting fix", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });

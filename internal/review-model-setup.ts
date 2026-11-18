@@ -333,7 +333,9 @@ export async function ensureReviewModelSetup(
   // them below, Reset deletes the file so all fix answers inherit again.
   let configUpdate = false;
   if (forceReprompt && ctx.hasUI && settingsStatus.status === "ok" && existing) {
-    if (tiers.some((tier) => !reviewTierCoveredByEnv(env, tier))) {
+    // Always offer the gate when a file exists: env-pinned tiers need no
+    // tier prompt, but fix Update/Reset must stay available.
+    {
       const summarize = (tier: ReviewAgentTier): string =>
         `${tier} ${existing[tier]?.model ?? "inherit"} / ${existing[tier]?.thinking ?? "follow-session"}`;
       const fixDefaults = resolveReviewFixDefaults(env, existing, tracking);
@@ -477,9 +479,9 @@ export async function ensureReviewModelSetup(
       missing.push(...inheritUnsupported.filter((t) => !missing.includes(t)));
     }
   }
-  if (missing.length === 0) return "no-change";
+  if (missing.length === 0 && !configUpdate) return "no-change";
   if (!ctx.hasUI) return "no-change";
-  notifyReviewCatalogueWarnings(ctx, getCatalogue());
+  if (missing.length > 0) notifyReviewCatalogueWarnings(ctx, getCatalogue());
   const file: ReviewSettingsFile = {};
   if (existing?.reviewer !== undefined) file.reviewer = existing.reviewer;
   if (existing?.light !== undefined) file.light = existing.light;

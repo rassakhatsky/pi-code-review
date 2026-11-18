@@ -1337,8 +1337,6 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         } catch {
           // Best-effort: a failed auto-fix resolve never breaks the review.
         }
-      } else {
-        lifecycle.reviewNoAutoFix = false;
       }
     }
   });
@@ -1445,12 +1443,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
         if (fixReview) {
           // CLI overrides win once over env/file and are not persisted.
-          const cli: { includeOptional?: boolean; landing?: "unstaged" | "per-fix-commit"; autoFix?: boolean } = {};
+          const cli: { includeOptional?: boolean; landing?: "unstaged" | "per-fix-commit" } = {};
           if (findingsOnly) cli.includeOptional = false;
           else if (includeOptional) cli.includeOptional = true;
           if (commitPerFix) cli.landing = "per-fix-commit";
           else if (leaveUnstaged) cli.landing = "unstaged";
-          if (noAutoFix) cli.autoFix = false;
           await runReviewFixMode(pi, ctx, lifecycle.reviewTodoState, (unstaged) => {
             lifecycle.reviewFixCommitBlockActive = unstaged;
           }, Object.keys(cli).length > 0 ? { cli } : undefined);

@@ -178,7 +178,6 @@ export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): str
 export type ReviewFixCliOverrides = {
   includeOptional?: boolean;
   landing?: ReviewFixLanding;
-  autoFix?: boolean;
 };
 
 export type ReviewFixModeOverrides = {
