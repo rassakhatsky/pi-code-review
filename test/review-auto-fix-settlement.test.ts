@@ -93,4 +93,35 @@ describe("auto-fix settlement dispatch", () => {
     expect(sent).toHaveLength(1);
     expect(notifications.some((n) => n.message.includes("unrecognized fix defaults"))).toBe(true);
   });
+
+  test("one-shot --no-auto-fix skips once and the next review auto-fixes", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    const { createReviewTodoState } = await import("../internal/review-todos.ts");
+    const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
+
+    async function runRound(args: string, keys?: readonly string[]) {
+      const context = createReviewContext(repoRoot, harness);
+      await startReviewTurn(harness, "code-review", args, context);
+      await emitSuccessfulReviewerFanout(harness, context, keys);
+      await completeEveryTodo(harness, context);
+      const activeState = harness.appendedStates.at(-1);
+      if (!activeState) throw new Error("No active checklist was persisted.");
+      const settleContext = createReviewContext(repoRoot, harness);
+      (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: REPORT } },
+          { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
+        ],
+      };
+      const sentBefore = harness.sentMessages.length;
+      await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }] }, settleContext);
+      await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
+      return harness.sentMessages.slice(sentBefore).some((m) => m.includes("[pi-code-review] Apply review fixes."));
+    }
+
+    expect(await runRound("--quick --no-auto-fix", ["code-reviewer"])).toBe(false);
+    expect(await runRound("--full")).toBe(true);
+  });
 });
