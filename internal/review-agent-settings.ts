@@ -257,7 +257,6 @@ export type ReviewFixDefaults = {
   scopeConfigured: boolean;
   landingConfigured: boolean;
   autoFix: boolean;
-  autoConfigured: boolean;
 };
 
 export function resolveReviewFixDefaults(
@@ -278,7 +277,6 @@ export function resolveReviewFixDefaults(
     scopeConfigured: envScope !== undefined || fileFix?.includeOptional !== undefined,
     landingConfigured: envLanding !== undefined || fileFix?.landing !== undefined,
     autoFix,
-    autoConfigured: envAuto !== undefined || fileFix?.autoFix !== undefined,
   };
 }
 

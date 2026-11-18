@@ -88,7 +88,6 @@ describe("resolveReviewFixDefaults precedence", () => {
       scopeConfigured: false,
       landingConfigured: false,
       autoFix: false,
-      autoConfigured: false,
     });
   });
 

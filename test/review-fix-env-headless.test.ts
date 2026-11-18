@@ -118,7 +118,6 @@ describe("fix env precedence over file over session", () => {
       autoFix: true,
       scopeConfigured: true,
       landingConfigured: true,
-      autoConfigured: true,
     });
   });
 
@@ -135,7 +134,6 @@ describe("fix env precedence over file over session", () => {
       autoFix: true,
       scopeConfigured: true,
       landingConfigured: true,
-      autoConfigured: true,
     });
     expect(resolveReviewFixDefaults(env, undefined, trusted)).toMatchObject({
       includeOptional: false,
@@ -143,7 +141,6 @@ describe("fix env precedence over file over session", () => {
       autoFix: false,
       scopeConfigured: false,
       landingConfigured: false,
-      autoConfigured: false,
     });
   });
 });
