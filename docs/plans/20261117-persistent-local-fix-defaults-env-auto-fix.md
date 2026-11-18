@@ -72,11 +72,11 @@ Ralphex task iteration with per-task commits. Each task lands green with its tes
 
 ### Task 6: Verify acceptance criteria
 
-- [ ] Run `bun run typecheck` clean.
-- [ ] Run `bun run lint` clean.
-- [ ] Run `bun test:fast` clean.
-- [ ] Run `make ci` clean as the final gate.
-- [ ] Confirm repeat `--fix` in a configured repo asks nothing when all three answers are stored, overrides work once, and reset restores prompting.
+- [x] Run `bun run typecheck` clean.
+- [x] Run `bun run lint` clean.
+- [x] Run `bun test:fast` clean.
+- [x] Run `make ci` clean as the final gate.
+- [x] Confirm repeat `--fix` in a configured repo asks nothing when all three answers are stored, overrides work once, and reset restores prompting.
 
 ## Post-Completion
 

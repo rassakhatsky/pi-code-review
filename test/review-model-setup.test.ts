@@ -338,6 +338,9 @@ describe("review model setup", () => {
         select: async (title: string) => {
           prompts++;
           if (title.startsWith("Review setup - current:")) return "Update values";
+          if (title === "Review fix scope") return "Findings only";
+          if (title === "Review fix landing") return "Leave fixes unstaged";
+          if (title === "Review auto-fix after review") return "Off";
           return title.includes("model") ? "acme/strong" : "high";
         },
         confirm: async () => true,
@@ -351,6 +354,7 @@ describe("review model setup", () => {
     expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
       reviewer: { model: "acme/strong", thinking: "high" },
       light: { model: "acme/strong", thinking: "high" },
+      fix: { includeOptional: false, landing: "unstaged", autoFix: false },
     });
     rmSync(repoRoot, { recursive: true, force: true });
   });

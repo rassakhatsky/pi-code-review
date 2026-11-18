@@ -3462,7 +3462,7 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      const answers: Array<string | undefined> = ["Update values", "inherit", "Follow session (/thinking)"];
+      const answers: Array<string | undefined> = ["Update values", "inherit", "Follow session (/thinking)", "Findings only", "Leave fixes unstaged", "Off"];
       context.ui.select = async () => answers.shift();
       context.ui.confirm = async () => true;
       await harness.commands.get("code-review")!.handler("--config", context);
@@ -3472,6 +3472,7 @@ describe("code review extension foreground lifecycle", () => {
       expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
         reviewer: {},
         light: {},
+        fix: { includeOptional: false, landing: "unstaged", autoFix: false },
       });
     } finally {
       restoreReviewEnv(saved);
