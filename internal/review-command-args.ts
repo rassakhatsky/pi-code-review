@@ -213,7 +213,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgent !== undefined || prNumber !== undefined || fixScope !== undefined || fixLanding !== undefined || noAutoFix)) {
     return {
       kind: "error",
-      message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --only <agent>, or --pr <n>; run it alone to show the current configuration and re-run setup.",
+      message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --findings-only, --include-optional, --commit, --leave-unstaged, --no-auto-fix, --only <agent>, or --pr <n>; run it alone to show the current configuration and re-run setup.",
     };
   }
   // Fix-scoped overrides require --fix, except --no-auto-fix which also
