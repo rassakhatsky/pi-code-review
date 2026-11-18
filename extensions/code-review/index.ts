@@ -1359,6 +1359,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
                 ctx.ui.notify(warning, "warning");
               }
             }
+          } else {
+            ctx.ui.notify("Auto-fix skipped: could not resolve repository root; run /code-review --fix manually.", "warning");
           }
         } catch (error) {
           // Best-effort: a failed auto-fix resolve never breaks the review.
