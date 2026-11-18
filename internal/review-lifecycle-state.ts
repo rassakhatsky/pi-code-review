@@ -16,6 +16,19 @@ export type PendingReviewTodoPersistence = {
   finalize: boolean;
 };
 
+// Fixed 3-round budget for `--loop`: review -> auto-fix -> re-review until
+// clean. Documented in README; single source so parser help, command start,
+// and the Task 3 chain rule cannot drift.
+export const REVIEW_LOOP_MAX_ROUNDS = 3;
+
+export type ReviewLoopPhase = "review" | "awaiting-fix";
+
+export type ReviewLoopState = {
+  remaining: number;
+  maxRounds: number;
+  phase: ReviewLoopPhase;
+};
+
 // Mutable review lifecycle state, previously inline `let` bindings in the
 // extension entry. One instance per extension registration; create it inside
 // codeReviewExtension so concurrent harnesses never share state.
@@ -46,10 +59,15 @@ export type ReviewLifecycleState = {
   reviewWorkflowRetryEligible: boolean;
   pendingReviewTodoPersistence: PendingReviewTodoPersistence | undefined;
   reviewNavigationBlockCount: number;
+  // In-memory only, never persisted. Survives releaseReviewTodo across
+  // loop rounds; cleared only by disarmReviewLoop on terminal failure,
+  // interrupt, shutdown, command-start failure, or explicit disarm.
+  reviewLoopState: ReviewLoopState | undefined;
 };
 
 export function createReviewLifecycleState(): ReviewLifecycleState {
   return {
+    reviewLoopState: undefined,
     reviewScopeGuardActive: false,
     reviewFixCommitBlockActive: false,
     activeReviewScope: undefined,
@@ -77,6 +95,18 @@ export function createReviewLifecycleState(): ReviewLifecycleState {
     pendingReviewTodoPersistence: undefined,
     reviewNavigationBlockCount: 0,
   };
+}
+
+export function startReviewLoop(state: ReviewLifecycleState): void {
+  state.reviewLoopState = {
+    remaining: REVIEW_LOOP_MAX_ROUNDS,
+    maxRounds: REVIEW_LOOP_MAX_ROUNDS,
+    phase: "review",
+  };
+}
+
+export function disarmReviewLoop(state: ReviewLifecycleState): void {
+  state.reviewLoopState = undefined;
 }
 
 export function clearReviewPromptDispatchTimer(state: ReviewLifecycleState): void {

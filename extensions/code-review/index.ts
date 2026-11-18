@@ -98,6 +98,8 @@ import {
   clearReviewPromptDispatchTimer,
   clearReviewTurnDiagnostics,
   createReviewLifecycleState,
+  disarmReviewLoop,
+  startReviewLoop,
 } from "../../internal/review-lifecycle-state.js";
 import {
   asyncFanoutPollMs,
@@ -721,6 +723,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const releaseReviewTodo = () => {
+    // Loop state survives release across rounds; Task 3 disarms explicitly
+    // on zero findings, incomplete coverage, stuck HEAD, or budget out.
     const finishedState = lifecycle.reviewTodoState;
     pruneStaleReviewAgentDirectories(finishedState);
     removeFinishedReviewAgentDirectory(finishedState);
@@ -924,6 +928,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         ...finalizeReviewTodoState(state),
         ...(findingsCount !== undefined ? { findingsCount } : {}),
       };
+    // Incomplete terminal state ends any active loop; a complete state
+    // preserves it for the Task 3 chain rule (zero findings disarms there).
+    if (finalState.outcome !== "complete") disarmReviewLoop(lifecycle);
     const persistence = setReviewTodoState(ctx, finalState, {
       operation: "the final review state",
       finalize: true,
@@ -936,6 +943,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       // Keep lifecycle.pendingReviewTodoPersistence.state as the intended durable
       // terminal result, but show a terminal incomplete fallback until it can
       // be persisted successfully.
+      disarmReviewLoop(lifecycle);
       updateReviewTodoStateInMemory(ctx, fallbackState);
       releaseReviewTodo();
       return false;
@@ -1062,6 +1070,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       return;
     }
     const wasActive = state.active;
+    // Session restore interrupts any active loop round (review or fix phase).
+    if (wasActive) disarmReviewLoop(lifecycle);
     const interruptionDiagnostic = wasActive
       ? "This code review was interrupted by session restoration or navigation; rerun /code-review."
       : undefined;
@@ -1069,7 +1079,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (interruptionDiagnostic) {
       state = markReviewIncomplete(state, interruptReviewDiagnostic(interruptionDiagnostic));
     }
-    if (corruptionDiagnostic) state = markReviewIncomplete(state, corruptionDiagnostic);
+    if (corruptionDiagnostic) {
+      disarmReviewLoop(lifecycle);
+      state = markReviewIncomplete(state, corruptionDiagnostic);
+    }
 
     updateReviewTodoStateInMemory(ctx, state);
 
@@ -1180,6 +1193,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   pi.on("session_before_tree", async (_event, ctx) => {
     lifecycle.reviewTurnActive = false;
     lifecycle.reviewFixCommitBlockActive = false;
+    // Navigation interrupts any loop round, including a fix turn with no
+    // active checklist; finishReviewTodo below also disarms via incomplete.
+    disarmReviewLoop(lifecycle);
     // Resolve any failed append before the session leaf changes. Restoration
     // can leave a terminal state inactive in memory while its append is still
     // pending, so the active flag alone is not a navigation barrier.
@@ -1489,6 +1505,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
   pi.on("session_shutdown", async (_event, ctx) => {
     lifecycle.reviewFixCommitBlockActive = false;
+    // Shutdown ends any loop round, including a fix turn with no active checklist.
+    disarmReviewLoop(lifecycle);
     if (lifecycle.reviewTodoState?.active) {
       lifecycle.reviewTurnActive = false;
       const finished = finishReviewTodo(ctx, interruptReviewDiagnostic("Review was interrupted by session shutdown; rerun /code-review."));
@@ -1542,7 +1560,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, fixScope, fixLanding, noAutoFix, prNumber, mode, agent } = parsed;
+        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixScope, fixLanding, noAutoFix, prNumber, mode, agent } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1592,6 +1610,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         lifecycle.reviewDeepEnabled = deepReview;
         lifecycle.reviewReviewerEnabled = reviewerReview;
         lifecycle.reviewNoAutoFix = fixReview ? false : noAutoFix;
+        // Loop budget lives across rounds; non-loop runs never carry it.
+        if (loopReview) startReviewLoop(lifecycle);
+        else disarmReviewLoop(lifecycle);
 
         if (fixReview) {
           // CLI overrides win once over env/file and are not persisted.
@@ -1631,6 +1652,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
         if (setupRepoRoot === undefined) {
           ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "error");
+          disarmReviewLoop(lifecycle);
           return;
         }
         const setupThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
@@ -1651,10 +1673,12 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         // authoritatively for the full scope.
         if (detachedHead) {
           ctx.ui.notify("Cannot review a detached HEAD; check out a topic branch first.", "error");
+          disarmReviewLoop(lifecycle);
           return;
         }
         if (setupBranch === "main") {
           ctx.ui.notify("Cannot review the local main branch; check out a topic branch first.", "error");
+          disarmReviewLoop(lifecycle);
           return;
         }
         try {
@@ -1662,6 +1686,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           // Anything else defers to prepareReview for the authoritative report.
           await execFileAsync("git", ["diff", "--quiet", "main...HEAD"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 });
           ctx.ui.notify("Cannot start code review because the committed main...HEAD diff is empty.", "error");
+          disarmReviewLoop(lifecycle);
           return;
         } catch (error) {
           // Exit 1 means differences exist, so the review proceeds. Any
@@ -1688,6 +1713,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         } catch (error) {
           lifecycle.reviewScopeGuardActive = false;
           lifecycle.activeReviewScope = undefined;
+          disarmReviewLoop(lifecycle);
           ctx.ui.notify(
             `Unable to prepare code review: ${error instanceof Error ? error.message : String(error)}`,
             "error",
@@ -1696,6 +1722,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
 
         if (preparedReview.kind === "skip") {
+          disarmReviewLoop(lifecycle);
           ctx.ui.notify(preparedReview.message, "info");
           return;
         }
@@ -1708,6 +1735,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         } catch (error) {
           lifecycle.reviewScopeGuardActive = false;
           lifecycle.activeReviewScope = undefined;
+          disarmReviewLoop(lifecycle);
           restoreReviewTools();
           ctx.ui.notify(
             `Unable to start code review: ${error instanceof Error ? error.message : String(error)}`,

@@ -49,10 +49,10 @@ Regular (not strict TDD). Extend existing suites: parser accept/reject matrix (`
 
 ### Task 2: Loop state in lifecycle
 
-- [ ] Add `reviewLoopState` to `ReviewLifecycleState` and `createReviewLifecycleState` (undefined).
-- [ ] Set `{ remaining: 3, maxRounds: 3, phase: "review" }` at `--loop` command start; clear on terminal failure, interrupt, session shutdown, and disarm.
-- [ ] Tests: state set/clear in `test/code-review-extension-lifecycle.test.ts`.
-- [ ] Run targeted lifecycle tests green before next task.
+- [x] Add `reviewLoopState` to `ReviewLifecycleState` and `createReviewLifecycleState` (undefined).
+- [x] Set `{ remaining: 3, maxRounds: 3, phase: "review" }` at `--loop` command start; clear on terminal failure, interrupt, session shutdown, and disarm.
+- [x] Tests: state set/clear in `test/code-review-extension-lifecycle.test.ts`.
+- [x] Run targeted lifecycle tests green before next task.
 
 ### Task 3: Chain rule in `agent_settled`
 

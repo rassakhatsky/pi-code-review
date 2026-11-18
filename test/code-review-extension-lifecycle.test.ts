@@ -21,6 +21,12 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS, REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS, sweepReviewAgentTempFiles, writeReviewAgentAssetIfChanged } from "../extensions/code-review/index.ts";
 import { createReviewTodoState, finalizeReviewTodoState, REVIEW_TODO_ENTRY, REVIEW_TODO_STATUS_KEY, type ReviewTodoState } from "../internal/review-todos.ts";
 import {
+  REVIEW_LOOP_MAX_ROUNDS,
+  createReviewLifecycleState,
+  disarmReviewLoop,
+  startReviewLoop,
+} from "../internal/review-lifecycle-state.ts";
+import {
   createExtensionHarness,
   testRoot,
   scope,
@@ -3705,5 +3711,73 @@ describe("code review extension foreground lifecycle", () => {
     if (!command) throw new Error("code-review-feedback was not registered.");
     await command.handler("code-reviewer fixed", context);
     expect(harness.notifications.some(({ message }) => message.includes("Unable to update git exclude"))).toBe(true);
+  });
+});
+
+describe("review loop state", () => {
+  test("defaults to undefined with a fixed 3-round budget", () => {
+    expect(REVIEW_LOOP_MAX_ROUNDS).toBe(3);
+    const state = createReviewLifecycleState();
+    expect(state.reviewLoopState).toBeUndefined();
+  });
+
+  test("starts a loop with remaining, maxRounds, and review phase", () => {
+    const state = createReviewLifecycleState();
+    startReviewLoop(state);
+    expect(state.reviewLoopState).toEqual({ remaining: 3, maxRounds: 3, phase: "review" });
+  });
+
+  test("disarm clears an active loop and is a no-op when idle", () => {
+    const state = createReviewLifecycleState();
+    disarmReviewLoop(state);
+    expect(state.reviewLoopState).toBeUndefined();
+    startReviewLoop(state);
+    disarmReviewLoop(state);
+    expect(state.reviewLoopState).toBeUndefined();
+  });
+
+  test("--loop dispatches a review turn without an error notice", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.notifications.some(({ level }) => level === "error")).toBe(false);
+    await finishReviewTurn(harness, context);
+  });
+
+  test("--loop on an empty diff notifies instead of dispatching", async () => {
+    const { repoRoot } = createReviewRepository();
+    runGit(repoRoot, "switch", "main");
+    writeFileSync(join(repoRoot, "empty-probe.txt"), "probe\n");
+    runGit(repoRoot, "add", "empty-probe.txt");
+    runGit(repoRoot, "commit", "-m", "empty probe");
+    runGit(repoRoot, "switch", "-c", "review-empty");
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--loop", context);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("empty"))).toBe(true);
+  });
+
+  test("shutdown after a --loop start settles without an active checklist", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    await harness.lifecycle.get("session_shutdown")?.({ type: "session_shutdown" }, context);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("navigation interrupt after a --loop start settles without an active checklist", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    await harness.lifecycle.get("session_before_tree")?.({ type: "session_before_tree" }, context);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
   });
 });
