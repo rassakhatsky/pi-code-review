@@ -56,10 +56,10 @@ describe("config fix display and gate", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
-  test("config output shows session defaults when no fix is stored", async () => {
+  test("config output shows safe defaults when no fix is stored", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
     const details = await formatReviewCurrentConfig(repoRoot, "off");
-    expect(details).toContain("Fix defaults (the session):");
+    expect(details).toContain("Fix defaults (safe defaults):");
     expect(details).toContain("scope findings");
     expect(details).toContain("landing unstaged");
     expect(details).toContain("auto-fix off");
@@ -124,7 +124,7 @@ describe("config fix display and gate", () => {
     });
     expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("reset");
     expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
-    expect(await formatReviewCurrentConfig(repoRoot, "off")).toContain("Fix defaults (the session):");
+    expect(await formatReviewCurrentConfig(repoRoot, "off")).toContain("Fix defaults (safe defaults):");
     rmSync(repoRoot, { recursive: true, force: true });
   });
 

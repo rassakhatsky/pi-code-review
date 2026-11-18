@@ -335,10 +335,11 @@ export async function ensureReviewModelSetup(
   }
   // --config with a readable file offers Keep / Update / Reset first so a
   // re-run never clobbers a good config and reset (delete file) restores
-  // session-follow without hand-deleting. Missing keys already resolve to
+  // session-follow without hand-deleting. Model missing keys already resolve to
   // the session via resolveReviewAgentSettings, so reset just deletes.
   // Fix keys share the same gate: Keep preserves them, Update re-prompts
-  // them below, Reset deletes the file so all fix answers inherit again.
+  // them below, Reset deletes the file so models follow the session again
+  // and fix answers fall back to safe defaults.
   let configUpdate = false;
   if (forceReprompt && ctx.hasUI && settingsStatus.status === "ok" && existing) {
     // Always offer the gate when a file exists: env-pinned tiers need no
@@ -350,7 +351,7 @@ export async function ensureReviewModelSetup(
       const fixSummary = `fix ${formatReviewFixSummary(fixDefaults.includeOptional, fixDefaults.landing, fixDefaults.autoFix)}`;
       const [KEEP_CURRENT, UPDATE_VALUES, RESET_TO_INHERIT] = REVIEW_SETUP_GATE_CHOICES;
       const choice = await ctx.ui.select(
-        `Review setup - current: ${tiers.map(summarize).join(", ")}, ${fixSummary} (missing keys follow the session)`,
+        `Review setup - current: ${tiers.map(summarize).join(", ")}, ${fixSummary} (model keys follow the session; fix keys follow safe defaults)`,
         [...REVIEW_SETUP_GATE_CHOICES],
       );
       if (choice === undefined) return "no-change";
@@ -621,7 +622,7 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   const fixDefaults = resolveReviewFixDefaults(process.env, file, tracking);
   const fixSource = reviewFixSource(process.env, file, tracking);
   const fixWhere =
-    fixSource === "environment" ? "environment" : fixSource === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
+    fixSource === "environment" ? "environment" : fixSource === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "safe defaults";
   const lines = [
     `Review models (${where}): reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}.`,
     `File: ${REVIEW_SETTINGS_RELATIVE_PATH} (${status.status}${status.status === "ok" ? `, reviewer ${file?.reviewer?.model ?? "inherit"} / ${file?.reviewer?.thinking ?? "follow-session"}, light ${file?.light?.model ?? "inherit"} / ${file?.light?.thinking ?? "follow-session"}` : ""}).`,
@@ -645,9 +646,10 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   if (fixPinned.length > 0) {
     lines.push(`Fix env overrides file for: ${fixPinned.join(", ")}. Unset PI_REVIEW_FIX_* to let the file apply.`);
   }
-  // shortcut: env wins over the file, file wins over the session. The file
+  // shortcut: env wins over the file, file wins over the session for models
+  // and safe defaults for fix. The file
   // is intended to stay local-only (kept out of git); do not commit it.
-  lines.push("Precedence: PI_REVIEW_* env and PI_REVIEW_FIX_* env, then the repo file, then the session.");
+  lines.push("Precedence: PI_REVIEW_* env and PI_REVIEW_FIX_* env, then the repo file, then the session for models and safe defaults for fix.");
   return lines.join("\n");
 }
 
