@@ -18,7 +18,7 @@ export const REVIEW_COMMAND_OPTIONS = [
   { flag: "--include-optional", help: "Apply Findings + optional suggestions (only with --fix)" },
   { flag: "--commit", help: "Commit each fix as you go (only with --fix)" },
   { flag: "--leave-unstaged", help: "Leave fixes unstaged (only with --fix)" },
-  { flag: "--no-auto-fix", help: "Skip auto-fix once (review run or with --fix)" },
+  { flag: "--no-auto-fix", help: "Skip auto-fix once (normal review run)" },
   { flag: "--config", help: "Show current model configuration and offer Keep / Update / Reset" },
   { flag: "--help", help: "Show this help" },
 ] as const;
