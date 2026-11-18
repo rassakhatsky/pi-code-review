@@ -48,11 +48,11 @@ Ralphex task iteration with per-task commits. Each task lands green with its tes
 
 ### Task 3: Override flags and auto-fix
 
-- [ ] Add `--findings-only`, `--include-optional`, `--commit`, `--leave-unstaged`, `--no-auto-fix` to option table, help text, and parser as `--fix`-only flags.
-- [ ] Keep `--fix`-alone rule against review flags; update error strings from the single option source.
-- [ ] Add `autoFix` flow: after a completed review with actionable findings, apply fix flow without a second `--fix` invocation when enabled; explicit `--no-auto-fix` skips once.
-- [ ] Tests: parser accept/reject matrix, flag-overrides-config precedence, auto-fix on/off paths.
-- [ ] Run targeted parser and flow tests green before next task.
+- [x] Add `--findings-only`, `--include-optional`, `--commit`, `--leave-unstaged`, `--no-auto-fix` to option table, help text, and parser as `--fix`-only flags.
+- [x] Keep `--fix`-alone rule against review flags; update error strings from the single option source.
+- [x] Add `autoFix` flow: after a completed review with actionable findings, apply fix flow without a second `--fix` invocation when enabled; explicit `--no-auto-fix` skips once.
+- [x] Tests: parser accept/reject matrix, flag-overrides-config precedence, auto-fix on/off paths.
+- [x] Run targeted parser and flow tests green before next task.
 
 ### Task 4: Env precedence and headless
 

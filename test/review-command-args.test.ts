@@ -85,6 +85,11 @@ describe("review command args", () => {
       deepReview: false,
       fixReview: false,
       configReview: true,
+      findingsOnly: false,
+      includeOptional: false,
+      commitPerFix: false,
+      leaveUnstaged: false,
+      noAutoFix: false,
       prNumber: undefined,
       mode: "full",
       agent: undefined,
@@ -111,8 +116,9 @@ describe("review command args", () => {
     for (const { flag } of REVIEW_COMMAND_OPTIONS) {
       // The unknown-flag error names every flag the parser accepts.
       expect(error.message).toContain(flag);
-      // And every tabled flag parses: --only/--pr need their values.
-      const probe = flag === "--only <agent>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag;
+      // And every tabled flag parses: --only/--pr need their values,
+      // fix-scoped overrides need --fix (except --no-auto-fix).
+      const probe = flag === "--only <agent>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag === "--findings-only" || flag === "--include-optional" || flag === "--commit" || flag === "--leave-unstaged" ? `--fix ${flag}` : flag;
       expect(parseReviewCommandArgs(probe).kind).not.toBe("error");
     }
   });

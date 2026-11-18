@@ -69,6 +69,7 @@ import {
   readReviewSettingsFile,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
+  resolveReviewFixDefaults,
   reviewTrackedModelWarning,
   type ReviewAgentTier,
 } from "../../internal/review-agent-settings.js";
@@ -83,6 +84,7 @@ import { ensureReviewModelSetup, formatReviewCurrentConfig, reviewRoutingNotice 
 import {
   assistantMessageText,
   runReviewFixMode,
+  shouldAutoFixAfterReview,
 } from "../../internal/review-fix-mode.js";
 import { runReviewReviewerMode } from "../../internal/review-reviewer-mode.js";
 import {
@@ -1313,6 +1315,32 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       lastAssistantMessage.stopReason = "error";
       lastAssistantMessage.errorMessage = "Review checklist persistence failed; review completion was not recorded.";
     }
+    if (finished) {
+      // Auto-fix once when configured: a completed review with autoFix
+      // applies fixes without a second --fix. --no-auto-fix skips once.
+      const completedState = lifecycle.reviewTodoState;
+      const skipAutoFix = lifecycle.reviewNoAutoFix;
+      lifecycle.reviewNoAutoFix = false;
+      if (completedState && !completedState.active && completedState.outcome === "complete" && completedState.scope) {
+        try {
+          const autoRepoRoot = completedState.scope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
+          if (autoRepoRoot) {
+            const autoFile = readReviewSettingsFile(autoRepoRoot);
+            const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
+            const autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
+            if (shouldAutoFixAfterReview(completedState, autoDefaults, skipAutoFix)) {
+              await runReviewFixMode(pi, ctx, completedState, (unstaged) => {
+                lifecycle.reviewFixCommitBlockActive = unstaged;
+              });
+            }
+          }
+        } catch {
+          // Best-effort: a failed auto-fix resolve never breaks the review.
+        }
+      } else {
+        lifecycle.reviewNoAutoFix = false;
+      }
+    }
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
@@ -1364,7 +1392,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, prNumber, mode, agent } = parsed;
+        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, findingsOnly, includeOptional, commitPerFix, leaveUnstaged, noAutoFix, prNumber, mode, agent } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1413,11 +1441,19 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         lifecycle.reviewNitsEnabled = nitsReview;
         lifecycle.reviewDeepEnabled = deepReview;
         lifecycle.reviewReviewerEnabled = reviewerReview;
+        lifecycle.reviewNoAutoFix = fixReview ? false : noAutoFix;
 
         if (fixReview) {
+          // CLI overrides win once over env/file and are not persisted.
+          const cli: { includeOptional?: boolean; landing?: "unstaged" | "per-fix-commit"; autoFix?: boolean } = {};
+          if (findingsOnly) cli.includeOptional = false;
+          else if (includeOptional) cli.includeOptional = true;
+          if (commitPerFix) cli.landing = "per-fix-commit";
+          else if (leaveUnstaged) cli.landing = "unstaged";
+          if (noAutoFix) cli.autoFix = false;
           await runReviewFixMode(pi, ctx, lifecycle.reviewTodoState, (unstaged) => {
             lifecycle.reviewFixCommitBlockActive = unstaged;
-          });
+          }, Object.keys(cli).length > 0 ? { cli } : undefined);
           return;
         }
 

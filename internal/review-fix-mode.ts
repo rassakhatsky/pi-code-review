@@ -5,6 +5,7 @@ import {
   getReviewSettingsTrackingAsync,
   readReviewSettingsFile,
   resolveReviewFixDefaults,
+  type ReviewFixLanding,
   type ReviewSettingsFile,
   type ReviewSettingsTracking,
 } from "./review-agent-settings.js";
@@ -173,11 +174,29 @@ export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): str
   return undefined;
 }
 
+export type ReviewFixCliOverrides = {
+  includeOptional?: boolean;
+  landing?: ReviewFixLanding;
+  autoFix?: boolean;
+};
+
 export type ReviewFixModeOverrides = {
   env?: Readonly<Record<string, string | undefined>>;
   file?: ReviewSettingsFile | undefined;
   tracking?: ReviewSettingsTracking;
+  cli?: ReviewFixCliOverrides;
 };
+
+export function shouldAutoFixAfterReview(
+  state: ReviewTodoState | undefined,
+  defaults: { autoFix: boolean },
+  noAutoFix?: boolean,
+): boolean {
+  if (noAutoFix) return false;
+  if (!defaults.autoFix) return false;
+  if (!state || state.active || state.outcome !== "complete" || !state.scope) return false;
+  return true;
+}
 
 export async function runReviewFixMode(
   pi: ExtensionAPI,
@@ -257,13 +276,18 @@ export async function runReviewFixMode(
     );
   }
   const effectiveFindingsCount = textFindingsCount ?? completed.findingsCount;
-  // Effective scope/landing is env, then repo file, then safe defaults
-  // (findings-only, unstaged). Configured answers skip their prompts;
-  // unconfigured paths keep the existing ask/stop behavior.
+  // Effective scope/landing is CLI once, then env, then repo file, then
+  // safe defaults (findings-only, unstaged). Configured answers skip
+  // their prompts; unconfigured paths keep the ask/stop behavior.
   const fixEnv = fixOverrides?.env ?? process.env;
   const fixFile = fixOverrides?.file !== undefined ? fixOverrides.file : readReviewSettingsFile(fixRepoRoot);
   const fixTracking = fixOverrides?.tracking ?? await getReviewSettingsTrackingAsync(fixRepoRoot);
   const fixDefaults = resolveReviewFixDefaults(fixEnv, fixFile, fixTracking);
+  const fixCli = fixOverrides?.cli;
+  const effectiveIncludeDefault = fixCli?.includeOptional ?? fixDefaults.includeOptional;
+  const effectiveScopeConfigured = fixCli?.includeOptional !== undefined || fixDefaults.scopeConfigured;
+  const effectiveLanding = fixCli?.landing ?? fixDefaults.landing;
+  const effectiveLandingConfigured = fixCli?.landing !== undefined || fixDefaults.landingConfigured;
   let fixOptionalOnly = false;
   let fixIncludeOptional = false;
   if (effectiveFindingsCount === 0) {
@@ -283,8 +307,8 @@ export async function runReviewFixMode(
     }
     // Non-UI cannot ask, so stop with an actionable message unless the
     // stored scope already answers (includeOptional true applies without UI).
-    if (fixDefaults.scopeConfigured) {
-      if (!fixDefaults.includeOptional) {
+    if (effectiveScopeConfigured) {
+      if (!effectiveIncludeDefault) {
         ctx.ui.notify("Last review reported no findings to fix.", "info");
         return;
       }
@@ -308,8 +332,8 @@ export async function runReviewFixMode(
       ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
     }
     if (optional.kind === "count" && optional.count > 0) {
-      if (fixDefaults.scopeConfigured) {
-        fixIncludeOptional = fixDefaults.includeOptional;
+      if (effectiveScopeConfigured) {
+        fixIncludeOptional = effectiveIncludeDefault;
       } else if (!ctx.hasUI) {
         ctx.ui.notify(`${optional.count} optional suggestions skipped; rerun with UI for Findings + optional.`, "info");
       } else {
@@ -343,8 +367,8 @@ export async function runReviewFixMode(
     );
   }
   let fixCommitPerFinding = false;
-  if (fixDefaults.landingConfigured) {
-    fixCommitPerFinding = fixDefaults.landing === "per-fix-commit";
+  if (effectiveLandingConfigured) {
+    fixCommitPerFinding = effectiveLanding === "per-fix-commit";
   } else if (ctx.hasUI) {
     const fixCommitChoice = await ctx.ui.select("How should review fixes land?", [
       "Leave fixes unstaged",

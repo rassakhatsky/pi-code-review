@@ -204,7 +204,7 @@ describe("fix-mode skips configured prompts", () => {
       ctx.cwd = root;
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
-        env: { PI_REVIEW_FIX_SCOPE: "findings-optional" },
+        env: { PI_REVIEW_FIX_SCOPE: "findings-optional", PI_REVIEW_FIX_LANDING: "unstaged" },
         file: undefined,
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
       });
