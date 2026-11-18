@@ -35,6 +35,7 @@ import {
   correctPublishedReportTodoCount,
   createReviewTodoState,
   finalizeReviewTodoState,
+  findPublishedReviewFindingsHeader,
   recordReviewTodoFailure,
   renderReviewTodo,
   restoreReviewTodoStateResult,
@@ -98,7 +99,15 @@ import {
   clearReviewTurnDiagnostics,
   createReviewLifecycleState,
 } from "../../internal/review-lifecycle-state.js";
-import { createReviewDispatch } from "../../internal/review-dispatch.js";
+import {
+  asyncFanoutPollMs,
+  asyncFanoutWaitMs,
+  findAsyncWorkflowCompletion,
+  hasReviewerFanoutStarted,
+  isReviewerFanoutOutstanding,
+  readAsyncWorkflowResults,
+} from "../../internal/review-async-adoption.js";
+import { createReviewDispatch, type AsyncFanoutPollAction } from "../../internal/review-dispatch.js";
 export {
   REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
   REVIEW_PROMPT_DISPATCH_TIMEOUT_MS,
@@ -952,6 +961,74 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     finishReviewTodo(ctx, diagnostic);
   };
 
+  // Adopt a detached fan-out whose completion landed in the branch as a
+  // background notify instead of a tool_result. Returns true when usable
+  // results were adopted and the review can continue.
+  const adoptAsyncWorkflowCompletion = (ctx: ExtensionContext): boolean => {
+    const state = lifecycle.reviewTodoState;
+    if (!lifecycle.reviewTurnActive || !state?.active || !state.scope) return false;
+    if (lifecycle.reviewValidatedForegroundFanout) return false;
+    const generation = reviewGenerationForState(state);
+    const runtimeAgents = reviewGenerationRuntimeAgents(generation);
+    if (!generation || !runtimeAgents) return false;
+    const expectedKeys = expectedReviewReviewerKeys(state);
+    if (!isReviewerFanoutOutstanding(state, expectedKeys)) return false;
+    const completion = findAsyncWorkflowCompletion(ctx.sessionManager.getBranch(), runtimeAgents);
+    if (!completion) return false;
+    const results = readAsyncWorkflowResults(completion, (path) => {
+      try {
+        return readFileSync(path, "utf8");
+      } catch {
+        return undefined;
+      }
+    });
+    const details = { mode: "workflow", results };
+    lifecycle.reviewFailedSubagentResults = mergeReviewSubagentResultFailures(
+      lifecycle.reviewFailedSubagentResults,
+      reviewSubagentResultFailures(details, expectedKeys),
+    );
+    // An adopted result supersedes a transient malformed result from an
+    // earlier attempt. Do not leave the old diagnostic sticky.
+    lifecycle.reviewSubagentResultDiagnostic = formatReviewSubagentResultFailureDiagnostic(details, expectedKeys);
+    lifecycle.reviewWorkflowRetryEligible = false;
+    lifecycle.reviewValidatedForegroundFanout = true;
+    lifecycle.reviewConcurrentSubagentDiagnostic = undefined;
+    lifecycle.reviewToolFailureDiagnostic = undefined;
+    lifecycle.reviewUnsupportedAsyncDiagnostic = undefined;
+    ctx.ui.notify("Adopted the background reviewer fan-out result; continuing the review.", "info");
+    return true;
+  };
+
+  // Bounded wait for a detached fan-out: adopt its completion, keep
+  // waiting while started reviewers are still running, or let settlement
+  // proceed (fail-closed with a timeout note) once the budget is spent.
+  // Waiting applies only while no fan-out signal has arrived yet and at
+  // least one reviewer started; untouched rows mean nothing was
+  // dispatched, so settlement keeps its fail-closed behavior. A received
+  // result keeps the existing retry and fail-closed paths untouched.
+  const pollAsyncFanout = (ctx: ExtensionContext): AsyncFanoutPollAction => {
+    const state = lifecycle.reviewTodoState;
+    if (!lifecycle.reviewTurnActive || lifecycle.reviewValidatedForegroundFanout) return "proceed";
+    if (
+      lifecycle.reviewFailedSubagentResults.length > 0
+      || lifecycle.reviewSubagentResultDiagnostic !== undefined
+      || lifecycle.reviewToolFailureDiagnostic !== undefined
+      || lifecycle.reviewConcurrentSubagentDiagnostic !== undefined
+      || lifecycle.reviewUnsupportedAsyncDiagnostic !== undefined
+      || lifecycle.reviewWorkflowRetryEligible
+    ) return "proceed";
+    const expectedKeys = expectedReviewReviewerKeys(state);
+    if (!isReviewerFanoutOutstanding(state, expectedKeys) || !hasReviewerFanoutStarted(state, expectedKeys)) return "proceed";
+    if (adoptAsyncWorkflowCompletion(ctx)) return "adopted";
+    const startedAt = state?.startedAt ?? Date.now();
+    if (Date.now() - startedAt > asyncFanoutWaitMs()) {
+      lifecycle.reviewToolFailureDiagnostic =
+        `Background reviewer fan-out did not complete within ${Math.max(1, Math.round(asyncFanoutWaitMs() / 60000))} minutes; rerun the review.`;
+      return "proceed";
+    }
+    return "waiting";
+  };
+
   const restoreReviewSession = (ctx: ExtensionContext) => {
     if (lifecycle.pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return;
     lifecycle.reviewTurnActive = false;
@@ -1019,6 +1096,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     generationForState: (state) => reviewGenerationForState(state),
     persistTodoState: (ctx, state, options) => setReviewTodoState(ctx, state, options),
     sendUserMessage: (message) => pi.sendUserMessage(message),
+    pollAsyncFanout: (ctx) => pollAsyncFanout(ctx),
+    asyncFanoutPollMs: () => asyncFanoutPollMs(),
   });
 
   pi.registerTool({
@@ -1209,11 +1288,18 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         failedSubagentResults,
       );
     }
-    if (hasExplicitAsyncMode) {
+    // A detached delivery still counts when it carries the complete mapped
+    // fan-out; only incomplete async results stay unsupported.
+    const workflowResults = hasWorkflowResults && Array.isArray(details.results) ? details.results : undefined;
+    const asyncResultsCoverFanout = workflowResults !== undefined
+      && expectedReviewReviewerKeys(lifecycle.reviewTodoState).every((key) =>
+        workflowResults.some((result: unknown) => isRecord(result) && (result.key === key || result.workflowKey === key)),
+      );
+    if (hasExplicitAsyncMode && !asyncResultsCoverFanout) {
       lifecycle.reviewUnsupportedAsyncDiagnostic = "Detached reviewer runs are unsupported; rerun the review with foreground reviewer calls (async: false).";
     }
     if (!event.isError) {
-      if (hasExplicitAsyncMode) return;
+      if (hasExplicitAsyncMode && !asyncResultsCoverFanout) return;
 
       const validation = validateReviewSubagentFanout(
         input,
@@ -1300,6 +1386,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
     if (lifecycle.reviewAgentEndFailed) {
       reviewDispatch.clearSettlementTimer();
+      // A detached fan-out may still deliver: adopt its completion or wait
+      // bounded instead of failing closed while reviewers are running.
+      const asyncAction = pollAsyncFanout(ctx);
+      if (asyncAction === "adopted") {
+        lifecycle.reviewAgentEndFailed = false;
+        return;
+      }
+      if (asyncAction === "waiting") {
+        reviewDispatch.scheduleReviewAgentEndSettlement(ctx);
+        return;
+      }
       lifecycle.reviewAgentEndFailed = false;
       lifecycle.reviewTurnActive = false;
       finishReviewAfterTerminalFailure(ctx);
@@ -1310,6 +1407,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
     const lastAssistantMessage = lifecycle.reviewAgentEndLastAssistantMessage;
     lifecycle.reviewAgentEndFailureDiagnostic = undefined;
+    if (!lifecycle.reviewValidatedForegroundFanout) {
+      const asyncAction = pollAsyncFanout(ctx);
+      if (asyncAction === "adopted") {
+        // Finish now only when this message already publishes the report;
+        // otherwise wait for the report turn.
+        const text = assistantMessageText(lastAssistantMessage);
+        if (!text || !findPublishedReviewFindingsHeader(text)) return;
+      } else if (asyncAction === "waiting") {
+        return;
+      }
+    }
     if (reviewDispatch.retryReviewWorkflow(ctx)) return;
     completePublishedReportTodo(lifecycle.reviewAgentEndLastAssistantMessage);
 

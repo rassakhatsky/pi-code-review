@@ -317,6 +317,7 @@ export function createReviewContext(
   state?: ReviewTodoState,
   isIdle: () => boolean = () => true,
   assistantMessages: string[] = [],
+  branchExtras: unknown[] = [],
 ): ExtensionContext {
   return {
     mode: harness.mode,
@@ -329,9 +330,10 @@ export function createReviewContext(
       getBranch: () => state
         ? [
           ...assistantMessages.map((text) => ({ type: "message", message: { role: "assistant", content: text } })),
+          ...branchExtras,
           { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
         ]
-        : [],
+        : [...branchExtras],
       getEntries: () => harness.appendedEntries.map(({ entry, data }) => ({
         type: "custom",
         customType: entry,

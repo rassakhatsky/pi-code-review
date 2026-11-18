@@ -1,0 +1,203 @@
+import { expect, test, describe, afterEach } from "bun:test";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  asyncFanoutWaitMs,
+  findAsyncWorkflowCompletion,
+  hasReviewerFanoutStarted,
+  isReviewerFanoutOutstanding,
+  readAsyncWorkflowResults,
+} from "../internal/review-async-adoption.ts";
+import { REVIEW_AGENT_NAMES, createReviewTodoState } from "../internal/review-todos.ts";
+import {
+  createExtensionHarness,
+  createReviewContext,
+  createReviewRepository,
+  reviewWorkflowInput,
+  startReviewTurn,
+  successfulReviewerResults,
+  testRoot,
+  workflowDetails,
+} from "./code-review-extension-harness.ts";
+
+const RUNTIME_AGENTS = Object.fromEntries(REVIEW_AGENT_NAMES.map((key, index) => [key, `pcr-test-${index}-${key}`]));
+
+function backgroundNotify(children: Array<{ key: string; agent: string; status: string; outputArtifactPath?: string }>) {
+  return {
+    type: "custom_message",
+    customType: "subagent-notify",
+    content: "Background task completed: **workflow**",
+    details: {
+      runs: [
+        {
+          agent: "workflow",
+          status: "completed",
+          childRuns: children.map(({ key, agent, status, outputArtifactPath }) => ({
+            workflowKey: key,
+            agent,
+            status,
+            ...(outputArtifactPath === undefined ? {} : { outputArtifactPath }),
+          })),
+        },
+      ],
+    },
+  };
+}
+
+function pendingState() {
+  return createReviewTodoState(
+    "full",
+    undefined,
+    { repoRoot: "/repo", mainSha: "m".repeat(40), headSha: "h".repeat(40), changedFiles: ["a.ts"] },
+    123,
+  );
+}
+
+describe("review async adoption", () => {
+  const savedWait = process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS;
+  afterEach(() => {
+    if (savedWait === undefined) delete process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS;
+    else process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS = savedWait;
+  });
+
+  test("finds the latest complete background receipt for the active generation", () => {
+    const keys = [...REVIEW_AGENT_NAMES];
+    const complete = backgroundNotify(keys.map((key) => ({ key, agent: RUNTIME_AGENTS[key]!, status: "completed", outputArtifactPath: `/out/${key}.md` })));
+    const foreign = backgroundNotify(keys.map((key) => ({ key, agent: `other-${key}`, status: "completed" })));
+    const incremental = { type: "custom_message", customType: "subagent-incremental-child-notify", content: "child done" };
+    expect(findAsyncWorkflowCompletion([complete, foreign], RUNTIME_AGENTS)?.children).toHaveLength(keys.length);
+    expect(findAsyncWorkflowCompletion([complete], RUNTIME_AGENTS)?.children[0]).toMatchObject({ key: keys[0], agent: RUNTIME_AGENTS[keys[0]!] });
+    expect(findAsyncWorkflowCompletion([incremental], RUNTIME_AGENTS)).toBeUndefined();
+    expect(findAsyncWorkflowCompletion([], RUNTIME_AGENTS)).toBeUndefined();
+    // Incomplete coverage never binds: one reviewer still running.
+    const partial = backgroundNotify(keys.slice(1).map((key) => ({ key, agent: RUNTIME_AGENTS[key]!, status: "completed" })));
+    expect(findAsyncWorkflowCompletion([partial], RUNTIME_AGENTS)).toBeUndefined();
+  });
+
+  test("reads persisted reviewer outputs and fails missing or failed runs", () => {
+    const dir = mkdtempSync(join(testRoot, "async-adopt-"));
+    writeFileSync(join(dir, "good.md"), "findings text");
+    writeFileSync(join(dir, "empty.md"), "   \n");
+    const completion = {
+      children: [
+        { key: "a", agent: "rt-a", status: "completed", outputArtifactPath: join(dir, "good.md") },
+        { key: "b", agent: "rt-b", status: "completed", outputArtifactPath: join(dir, "empty.md") },
+        { key: "c", agent: "rt-c", status: "completed", outputArtifactPath: join(dir, "missing.md") },
+        { key: "d", agent: "rt-d", status: "failed" },
+      ],
+    };
+    const results = readAsyncWorkflowResults(completion, (path) => {
+      try {
+        return readFileSync(path, "utf8");
+      } catch {
+        return undefined;
+      }
+    });
+    expect(results.find((r) => r.key === "a")).toMatchObject({ ok: true, output: "findings text" });
+    expect(results.find((r) => r.key === "b")).toMatchObject({ ok: false });
+    expect(results.find((r) => r.key === "c")).toMatchObject({ ok: false });
+    expect(results.find((r) => r.key === "d")).toMatchObject({ ok: false, state: "failed" });
+  });
+
+  test("fan-out is outstanding while rows are untouched and started once begun", () => {
+    const keys = [...REVIEW_AGENT_NAMES];
+    expect(isReviewerFanoutOutstanding(pendingState(), keys)).toBe(true);
+    expect(hasReviewerFanoutStarted(pendingState(), keys)).toBe(false);
+    const started = { ...pendingState(), items: pendingState().items.map((item) => ({ ...item })) };
+    started.items.find((item) => item.id === keys[0])!.status = "in_progress";
+    expect(isReviewerFanoutOutstanding(started, keys)).toBe(true);
+    expect(hasReviewerFanoutStarted(started, keys)).toBe(true);
+    const done = { ...pendingState(), items: pendingState().items.map((item) => ({ ...item })) };
+    done.items.find((item) => item.id === keys[0])!.status = "completed";
+    expect(isReviewerFanoutOutstanding(done, keys)).toBe(false);
+    const blocked = { ...pendingState(), items: pendingState().items.map((item) => ({ ...item })) };
+    blocked.items.find((item) => item.id === keys[0])!.status = "blocked";
+    expect(isReviewerFanoutOutstanding(blocked, keys)).toBe(false);
+    expect(isReviewerFanoutOutstanding(undefined, keys)).toBe(false);
+    expect(isReviewerFanoutOutstanding({ ...pendingState(), active: false }, keys)).toBe(false);
+  });
+
+  test("async wait budget honors the override", () => {
+    process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS = "42";
+    expect(asyncFanoutWaitMs()).toBe(42);
+    delete process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS;
+    expect(asyncFanoutWaitMs()).toBeGreaterThan(0);
+  });
+
+  test("async-marked complete workflow results validate instead of being rejected", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(pendingState());
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+
+    const input = reviewWorkflowInput(context);
+    const results = successfulReviewerResults();
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input,
+      // Detached transport markers with a complete mapped fan-out.
+      details: { ...workflowDetails(results), asyncDir: "/tmp/detached-run", mode: "workflow", results },
+      isError: false,
+    }, context);
+
+    expect(harness.notifications.some((n) => n.message.includes("Detached reviewer runs"))).toBe(false);
+    const tool = harness.tools.get("review_todo");
+    if (!tool) throw new Error("review_todo was not registered.");
+    const state = harness.appendedStates.at(-1);
+    if (!state) throw new Error("No active checklist was persisted.");
+    for (const item of state.items) {
+      await tool.execute("tool-call", { action: "complete", id: item.id }, undefined, undefined, context);
+    }
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }] }, context);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+  });
+
+  test("settlement adopts a background completion instead of failing closed", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(pendingState());
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+    // The fan-out started: one reviewer row is in progress, no result yet.
+    const todo = harness.tools.get("review_todo");
+    if (!todo) throw new Error("review_todo was not registered.");
+    await todo.execute("tool-call", { action: "start", id: REVIEW_AGENT_NAMES[0] }, undefined, undefined, context);
+
+    const input = reviewWorkflowInput(context);
+    const runtimeAgents = input.args.runtimeAgents as Record<string, string>;
+    const dir = mkdtempSync(join(testRoot, "async-adopt-settle-"));
+    const children = Object.entries(runtimeAgents).map(([key, agent]) => {
+      const path = join(dir, `${key}.md`);
+      writeFileSync(path, `${key} findings`);
+      return { key, agent, status: "completed", outputArtifactPath: path };
+    });
+    const notifyCtx = createReviewContext(repoRoot, harness, undefined, () => true, [], [backgroundNotify(children)]);
+
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [] }, notifyCtx);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, notifyCtx);
+
+    expect(harness.notifications.some((n) => n.message.includes("Adopted the background reviewer fan-out"))).toBe(true);
+    // Still open: the report turn has yet to publish.
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+    expect(harness.activeTools()).toContain("review_todo");
+  });
+
+  test("settlement fails closed with a timeout note once the budget is spent", async () => {
+    process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS = "0";
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(pendingState());
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+    // The fan-out started but never delivers: budget is already spent.
+    const todo = harness.tools.get("review_todo");
+    if (!todo) throw new Error("review_todo was not registered.");
+    await todo.execute("tool-call", { action: "start", id: REVIEW_AGENT_NAMES[0] }, undefined, undefined, context);
+
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [] }, context);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.notifications.some((n) => n.message.includes("Background reviewer fan-out did not complete"))).toBe(true);
+  });
+});
