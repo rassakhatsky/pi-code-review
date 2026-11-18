@@ -1331,8 +1331,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
             autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
           }
-        } catch {
+        } catch (error) {
           // Best-effort: a failed auto-fix resolve never breaks the review.
+          ctx.ui.notify(`Auto-fix settings resolve failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
         }
         if (autoRepoRoot && autoDefaults && shouldAutoFixAfterReview(completedState, autoDefaults, skipAutoFix)) {
           try {
