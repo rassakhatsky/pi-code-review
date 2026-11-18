@@ -185,7 +185,8 @@ export type ReviewFixCliOverrides = {
 
 export type ReviewFixModeOverrides = {
   env?: Readonly<Record<string, string | undefined>>;
-  file?: ReviewSettingsFile | undefined;
+  // undefined omits (read from disk); null forces absent without disk I/O.
+  file?: ReviewSettingsFile | null | undefined;
   tracking?: ReviewSettingsTracking;
   cli?: ReviewFixCliOverrides;
 };
@@ -285,7 +286,7 @@ export async function runReviewFixMode(
   const fixEnv = fixOverrides?.env ?? process.env;
   let fixFile: ReviewSettingsFile | undefined;
   if (fixOverrides?.file !== undefined) {
-    fixFile = fixOverrides.file;
+    fixFile = fixOverrides.file ?? undefined;
   } else {
     const fixStatus = readReviewSettingsFileWithStatus(fixRepoRoot);
     if (fixStatus.status === "unreadable") {
