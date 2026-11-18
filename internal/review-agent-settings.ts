@@ -401,6 +401,37 @@ export function findInvalidReviewFileThinking(repoRoot: string): string[] {
   return findInvalidReviewFileField(repoRoot, "thinking", (value) => normalizeReviewThinking(value) !== undefined);
 }
 
+/** Fix field names whose saved value no fix normalizer accepts. */
+export function findInvalidReviewFixFields(fixValue: unknown): string[] {
+  if (fixValue === undefined) return [];
+  if (typeof fixValue !== "object" || fixValue === null || Array.isArray(fixValue)) return ["fix"];
+  const record = fixValue as Record<string, unknown>;
+  const invalid: string[] = [];
+  if ("includeOptional" in record && typeof record.includeOptional !== "boolean") invalid.push("includeOptional");
+  if ("autoFix" in record && typeof record.autoFix !== "boolean") invalid.push("autoFix");
+  if ("landing" in record && normalizeReviewFixLanding(record.landing) === undefined) invalid.push("landing");
+  return invalid;
+}
+
+/** Fix field names with malformed saved values in the repo file. */
+export function findInvalidReviewFileFix(repoRoot: string): string[] {
+  const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch {
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (typeof parsed !== "object" || parsed === null) return [];
+  return findInvalidReviewFixFields((parsed as Record<string, unknown>).fix);
+}
+
 export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettingsFile): void {
   const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
   mkdirSync(dirname(path), { recursive: true });

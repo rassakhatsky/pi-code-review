@@ -2,6 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import {
   deleteReviewSettingsFile,
+  findInvalidReviewFileFix,
   findInvalidReviewFileModel,
   findInvalidReviewFileThinking,
   getReviewSettingsTrackingAsync,
@@ -312,6 +313,13 @@ export async function ensureReviewModelSetup(
   if (invalidModel.length > 0 && ctx.hasUI) {
     ctx.ui.notify(
       `Review settings file has an unrecognized model for ${invalidModel.join(", ")}; setup will re-prompt for it.`,
+      "warning",
+    );
+  }
+  const invalidFix = findInvalidReviewFileFix(repoRoot);
+  if (invalidFix.length > 0 && ctx.hasUI) {
+    ctx.ui.notify(
+      `Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`,
       "warning",
     );
   }

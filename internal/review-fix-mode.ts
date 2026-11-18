@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   collectInvalidReviewFixEnvWarnings,
+  findInvalidReviewFileFix,
   getReviewSettingsTrackingAsync,
   readReviewSettingsFile,
   resolveReviewFixDefaults,
@@ -285,6 +286,12 @@ export async function runReviewFixMode(
   const fixTracking = fixOverrides?.tracking ?? await getReviewSettingsTrackingAsync(fixRepoRoot);
   for (const warning of collectInvalidReviewFixEnvWarnings(fixEnv)) {
     ctx.ui.notify(warning, "warning");
+  }
+  if (fixOverrides?.file === undefined) {
+    const invalidFix = findInvalidReviewFileFix(fixRepoRoot);
+    if (invalidFix.length > 0) {
+      ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
+    }
   }
   const fixTrackingWarning = reviewTrackedFixWarning(fixTracking, fixFile);
   if (fixTrackingWarning) ctx.ui.notify(fixTrackingWarning, "warning");
