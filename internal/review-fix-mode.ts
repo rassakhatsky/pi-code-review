@@ -287,6 +287,18 @@ export async function runReviewFixMode(
   let fixFile: ReviewSettingsFile | undefined;
   if (fixOverrides?.file !== undefined) {
     fixFile = fixOverrides.file ?? undefined;
+    // Still surface disk corruption/invalid even when resolving from a snapshot,
+    // so auto-fix dispatch never silences bad config. Settlement warns only when
+    // the gate is false (no dispatch), so this stays single-notify.
+    const diskStatus = readReviewSettingsFileWithStatus(fixRepoRoot);
+    if (diskStatus.status === "unreadable") {
+      ctx.ui.notify(`Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); falling back to safe defaults until fixed.`, "warning");
+    } else {
+      const invalidSnapshotFix = findInvalidReviewFileFix(fixRepoRoot);
+      if (invalidSnapshotFix.length > 0) {
+        ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidSnapshotFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
+      }
+    }
   } else {
     const fixStatus = readReviewSettingsFileWithStatus(fixRepoRoot);
     if (fixStatus.status === "unreadable") {

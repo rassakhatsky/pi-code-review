@@ -64,14 +64,18 @@ import {
 } from "../../internal/review-fanout-validation.js";
 import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
 import {
+  collectInvalidReviewFixEnvWarnings,
   currentReviewThinking,
+  findInvalidReviewFileFix,
   getReviewSettingsTrackingAsync,
   readReviewSettingsFile,
   readReviewSettingsFileWithStatus,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
   resolveReviewFixDefaults,
+  reviewTrackedFixWarning,
   reviewTrackedModelWarning,
+  REVIEW_SETTINGS_RELATIVE_PATH,
   type ReviewAgentTier,
 } from "../../internal/review-agent-settings.js";
 import {
@@ -1330,13 +1334,28 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         try {
           autoRepoRoot = completedState.scope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
           if (autoRepoRoot) {
-            // Silent gate resolve: fix mode re-resolves from this snapshot
-            // and warns once, so the settlement never double-notifies.
             const autoStatus = readReviewSettingsFileWithStatus(autoRepoRoot);
             const autoFile = autoStatus.file;
             const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
             autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
             autoOverrides = { env: process.env, file: autoFile ?? null, tracking: autoTracking };
+            // Gate-false path never runs fix mode, so surface bad fix config here.
+            // Gate-true path lets fix mode warn once when it dispatches.
+            if (!shouldAutoFixAfterReview(completedState, autoDefaults, skipAutoFix)) {
+              if (autoStatus.status === "unreadable") {
+                ctx.ui.notify(`Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); falling back to safe defaults until fixed.`, "warning");
+              } else {
+                const invalidFix = findInvalidReviewFileFix(autoRepoRoot);
+                if (invalidFix.length > 0) {
+                  ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
+                }
+              }
+              const trackedWarning = reviewTrackedFixWarning(autoTracking, autoFile);
+              if (trackedWarning) ctx.ui.notify(trackedWarning, "warning");
+              for (const warning of collectInvalidReviewFixEnvWarnings(process.env)) {
+                ctx.ui.notify(warning, "warning");
+              }
+            }
           }
         } catch (error) {
           // Best-effort: a failed auto-fix resolve never breaks the review.
