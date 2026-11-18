@@ -143,6 +143,23 @@ describe("fix env precedence over file over session", () => {
       landingConfigured: false,
     });
   });
+  test("mixed sources resolve per key without suppressing the file", () => {
+    const file = { fix: { includeOptional: false, landing: "per-fix-commit" as const, autoFix: true } };
+    expect(resolveReviewFixDefaults({ PI_REVIEW_FIX_SCOPE: "findings-optional" }, file, trusted)).toMatchObject({
+      includeOptional: true,
+      landing: "per-fix-commit",
+      autoFix: true,
+      scopeConfigured: true,
+      landingConfigured: true,
+    });
+    const scopeFile = { fix: { includeOptional: true, landing: "unstaged" as const } };
+    expect(resolveReviewFixDefaults({ PI_REVIEW_FIX_LANDING: "per-fix-commit" }, scopeFile, trusted)).toMatchObject({
+      includeOptional: true,
+      landing: "per-fix-commit",
+      scopeConfigured: true,
+      landingConfigured: true,
+    });
+  });
 });
 
 describe("fix headless stays prompt-free", () => {
