@@ -64,11 +64,11 @@ Ralphex task iteration with per-task commits. Each task lands green with its tes
 
 ### Task 5: Config display, reset, and docs
 
-- [ ] Extend `--config` output with fix values and source line; include fix keys in Keep / Update / Reset gate (reset deletes file).
-- [ ] Keep per-tier model flow untouched; fix prompts only touch fix keys.
-- [ ] Update `README.md` in the same change: fix defaults, env vars, flags, `--config` reset, local-only note, examples as written.
-- [ ] Tests: config output content, gate reset clears fix keys, keep path preserves them.
-- [ ] Run targeted setup/display tests green before final task.
+- [x] Extend `--config` output with fix values and source line; include fix keys in Keep / Update / Reset gate (reset deletes file).
+- [x] Keep per-tier model flow untouched; fix prompts only touch fix keys.
+- [x] Update `README.md` in the same change: fix defaults, env vars, flags, `--config` reset, local-only note, examples as written.
+- [x] Tests: config output content, gate reset clears fix keys, keep path preserves them.
+- [x] Run targeted setup/display tests green before final task.
 
 ### Task 6: Verify acceptance criteria
 

@@ -282,6 +282,36 @@ export function resolveReviewFixDefaults(
   };
 }
 
+export type ReviewFixSource = "environment" | "repo" | "session";
+
+export function reviewFixSource(
+  env: Readonly<Record<string, string | undefined>>,
+  file: ReviewSettingsFile | undefined,
+  tracking: ReviewSettingsTracking,
+): ReviewFixSource {
+  if (
+    normalizeReviewFixScopeEnv(env[REVIEW_FIX_SCOPE_ENV]) !== undefined
+    || normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]) !== undefined
+    || normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]) !== undefined
+  ) {
+    return "environment";
+  }
+  if (resolveReviewFixSettings(file, tracking) !== undefined) return "repo";
+  return "session";
+}
+
+export function reviewFixEnvCoverage(env: Readonly<Record<string, string | undefined>>): {
+  scope: boolean;
+  landing: boolean;
+  auto: boolean;
+} {
+  return {
+    scope: normalizeReviewFixScopeEnv(env[REVIEW_FIX_SCOPE_ENV]) !== undefined,
+    landing: normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]) !== undefined,
+    auto: normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]) !== undefined,
+  };
+}
+
 export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<ReviewSettingsTracking> {
   try {
     await execFileAsync("git", ["ls-files", "--error-unmatch", REVIEW_SETTINGS_RELATIVE_PATH], {

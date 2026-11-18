@@ -1,0 +1,213 @@
+import { describe, expect, test, afterEach } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { ensureReviewModelSetup, formatReviewCurrentConfig } from "../internal/review-model-setup.ts";
+
+const savedFixEnv: Record<string, string | undefined> = {};
+for (const key of ["PI_REVIEW_FIX_SCOPE", "PI_REVIEW_FIX_LANDING", "PI_REVIEW_FIX_AUTO"]) {
+  savedFixEnv[key] = process.env[key];
+  delete process.env[key];
+}
+afterEach(() => {
+  for (const [key, value] of Object.entries(savedFixEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
+function makeCtx(overrides: {
+  select?: (title: string, options: string[]) => Promise<string | undefined>;
+  confirm?: () => Promise<boolean>;
+  notify?: (message: string) => void;
+  models?: { id: string; provider: string; reasoning: boolean }[];
+}): ExtensionContext {
+  return {
+    hasUI: true,
+    modelRegistry: {
+      getAvailable: () => overrides.models ?? [{ id: "strong", provider: "acme", reasoning: true }],
+    },
+    ui: {
+      select: overrides.select ?? (async () => undefined),
+      confirm: overrides.confirm ?? (async () => false),
+      notify: overrides.notify ?? (() => {}),
+    },
+  } as unknown as ExtensionContext;
+}
+
+describe("config fix display and gate", () => {
+  test("config output shows fix values from the repo file", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({
+        reviewer: { thinking: "low" },
+        light: { thinking: "low" },
+        fix: { includeOptional: true, landing: "per-fix-commit", autoFix: true },
+      }),
+    );
+    const details = await formatReviewCurrentConfig(repoRoot, "off");
+    expect(details).toContain("Fix defaults (.pi/code-review-settings.json):");
+    expect(details).toContain("scope findings+optional");
+    expect(details).toContain("landing per-fix-commit");
+    expect(details).toContain("auto-fix on");
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("config output shows session defaults when no fix is stored", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    const details = await formatReviewCurrentConfig(repoRoot, "off");
+    expect(details).toContain("Fix defaults (the session):");
+    expect(details).toContain("scope findings");
+    expect(details).toContain("landing unstaged");
+    expect(details).toContain("auto-fix off");
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("config output shows environment source when fix env is set", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ fix: { includeOptional: false, landing: "unstaged", autoFix: false } }),
+    );
+    process.env.PI_REVIEW_FIX_SCOPE = "findings-optional";
+    const details = await formatReviewCurrentConfig(repoRoot, "off");
+    expect(details).toContain("Fix defaults (environment):");
+    expect(details).toContain("scope findings+optional");
+    expect(details).toContain("Fix env overrides file for: scope.");
+    delete process.env.PI_REVIEW_FIX_SCOPE;
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("--config gate Keep preserves fix keys", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    const before = {
+      reviewer: { thinking: "low" },
+      light: { thinking: "low" },
+      fix: { includeOptional: true, landing: "per-fix-commit", autoFix: true },
+    };
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify(before));
+    const ctx = makeCtx({
+      select: async (title) => {
+        if (title.startsWith("Review setup - current:")) {
+          expect(title).toContain("fix findings+optional / per-fix-commit / auto-fix on");
+          return "Keep current";
+        }
+        throw new Error("must not prompt tiers after Keep");
+      },
+      confirm: async () => true,
+    });
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("kept");
+    expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual(before);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("--config gate Reset clears fix keys by deleting the file", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({
+        reviewer: { thinking: "low" },
+        fix: { includeOptional: true, landing: "per-fix-commit", autoFix: true },
+      }),
+    );
+    const ctx = makeCtx({
+      select: async (title) => {
+        if (title.startsWith("Review setup - current:")) return "Reset to inherit (delete file)";
+        throw new Error("must not prompt tiers after reset");
+      },
+    });
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("reset");
+    expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
+    expect(await formatReviewCurrentConfig(repoRoot, "off")).toContain("Fix defaults (the session):");
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("--config Update prompts fix keys and only touches fix keys", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ reviewer: { thinking: "low" }, light: { thinking: "low" } }),
+    );
+    const ctx = makeCtx({
+      select: async (title) => {
+        if (title.startsWith("Review setup - current:")) return "Update values";
+        if (title === "Review fix scope") return "Findings + optional";
+        if (title === "Review fix landing") return "Commit each fix as you go";
+        if (title === "Review auto-fix after review") return "On";
+        if (title.includes("model")) return "acme/strong";
+        return "high";
+      },
+      confirm: async () => true,
+    });
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("saved");
+    const saved = JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"));
+    expect(saved.fix).toEqual({ includeOptional: true, landing: "per-fix-commit", autoFix: true });
+    expect(saved.reviewer.model).toBe("acme/strong");
+    expect(saved.light.model).toBe("acme/strong");
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("--config Update skips env-pinned fix keys", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ reviewer: { thinking: "low" }, light: { thinking: "low" } }),
+    );
+    process.env.PI_REVIEW_FIX_SCOPE = "findings";
+    const seen: string[] = [];
+    const ctx = makeCtx({
+      select: async (title) => {
+        seen.push(title);
+        if (title.startsWith("Review setup - current:")) return "Update values";
+        if (title === "Review fix landing") return "Leave fixes unstaged";
+        if (title === "Review auto-fix after review") return "Off";
+        if (title.includes("model")) return "acme/strong";
+        return "high";
+      },
+      confirm: async () => true,
+    });
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("saved");
+    expect(seen).not.toContain("Review fix scope");
+    const saved = JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"));
+    expect(saved.fix.includeOptional).toBeUndefined();
+    expect(saved.fix.landing).toBe("unstaged");
+    expect(saved.fix.autoFix).toBe(false);
+    delete process.env.PI_REVIEW_FIX_SCOPE;
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("tier setup preserves existing fix keys without prompting fix", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ fix: { includeOptional: true, landing: "per-fix-commit", autoFix: false } }),
+    );
+    const seen: string[] = [];
+    const ctx = makeCtx({
+      select: async (title) => {
+        seen.push(title);
+        if (title.includes("model")) return "acme/strong";
+        return "low";
+      },
+      confirm: async () => false,
+    });
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined)).toBe("saved");
+    expect(seen).not.toContain("Review fix scope");
+    expect(seen).not.toContain("Review fix landing");
+    expect(seen).not.toContain("Review auto-fix after review");
+    const saved = JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"));
+    expect(saved.fix).toEqual({ includeOptional: true, landing: "per-fix-commit", autoFix: false });
+    expect(saved.reviewer).toBeDefined();
+    expect(saved.light).toBeDefined();
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+});
