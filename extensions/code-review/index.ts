@@ -64,18 +64,14 @@ import {
 } from "../../internal/review-fanout-validation.js";
 import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
 import {
-  collectInvalidReviewFixEnvWarnings,
   currentReviewThinking,
-  findInvalidReviewFileFix,
   getReviewSettingsTrackingAsync,
   readReviewSettingsFile,
   readReviewSettingsFileWithStatus,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
   resolveReviewFixDefaults,
-  reviewTrackedFixWarning,
   reviewTrackedModelWarning,
-  REVIEW_SETTINGS_RELATIVE_PATH,
   type ReviewAgentTier,
 } from "../../internal/review-agent-settings.js";
 import {
@@ -90,6 +86,7 @@ import {
   assistantMessageText,
   runReviewFixMode,
   shouldAutoFixAfterReview,
+  type ReviewFixModeOverrides,
 } from "../../internal/review-fix-mode.js";
 import { runReviewReviewerMode } from "../../internal/review-reviewer-mode.js";
 import {
@@ -1329,25 +1326,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       if (completedState && !completedState.active && completedState.outcome === "complete" && completedState.scope) {
         let autoRepoRoot: string | undefined;
         let autoDefaults: { autoFix: boolean } | undefined;
+        let autoOverrides: ReviewFixModeOverrides | undefined;
         try {
           autoRepoRoot = completedState.scope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
           if (autoRepoRoot) {
+            // Silent gate resolve: fix mode re-resolves from this snapshot
+            // and warns once, so the settlement never double-notifies.
             const autoStatus = readReviewSettingsFileWithStatus(autoRepoRoot);
-            if (autoStatus.status === "unreadable") {
-              ctx.ui.notify(`Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); falling back to safe defaults until fixed.`, "warning");
-            }
-            const autoFile = autoStatus.file ?? readReviewSettingsFile(autoRepoRoot);
+            const autoFile = autoStatus.file;
             const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
-            for (const warning of collectInvalidReviewFixEnvWarnings(process.env)) {
-              ctx.ui.notify(warning, "warning");
-            }
-            const invalidFix = findInvalidReviewFileFix(autoRepoRoot);
-            if (invalidFix.length > 0) {
-              ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
-            }
-            const fixTrackingWarning = reviewTrackedFixWarning(autoTracking, autoFile);
-            if (fixTrackingWarning) ctx.ui.notify(fixTrackingWarning, "warning");
             autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
+            autoOverrides = { env: process.env, file: autoFile ?? null, tracking: autoTracking };
           }
         } catch (error) {
           // Best-effort: a failed auto-fix resolve never breaks the review.
@@ -1357,7 +1346,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           try {
             await runReviewFixMode(pi, ctx, completedState, (unstaged) => {
               lifecycle.reviewFixCommitBlockActive = unstaged;
-            });
+            }, autoOverrides);
           } catch (error) {
             ctx.ui.notify(`Auto-fix failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
           }
