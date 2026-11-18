@@ -435,4 +435,31 @@ describe("fix-mode skips configured prompts", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("absent skips disk I/O, resolves env, and never warns unreadable", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
+      const { pi, ctx, notifications, sent, selects } = harness({ hasUI: false });
+      ctx.cwd = root;
+      withReport(ctx, state, report);
+      const calls: boolean[] = [];
+      await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => { calls.push(unstaged); }, {
+        env: { PI_REVIEW_FIX_SCOPE: "findings-optional", PI_REVIEW_FIX_LANDING: "per-fix-commit", PI_REVIEW_FIX_AUTO: "1" },
+        fileResolution: { kind: "absent" },
+        tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
+      });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("Optional feedback");
+      expect(calls).toEqual([false]);
+      expect(selects).toEqual([]);
+      expect(notifications.some((n) => n.message.includes("unreadable"))).toBe(false);
+      expect(notifications.some((n) => n.message.includes("unrecognized fix defaults"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
