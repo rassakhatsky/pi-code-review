@@ -162,7 +162,7 @@ describe("auto-fix settlement dispatch", () => {
     }
   });
 
-  test("settlement gate-true stays silent and fix-mode warns once", async () => {
+  test("settlement warns raw-disk fix defaults once on gate-true dispatch", async () => {
     const { repoRoot } = createReviewRepository();
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
     writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify({ fix: { includeOptional: false, landing: "bogus", autoFix: true } }));
