@@ -5,9 +5,10 @@ import {
   collectInvalidReviewFixEnvWarnings,
   findInvalidReviewFileFix,
   getReviewSettingsTrackingAsync,
-  readReviewSettingsFile,
+  readReviewSettingsFileWithStatus,
   resolveReviewFixDefaults,
   reviewTrackedFixWarning,
+  REVIEW_SETTINGS_RELATIVE_PATH,
   type ReviewFixLanding,
   type ReviewSettingsFile,
   type ReviewSettingsTracking,
@@ -282,7 +283,16 @@ export async function runReviewFixMode(
   // safe defaults (findings-only, unstaged). Configured answers skip
   // their prompts; unconfigured paths keep the ask/stop behavior.
   const fixEnv = fixOverrides?.env ?? process.env;
-  const fixFile = fixOverrides?.file !== undefined ? fixOverrides.file : readReviewSettingsFile(fixRepoRoot);
+  let fixFile: ReviewSettingsFile | undefined;
+  if (fixOverrides?.file !== undefined) {
+    fixFile = fixOverrides.file;
+  } else {
+    const fixStatus = readReviewSettingsFileWithStatus(fixRepoRoot);
+    if (fixStatus.status === "unreadable") {
+      ctx.ui.notify(`Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); falling back to safe defaults until fixed.`, "warning");
+    }
+    fixFile = fixStatus.file;
+  }
   const fixTracking = fixOverrides?.tracking ?? await getReviewSettingsTrackingAsync(fixRepoRoot);
   for (const warning of collectInvalidReviewFixEnvWarnings(fixEnv)) {
     ctx.ui.notify(warning, "warning");
