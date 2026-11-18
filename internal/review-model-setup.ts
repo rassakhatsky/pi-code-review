@@ -595,6 +595,7 @@ export async function ensureReviewModelSetup(
     }
     if (file.fix && Object.keys(file.fix).length === 0) delete file.fix;
   }
+  if (JSON.stringify(file) === JSON.stringify(existing ?? {})) return "no-change";
   try {
     writeReviewSettingsFile(repoRoot, file);
   } catch (error) {
