@@ -44,10 +44,11 @@ export type ParsedReviewCommand =
     deepReview: boolean;
     fixReview: boolean;
     configReview: boolean;
-    findingsOnly: boolean;
-    includeOptional: boolean;
-    commitPerFix: boolean;
-    leaveUnstaged: boolean;
+    // One optional per fix axis (undefined = flag absent): a single value
+    // per axis keeps mutually exclusive pairs unrepresentable in the type.
+    // fixScope false = --findings-only, true = --include-optional.
+    fixScope?: boolean;
+    fixLanding?: "unstaged" | "per-fix-commit";
     noAutoFix: boolean;
     prNumber?: number;
     mode: ReviewTodoMode;
@@ -199,13 +200,17 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       message: "/code-review --commit and --leave-unstaged are mutually exclusive; pick one fix landing.",
     };
   }
+  // Collapse each fix axis to a single optional once mutual exclusivity
+  // above rules out the both-flags case, so the run type cannot express it.
+  const fixScope = findingsOnly ? false : includeOptional ? true : undefined;
+  const fixLanding = commitPerFix ? "per-fix-commit" : leaveUnstaged ? "unstaged" : undefined;
   if (fixReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || configReview || onlyAgent !== undefined || prNumber !== undefined)) {
     return {
       kind: "error",
       message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --config, --only <agent>, or --pr <n>; run it alone after a completed or incomplete review with a published report.",
     };
   }
-  if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgent !== undefined || prNumber !== undefined || findingsOnly || includeOptional || commitPerFix || leaveUnstaged || noAutoFix)) {
+  if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgent !== undefined || prNumber !== undefined || fixScope !== undefined || fixLanding !== undefined || noAutoFix)) {
     return {
       kind: "error",
       message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --only <agent>, or --pr <n>; run it alone to show the current configuration and re-run setup.",
@@ -213,7 +218,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   }
   // Fix-scoped overrides require --fix, except --no-auto-fix which also
   // skips auto-fix once on a normal review run.
-  if ((findingsOnly || includeOptional || commitPerFix || leaveUnstaged) && !fixReview) {
+  if ((fixScope !== undefined || fixLanding !== undefined) && !fixReview) {
     return {
       kind: "error",
       message: "/code-review --findings-only, --include-optional, --commit, and --leave-unstaged can only be used with --fix; run /code-review --fix with one scope and one landing override.",
@@ -259,5 +264,5 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     mode = "single";
     agent = "code-reviewer";
   }
-  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, findingsOnly, includeOptional, commitPerFix, leaveUnstaged, noAutoFix, prNumber, mode, agent };
+  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, fixScope, fixLanding, noAutoFix, prNumber, mode, agent };
 }

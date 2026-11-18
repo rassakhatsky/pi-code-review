@@ -1426,7 +1426,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, findingsOnly, includeOptional, commitPerFix, leaveUnstaged, noAutoFix, prNumber, mode, agent } = parsed;
+        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, fixScope, fixLanding, noAutoFix, prNumber, mode, agent } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1480,10 +1480,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         if (fixReview) {
           // CLI overrides win once over env/file and are not persisted.
           const cli: { includeOptional?: boolean; landing?: "unstaged" | "per-fix-commit" } = {};
-          if (findingsOnly) cli.includeOptional = false;
-          else if (includeOptional) cli.includeOptional = true;
-          if (commitPerFix) cli.landing = "per-fix-commit";
-          else if (leaveUnstaged) cli.landing = "unstaged";
+          if (fixScope !== undefined) cli.includeOptional = fixScope;
+          if (fixLanding !== undefined) cli.landing = fixLanding;
           await runReviewFixMode(pi, ctx, lifecycle.reviewTodoState, (unstaged) => {
             lifecycle.reviewFixCommitBlockActive = unstaged;
           }, Object.keys(cli).length > 0 ? { cli } : undefined);
