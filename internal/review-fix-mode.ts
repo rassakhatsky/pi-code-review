@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
+  collectInvalidReviewFixEnvWarnings,
   getReviewSettingsTrackingAsync,
   readReviewSettingsFile,
   resolveReviewFixDefaults,
@@ -282,6 +283,9 @@ export async function runReviewFixMode(
   const fixEnv = fixOverrides?.env ?? process.env;
   const fixFile = fixOverrides?.file !== undefined ? fixOverrides.file : readReviewSettingsFile(fixRepoRoot);
   const fixTracking = fixOverrides?.tracking ?? await getReviewSettingsTrackingAsync(fixRepoRoot);
+  for (const warning of collectInvalidReviewFixEnvWarnings(fixEnv)) {
+    ctx.ui.notify(warning, "warning");
+  }
   const fixDefaults = resolveReviewFixDefaults(fixEnv, fixFile, fixTracking);
   const fixCli = fixOverrides?.cli;
   const effectiveIncludeDefault = fixCli?.includeOptional ?? fixDefaults.includeOptional;

@@ -232,6 +232,25 @@ export function normalizeReviewFixAutoEnv(value: string | undefined): boolean | 
   return undefined;
 }
 
+export function collectInvalidReviewFixEnvWarnings(
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  const warnings: string[] = [];
+  const rawScope = env[REVIEW_FIX_SCOPE_ENV];
+  if (rawScope?.trim() && normalizeReviewFixScopeEnv(rawScope) === undefined) {
+    warnings.push(`Ignoring invalid ${REVIEW_FIX_SCOPE_ENV}="${rawScope.trim()}" (expected "findings" or "findings-optional").`);
+  }
+  const rawLanding = env[REVIEW_FIX_LANDING_ENV];
+  if (rawLanding?.trim() && normalizeReviewFixLandingEnv(rawLanding) === undefined) {
+    warnings.push(`Ignoring invalid ${REVIEW_FIX_LANDING_ENV}="${rawLanding.trim()}" (expected "unstaged" or "per-fix-commit").`);
+  }
+  const rawAuto = env[REVIEW_FIX_AUTO_ENV];
+  if (rawAuto?.trim() && normalizeReviewFixAutoEnv(rawAuto) === undefined) {
+    warnings.push(`Ignoring invalid ${REVIEW_FIX_AUTO_ENV}="${rawAuto.trim()}" (expected "0" or "1").`);
+  }
+  return warnings;
+}
+
 export type ReviewFixDefaults = {
   includeOptional: boolean;
   landing: ReviewFixLanding;

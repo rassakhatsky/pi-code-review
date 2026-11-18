@@ -56,11 +56,11 @@ Ralphex task iteration with per-task commits. Each task lands green with its tes
 
 ### Task 4: Env precedence and headless
 
-- [ ] Implement `PI_REVIEW_FIX_SCOPE`, `PI_REVIEW_FIX_LANDING`, `PI_REVIEW_FIX_AUTO` parsing with invalid-value ignore plus warning.
-- [ ] Wire precedence env over file over session defaults in both interactive and headless paths.
-- [ ] Keep headless prompt-free: no `select` calls, actionable notify messages only.
-- [ ] Tests: env-over-file matrix, invalid env ignored, headless no-prompt paths.
-- [ ] Run targeted env/headless tests green before next task.
+- [x] Implement `PI_REVIEW_FIX_SCOPE`, `PI_REVIEW_FIX_LANDING`, `PI_REVIEW_FIX_AUTO` parsing with invalid-value ignore plus warning.
+- [x] Wire precedence env over file over session defaults in both interactive and headless paths.
+- [x] Keep headless prompt-free: no `select` calls, actionable notify messages only.
+- [x] Tests: env-over-file matrix, invalid env ignored, headless no-prompt paths.
+- [x] Run targeted env/headless tests green before next task.
 
 ### Task 5: Config display, reset, and docs
 
