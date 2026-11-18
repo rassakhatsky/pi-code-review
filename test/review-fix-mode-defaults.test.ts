@@ -385,4 +385,54 @@ describe("fix-mode skips configured prompts", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("snapshot override validates snapshot and ignores corrupt disk", async () => {
+    const { root, git } = initRepo();
+    try {
+      mkdirSync(join(root, ".pi"), { recursive: true });
+      writeFileSync(join(root, ".pi", "code-review-settings.json"), "{not json");
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
+      const { pi, ctx, notifications, sent, selects } = harness({ hasUI: false });
+      ctx.cwd = root;
+      withReport(ctx, state, report);
+      await runReviewFixMode(pi as never, ctx as never, state, undefined, {
+        env: {},
+        file: { fix: { includeOptional: true, landing: "unstaged" as const } },
+        tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
+      });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("Optional feedback");
+      expect(selects).toEqual([]);
+      expect(notifications.some((n) => n.message.includes("unreadable"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("snapshot override with invalid fix warns once and falls back to safe defaults", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
+      const { pi, ctx, notifications, sent } = harness({ hasUI: false });
+      ctx.cwd = root;
+      withReport(ctx, state, report);
+      await runReviewFixMode(pi as never, ctx as never, state, undefined, {
+        env: {},
+        file: { fix: { landing: "bogus" as never } },
+        tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
+      });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("Keep fixes unstaged");
+      expect(notifications.filter((n) => n.message.includes("unrecognized fix defaults")).length).toBe(1);
+      expect(notifications.some((n) => n.message.includes("optional suggestions skipped"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
