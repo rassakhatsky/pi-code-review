@@ -632,6 +632,8 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   if (trackingWarning) lines.push(trackingWarning);
   const fixTrackingWarning = reviewTrackedFixWarning(tracking, file);
   if (fixTrackingWarning) lines.push(fixTrackingWarning);
+  const invalidFix = findInvalidReviewFileFix(repoRoot);
+  if (invalidFix.length > 0) lines.push(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`);
   const envPinned: string[] = [];
   if (reviewTierCoveredByEnv(process.env, "reviewer")) envPinned.push("reviewer");
   if (reviewTierCoveredByEnv(process.env, "light")) envPinned.push("light");
