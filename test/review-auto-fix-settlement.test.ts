@@ -124,4 +124,71 @@ describe("auto-fix settlement dispatch", () => {
     expect(await runRound("--quick --no-auto-fix", ["code-reviewer"])).toBe(false);
     expect(await runRound("--full")).toBe(true);
   });
+
+  test("settlement gate-false warns on unreadable file and invalid env without dispatch", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: false } });
+    const { createReviewTodoState } = await import("../internal/review-todos.ts");
+    const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    const activeState = harness.appendedStates.at(-1);
+    if (!activeState) throw new Error("No active checklist was persisted.");
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "{not json");
+    const prevScope = process.env.PI_REVIEW_FIX_SCOPE;
+    process.env.PI_REVIEW_FIX_SCOPE = "bogus";
+    try {
+      const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT]);
+      (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: REPORT } },
+          { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
+        ],
+      };
+      const sentBefore = harness.sentMessages.length;
+      await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }] }, settleContext);
+      await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
+      const dispatched = harness.sentMessages.slice(sentBefore);
+      expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(false);
+      expect(harness.notifications.some((n) => n.message.includes("unreadable"))).toBe(true);
+      expect(harness.notifications.some((n) => n.message.includes('Ignoring invalid PI_REVIEW_FIX_SCOPE'))).toBe(true);
+    } finally {
+      if (prevScope === undefined) delete process.env.PI_REVIEW_FIX_SCOPE;
+      else process.env.PI_REVIEW_FIX_SCOPE = prevScope;
+    }
+  });
+
+  test("settlement gate-true stays silent and fix-mode warns once", async () => {
+    const { repoRoot } = createReviewRepository();
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify({ fix: { includeOptional: false, landing: "bogus", autoFix: true } }));
+    const { createReviewTodoState } = await import("../internal/review-todos.ts");
+    const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    const activeState = harness.appendedStates.at(-1);
+    if (!activeState) throw new Error("No active checklist was persisted.");
+    const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT]);
+    (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
+      getBranch: () => [
+        { type: "message", message: { role: "assistant", content: REPORT } },
+        { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
+      ],
+    };
+    const notifyBefore = harness.notifications.length;
+    const sentBefore = harness.sentMessages.length;
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }] }, settleContext);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
+    const dispatched = harness.sentMessages.slice(sentBefore);
+    expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
+    const newNotifies = harness.notifications.slice(notifyBefore);
+    expect(newNotifies.filter((n) => n.message.includes("unrecognized fix defaults")).length).toBe(1);
+  });
 });
