@@ -6,6 +6,7 @@ import {
   getReviewSettingsTrackingAsync,
   readReviewSettingsFile,
   resolveReviewFixDefaults,
+  reviewTrackedFixWarning,
   type ReviewFixLanding,
   type ReviewSettingsFile,
   type ReviewSettingsTracking,
@@ -285,6 +286,8 @@ export async function runReviewFixMode(
   for (const warning of collectInvalidReviewFixEnvWarnings(fixEnv)) {
     ctx.ui.notify(warning, "warning");
   }
+  const fixTrackingWarning = reviewTrackedFixWarning(fixTracking, fixFile);
+  if (fixTrackingWarning) ctx.ui.notify(fixTrackingWarning, "warning");
   const fixDefaults = resolveReviewFixDefaults(fixEnv, fixFile, fixTracking);
   const fixCli = fixOverrides?.cli;
   const effectiveIncludeDefault = fixCli?.includeOptional ?? fixDefaults.includeOptional;
