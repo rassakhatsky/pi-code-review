@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseReviewCommandArgs, REVIEW_COMMAND_OPTIONS } from "../internal/review-command-args.ts";
+import { writeReviewSettingsFile } from "../internal/review-agent-settings.ts";
 import { runReviewFixMode, shouldAutoFixAfterReview } from "../internal/review-fix-mode.ts";
 import { reviewSettingsTrackingForTest } from "../internal/review-agent-settings.ts";
 import type { ReviewTodoState } from "../internal/review-todos.ts";
@@ -210,6 +211,31 @@ describe("fix-mode CLI overrides win once", () => {
       expect(sent[0]).toContain("Commit each Finding as you fix it");
       expect(calls).toEqual([false]);
       expect(selects).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("CLI overrides never persist to the settings file", async () => {
+    const { root, git } = initRepo();
+    try {
+      writeReviewSettingsFile(root, { fix: { includeOptional: false, landing: "unstaged" } });
+      const before = readFileSync(join(root, ".pi", "code-review-settings.json"), "utf8");
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
+      const { pi, ctx, sent } = harness({ hasUI: true });
+      ctx.cwd = root;
+      withReport(ctx, state, report);
+      await runReviewFixMode(pi as never, ctx as never, state, undefined, {
+        env: {},
+        tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
+        cli: { includeOptional: true, landing: "per-fix-commit" },
+      });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("Findings and the suggestion blocks under Optional feedback");
+      expect(readFileSync(join(root, ".pi", "code-review-settings.json"), "utf8")).toBe(before);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
