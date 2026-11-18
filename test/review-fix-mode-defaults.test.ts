@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -276,6 +276,51 @@ describe("fix-mode skips configured prompts", () => {
       expect(sent).toHaveLength(1);
       expect(sent[0]).toContain("Findings and the suggestion blocks under Optional feedback");
       expect(selects).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("corrupt settings file warns unreadable and falls back to safe defaults", async () => {
+    const { root, git } = initRepo();
+    try {
+      mkdirSync(join(root, ".pi"), { recursive: true });
+      writeFileSync(join(root, ".pi", "code-review-settings.json"), "{not json");
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
+      const { pi, ctx, notifications, sent } = harness({ hasUI: false });
+      ctx.cwd = root;
+      withReport(ctx, state, report);
+      const calls: boolean[] = [];
+      await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => { calls.push(unstaged); });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("Keep fixes unstaged");
+      expect(notifications.some((n) => n.message.includes("unreadable"))).toBe(true);
+      expect(calls).toEqual([true]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("corrupt settings file with env auto-fix still resolves and dispatches", async () => {
+    const { root, git } = initRepo();
+    try {
+      mkdirSync(join(root, ".pi"), { recursive: true });
+      writeFileSync(join(root, ".pi", "code-review-settings.json"), "{not json");
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
+      const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
+      const tracking = reviewSettingsTrackingForTest({ tracked: false, uncertain: false });
+      expect(resolveReviewFixDefaults({ PI_REVIEW_FIX_AUTO: "1" }, undefined, tracking).autoFix).toBe(true);
+      const { pi, ctx, notifications, sent } = harness({ hasUI: false });
+      ctx.cwd = root;
+      withReport(ctx, state, report);
+      await runReviewFixMode(pi as never, ctx as never, state, undefined, { env: { PI_REVIEW_FIX_AUTO: "1" } });
+      expect(sent).toHaveLength(1);
+      expect(notifications.some((n) => n.message.includes("unreadable"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
