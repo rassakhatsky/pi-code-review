@@ -136,8 +136,8 @@ export function normalizeReviewFixSettings(value: unknown): ReviewFixSettings | 
   const landing = normalizeReviewFixLanding(record.landing);
   if (landing) settings.landing = landing;
   if (typeof record.autoFix === "boolean") settings.autoFix = record.autoFix;
-  // Keep an explicit-but-empty fix as a marker like tier settings; callers
-  // treat missing keys as safe defaults (findings-only, unstaged, no auto-fix).
+  // Empty fix normalizes to {} but resolves as absent (safe defaults);
+  // unlike tiers it does not suppress prompts, only keeps status ok.
   return settings;
 }
 
