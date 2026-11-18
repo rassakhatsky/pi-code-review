@@ -244,4 +244,75 @@ describe("config fix display and gate", () => {
     expect(saved.light).toBeDefined();
     rmSync(repoRoot, { recursive: true, force: true });
   });
+
+  test("--config Update cancel at each fix prompt leaves the file unchanged", async () => {
+    for (const cancelAt of ["Review fix scope", "Review fix landing", "Review auto-fix after review"] as const) {
+      const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+      try {
+        mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+        const before = { reviewer: { thinking: "low" }, light: { thinking: "low" } };
+        const path = join(repoRoot, ".pi", "code-review-settings.json");
+        writeFileSync(path, JSON.stringify(before));
+        const savedModelEnv = process.env.PI_REVIEW_MODEL;
+        process.env.PI_REVIEW_MODEL = "acme/strong";
+        try {
+          const ctx = makeCtx({
+            select: async (title) => {
+              if (title.startsWith("Review setup - current:")) return "Update values";
+              if (title === cancelAt) return undefined;
+              if (title === "Review fix scope") return "Findings only";
+              if (title === "Review fix landing") return "Leave fixes unstaged";
+              if (title === "Review auto-fix after review") return "Off";
+              throw new Error(`unexpected prompt: ${title}`);
+            },
+            confirm: async () => true,
+          });
+          expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("no-change");
+          expect(readFileSync(path, "utf8")).toBe(JSON.stringify(before));
+        } finally {
+          if (savedModelEnv === undefined) delete process.env.PI_REVIEW_MODEL;
+          else process.env.PI_REVIEW_MODEL = savedModelEnv;
+        }
+      } finally {
+        rmSync(repoRoot, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("--config Update cancel at landing with env-pinned scope leaves the file unchanged", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    try {
+      mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+      const before = { reviewer: { thinking: "low" }, light: { thinking: "low" } };
+      const path = join(repoRoot, ".pi", "code-review-settings.json");
+      writeFileSync(path, JSON.stringify(before));
+      const savedModelEnv = process.env.PI_REVIEW_MODEL;
+      const savedScopeEnv = process.env.PI_REVIEW_FIX_SCOPE;
+      process.env.PI_REVIEW_MODEL = "acme/strong";
+      process.env.PI_REVIEW_FIX_SCOPE = "findings";
+      const seen: string[] = [];
+      try {
+        const ctx = makeCtx({
+          select: async (title) => {
+            seen.push(title);
+            if (title.startsWith("Review setup - current:")) return "Update values";
+            if (title === "Review fix landing") return undefined;
+            if (title === "Review auto-fix after review") return "Off";
+            throw new Error(`unexpected prompt: ${title}`);
+          },
+          confirm: async () => true,
+        });
+        expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("no-change");
+        expect(seen).not.toContain("Review fix scope");
+        expect(readFileSync(path, "utf8")).toBe(JSON.stringify(before));
+      } finally {
+        if (savedModelEnv === undefined) delete process.env.PI_REVIEW_MODEL;
+        else process.env.PI_REVIEW_MODEL = savedModelEnv;
+        if (savedScopeEnv === undefined) delete process.env.PI_REVIEW_FIX_SCOPE;
+        else process.env.PI_REVIEW_FIX_SCOPE = savedScopeEnv;
+      }
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
 });
