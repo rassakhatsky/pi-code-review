@@ -116,4 +116,50 @@ describe("zero findings with configured findings-only", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("zero findings CLI includeOptional applies optional without selecting", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
+      const { pi, ctx, sent, selects } = harness(false);
+      ctx.cwd = root;
+      withReport(ctx, state, report);
+      await runReviewFixMode(pi as never, ctx as never, state, undefined, {
+        env: {},
+        file: undefined,
+        tracking: trusted,
+        cli: { includeOptional: true },
+      });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("suggestion blocks under Optional feedback");
+      expect(selects).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("zero findings CLI findings-only skips optional without selecting", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
+      const { pi, ctx, notifications, sent, selects } = harness(false);
+      ctx.cwd = root;
+      withReport(ctx, state, report);
+      await runReviewFixMode(pi as never, ctx as never, state, undefined, {
+        env: {},
+        file: undefined,
+        tracking: trusted,
+        cli: { includeOptional: false },
+      });
+      expect(sent).toHaveLength(0);
+      expect(selects).toEqual([]);
+      expect(notifications.some((n) => n.message.includes("no findings"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
