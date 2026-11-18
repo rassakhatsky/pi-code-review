@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { writeReviewSettingsFile } from "../internal/review-agent-settings.ts";
+import { runReviewFixMode } from "../internal/review-fix-mode.ts";
 import { REVIEW_TODO_ENTRY } from "../internal/review-todos.ts";
 import {
   completeEveryTodo,
@@ -60,5 +64,33 @@ describe("auto-fix settlement dispatch", () => {
     const { harness, sentBefore } = await runSettlement(repoRoot, { includeOptional: false, landing: "unstaged", autoFix: false }, "", REPORT);
     const dispatched = harness.sentMessages.slice(sentBefore);
     expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(false);
+  });
+
+  test("malformed fix file warns and falls back to safe defaults", async () => {
+    const { repoRoot } = createReviewRepository();
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify({ fix: { includeOptional: "yes", landing: "bogus", autoFix: 1 } }));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" }).trim();
+    const headSha = git("rev-parse", "HEAD");
+    const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+    const state = {
+      version: 1, active: false, mode: "full",
+      scope: { repoRoot, branch: "review-b", mainSha, headSha, changedFiles: ["b.txt"] },
+      items: [], startedAt: 1, updatedAt: 1, completedAt: 1, outcome: "complete", findingsCount: 1,
+    } as never;
+    const notifications: Array<{ message: string; level: string }> = [];
+    const sent: string[] = [];
+    const pi = { sendUserMessage: (message: string) => { sent.push(message); } };
+    const ctx = {
+      cwd: repoRoot, hasUI: false,
+      ui: { notify: (message: string, level: string) => { notifications.push({ message, level }); }, select: async () => undefined, input: async () => undefined, confirm: async () => false },
+      sessionManager: { getBranch: () => [
+        { type: "message", message: { role: "assistant", content: REPORT } },
+        { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
+      ] },
+    };
+    await runReviewFixMode(pi as never, ctx as never, state);
+    expect(sent).toHaveLength(1);
+    expect(notifications.some((n) => n.message.includes("unrecognized fix defaults"))).toBe(true);
   });
 });
