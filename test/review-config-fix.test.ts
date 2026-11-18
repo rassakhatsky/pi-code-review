@@ -128,7 +128,7 @@ describe("config fix display and gate", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
-  test("--config Update prompts fix keys and only touches fix keys", async () => {
+  test("--config Update prompts tiers and fix keys", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
     writeFileSync(
