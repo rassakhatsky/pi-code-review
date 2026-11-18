@@ -358,4 +358,31 @@ describe("fix-mode skips configured prompts", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("tracked fix defaults fall back to safe defaults with warning in live flow", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
+      const { pi, ctx, notifications, sent, selects } = harness({ hasUI: false });
+      ctx.cwd = root;
+      withReport(ctx, state, report);
+      const calls: boolean[] = [];
+      await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => { calls.push(unstaged); }, {
+        env: {},
+        file: { fix: { includeOptional: true, landing: "per-fix-commit" as const } },
+        tracking: reviewSettingsTrackingForTest({ tracked: true, uncertain: false }),
+      });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("Keep fixes unstaged");
+      expect(calls).toEqual([true]);
+      expect(selects).toEqual([]);
+      expect(notifications.some((n) => n.message.includes("tracked in git"))).toBe(true);
+      expect(notifications.some((n) => n.message.includes("optional suggestions skipped"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
