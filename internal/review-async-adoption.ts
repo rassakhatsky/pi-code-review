@@ -86,7 +86,8 @@ export function readAsyncWorkflowResults(
 }
 
 // The fan-out is outstanding while every expected reviewer row is still
-// untouched. A blocked/failed row means the run already concluded.
+// pending or in progress (not yet terminal). A blocked/failed row means
+// the run already concluded.
 export function isReviewerFanoutOutstanding(
   state: ReviewTodoState | undefined,
   expectedKeys: readonly string[],
