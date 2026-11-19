@@ -1086,7 +1086,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       return;
     }
     const wasActive = state.active;
-    // Session restore interrupts any active loop round (review or fix phase).
+    // Session restore interrupts an active review-phase loop round; the
+    // fix-wait phase holds an inactive checklist, so it rides out a
+    // restore and is disarmed by navigation, shutdown, or a new command.
     if (wasActive) disarmReviewLoop(lifecycle);
     const interruptionDiagnostic = wasActive
       ? "This code review was interrupted by session restoration or navigation; rerun /code-review."
