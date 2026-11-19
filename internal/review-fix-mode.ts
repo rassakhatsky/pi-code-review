@@ -195,13 +195,6 @@ export type ReviewFixModeOverrides = {
   fileResolution?: ReviewFixFileResolution;
   tracking?: ReviewSettingsTracking;
   cli?: ReviewFixCliOverrides;
-  // Called once when the fix prompt is actually dispatched (never on early
-  // returns), so callers can tell dispatch apart from a quiet no-op.
-  onDispatched?: () => void;
-  // Called when an already-dispatched prompt rejects asynchronously, so
-  // callers that armed on onDispatched can stand down (no fix turn starts
-  // and no settlement will clear their state).
-  onDispatchFailed?: () => void;
 };
 
 export function shouldAutoFixAfterReview(
@@ -221,7 +214,7 @@ export async function runReviewFixMode(
   state: ReviewTodoState | undefined,
   onFixDispatch?: (unstaged: boolean) => void,
   fixOverrides?: ReviewFixModeOverrides,
-): Promise<void> {
+): Promise<boolean> {
   const completed = state
     && !state.active
     && (state.outcome === "complete" || state.outcome === "incomplete")
@@ -230,11 +223,11 @@ export async function runReviewFixMode(
     : undefined;
   if (!completed?.scope) {
     ctx.ui.notify("No completed review to fix; run /code-review first.", "warning");
-    return;
+    return false;
   }
   if (completed.outcome !== "complete" && isTruncationIncompleteReview(completed)) {
     ctx.ui.notify("Last review has incomplete diff coverage (truncated review_diff tail was never fetched); rerun /code-review with full coverage before --fix.", "warning");
-    return;
+    return false;
   }
   if (completed.outcome !== "complete") {
     ctx.ui.notify("Last review ended incomplete; applying validated fixes from the published report.", "warning");
@@ -248,24 +241,24 @@ export async function runReviewFixMode(
     fixRepoRoot = fixScope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
   } catch (error) {
     ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning");
-    return;
+    return false;
   }
   if (!fixRepoRoot) {
     ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "warning");
-    return;
+    return false;
   }
   const fixBaseline = await readCurrentFixBaseline(fixRepoRoot);
   if (fixBaseline.headSha === undefined || fixBaseline.mainSha === undefined) {
     ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");
-    return;
+    return false;
   }
   if (fixBaseline.headSha !== fixScope.headSha) {
     ctx.ui.notify(`HEAD moved since the last review (reviewed ${fixScope.headSha}, now ${fixBaseline.headSha}); rerun /code-review before --fix.`, "warning");
-    return;
+    return false;
   }
   if (fixBaseline.mainSha !== fixScope.mainSha) {
     ctx.ui.notify(`Local main moved since the last review (reviewed ${fixScope.mainSha}, now ${fixBaseline.mainSha}); rerun /code-review before --fix.`, "warning");
-    return;
+    return false;
   }
   // A fresh or compacted session has no report in model context;
   // refuse rather than let fix mode guess from the checklist alone.
@@ -274,7 +267,7 @@ export async function runReviewFixMode(
   const lastReport = lastAssistantMessageBeforeLatestTodo(ctx);
   if (lastReport === undefined) {
     ctx.ui.notify("No published review report found in this session; rerun /code-review before --fix.", "warning");
-    return;
+    return false;
   }
   // Single source of truth is the report text the fixer sees. Re-derive
   // the count and refuse to let a mismatched checklist count drive branches.
@@ -284,7 +277,7 @@ export async function runReviewFixMode(
     // count unconfirmed: it may be lying, so stop instead of letting it pick
     // the fix/optional branch. A fully unknown count still proceeds below.
     ctx.ui.notify("Review report Findings count could not be parsed; rerun /code-review before --fix.", "warning");
-    return;
+    return false;
   }
   if (textFindingsCount !== undefined && textFindingsCount !== completed.findingsCount) {
     ctx.ui.notify(
@@ -343,15 +336,15 @@ export async function runReviewFixMode(
     // Absent Optional section means no suggestions (workflow omits empty section).
     if (optional.kind === "absent") {
       ctx.ui.notify("Last review reported no findings to fix.", "info");
-      return;
+      return false;
     }
     if (optional.kind === "unparsable") {
       ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
-      return;
+      return false;
     }
     if (optional.kind === "empty") {
       ctx.ui.notify("Optional feedback is present but has no actionable suggestions to apply; apply any remaining items manually.", "info");
-      return;
+      return false;
     }
     // Non-UI cannot ask, so stop with an actionable message unless the
     // stored scope already answers (a configured scope applies without UI
@@ -360,19 +353,19 @@ export async function runReviewFixMode(
       if (!effectiveIncludeDefault) {
         const skipped = optional.kind === "count" ? ` ${optional.count} optional suggestions skipped due to Findings-only scope.` : "";
         ctx.ui.notify(`Last review reported no findings to fix.${skipped}`, "info");
-        return;
+        return false;
       }
       fixOptionalOnly = true;
     } else {
       if (!ctx.hasUI) {
         ctx.ui.notify(`Last review reported no Findings, but ${optional.count} suggestions in Optional feedback. Rerun with UI to apply them.`, "info");
-        return;
+        return false;
       }
       const optionalChoice = await ctx.ui.select(`No Findings, ${optional.count} suggestions in Optional feedback. Apply them?`, [
         "Apply suggestions",
         "Stop",
       ]);
-      if (optionalChoice !== "Apply suggestions") return;
+      if (optionalChoice !== "Apply suggestions") return false;
       fixOptionalOnly = true;
     }
   } else {
@@ -396,7 +389,7 @@ export async function runReviewFixMode(
         findingsOnlyOption,
         findingsAndOptionalOption,
       ]);
-      if (scopeChoice === undefined) return;
+      if (scopeChoice === undefined) return false;
       fixIncludeOptional = scopeChoice === findingsAndOptionalOption;
       }
     }
@@ -427,7 +420,7 @@ export async function runReviewFixMode(
       "Leave fixes unstaged",
       "Commit each fix as you go (one commit per fix)",
     ]);
-    if (fixCommitChoice === undefined) return;
+    if (fixCommitChoice === undefined) return false;
     fixCommitPerFinding = fixCommitChoice.startsWith("Commit each fix");
   }
   if (fixCommitPerFinding) {
@@ -436,11 +429,11 @@ export async function runReviewFixMode(
     const treeStatus = await readWorkingTreeStatus(fixRepoRoot);
     if (treeStatus === undefined) {
       ctx.ui.notify("Could not verify working tree; stash or commit unrelated changes before --fix with per-fix commits, or leave fixes unstaged.", "warning");
-      return;
+      return false;
     }
     if (treeStatus.trim().length > 0) {
       ctx.ui.notify("Working tree has unrelated changes; stash or commit them before --fix with per-fix commits, or leave fixes unstaged.", "warning");
-      return;
+      return false;
     }
   } else {
     // Unstaged fixes land on top of the working tree, so unrelated WIP in
@@ -478,15 +471,20 @@ export async function runReviewFixMode(
       ? "Review the result with plain `git diff` (unstaged leftovers) and `git log` (fix commits) before finishing."
       : "Review the unstaged result with plain `git diff` before finishing.",
   ].join("\n");
+  // True only when the fix prompt reached Pi without an immediate failure:
+  // a void return (no turn starts) or an already-rejected dispatch reads as
+  // false, so loop callers arm re-review only for a fix turn that can settle.
+  let fixDispatched = false;
   try {
     // SAFETY: the cast only probes for a thenable (`typeof dispatch?.then`) and never assumes one; a void return stays undefined.
     const dispatch = pi.sendUserMessage(fixMessage) as unknown as Promise<void> | undefined;
     if (typeof dispatch?.then === "function") {
+      fixDispatched = true;
       dispatch.catch((error) => {
         // A rejected dispatch starts no fix turn, so no settlement clears
         // the block; release it here instead of leaking it into later turns.
+        fixDispatched = false;
         onFixDispatch?.(false);
-        fixOverrides?.onDispatchFailed?.();
         ctx.ui.notify(`Review fix dispatch failed: ${error instanceof Error ? error.message : String(error)}`, "error");
       });
     }
@@ -495,8 +493,12 @@ export async function runReviewFixMode(
     // A dropped void dispatch starts no turn and never settles: its block
     // clears on turn settlement, session events, or the next /code-review run.
     onFixDispatch?.(!fixCommitPerFinding);
-    fixOverrides?.onDispatched?.();
   } catch (error) {
     ctx.ui.notify(`Unable to start review fixes: ${error instanceof Error ? error.message : String(error)}`, "error");
+    return false;
   }
+  // An immediately rejected dispatch runs its catch above before the caller
+  // resumes, so the returned flag already reflects async failure.
+  await Promise.resolve();
+  return fixDispatched;
 }

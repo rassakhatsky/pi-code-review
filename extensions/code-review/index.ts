@@ -1530,8 +1530,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
   // Settlement auto-fix, extracted from the agent_settled handler. Returns
   // whether the fix prompt was actually dispatched: runReviewFixMode
-  // returns void with many quiet early returns, so the loop chain rule
-  // must not arm awaiting-fix unless a fix turn really started.
+  // returns false on every quiet early return, void dispatch, or immediate
+  // rejection, so the loop chain rule arms awaiting-fix only for a fix turn
+  // that can settle.
   const maybeRunAutoFixAfterReview = async (
     ctx: ExtensionContext,
     completedState: ReviewTodoState | undefined,
@@ -1550,7 +1551,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           const autoFile = autoStatus.file;
           const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
           autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
-          autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking, onDispatched: () => { autoFixDispatched = true; }, onDispatchFailed: () => { autoFixDispatched = false; if (lifecycle.reviewLoopState?.phase === "awaiting-fix") { disarmReviewLoop(lifecycle); ctx.ui.notify("Auto-fix did not dispatch; --loop stopped.", "warning"); } } };
+          autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking };
           if (isLoopAutoFix) {
             autoDefaults = { ...autoDefaults, autoFix: true };
             // Force the scope answer too (env, then file, then safe
@@ -1587,7 +1588,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       }
       if (autoRepoRoot && autoDefaults && shouldAutoFixAfterReview(completedState, autoDefaults, effectiveSkipAutoFix)) {
         try {
-          await runReviewFixMode(pi, ctx, completedState, (unstaged) => {
+          autoFixDispatched = await runReviewFixMode(pi, ctx, completedState, (unstaged) => {
             lifecycle.reviewFixCommitBlockActive = unstaged;
           }, autoOverrides);
         } catch (error) {
