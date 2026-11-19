@@ -357,4 +357,79 @@ describe("review async adoption", () => {
       delete process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS;
     }
   });
+
+  test("re-settlement adopts a completion that lands mid-wait", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(pendingState());
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+    const todo = harness.tools.get("review_todo");
+    if (!todo) throw new Error("review_todo was not registered.");
+    await todo.execute("tool-call", { action: "start", id: REVIEW_AGENT_NAMES[0] }, undefined, undefined, context);
+
+    // No completion yet: settlement arms the bounded wait and stays open.
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }] }, context);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+    expect(harness.notifications.some((n) => n.message.includes("did not complete"))).toBe(false);
+
+    // The background fan-out delivers mid-wait: the next settlement
+    // adopts it instead of failing closed, and the turn stays open for
+    // the report turn.
+    const input = reviewWorkflowInput(context);
+    const runtimeAgents = input.args.runtimeAgents as Record<string, string>;
+    const dir = mkdtempSync(join(testRoot, "async-adopt-midwait-"));
+    const children = Object.entries(runtimeAgents).map(([key, agent]) => {
+      const path = join(dir, `${key}.md`);
+      writeFileSync(path, `${key} findings`);
+      return { key, agent, status: "completed", outputArtifactPath: path };
+    });
+    const notifyCtx = createReviewContext(repoRoot, harness, undefined, () => true, [], [backgroundNotify(children)]);
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [] }, notifyCtx);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, notifyCtx);
+
+    expect(harness.notifications.some((n) => n.message.includes("Adopted the background reviewer fan-out"))).toBe(true);
+    expect(harness.notifications.some((n) => n.message.includes("did not complete"))).toBe(false);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+  });
+
+  test("settlement timer adopts a completion that lands mid-wait", async () => {
+    const savedScale = process.env.PI_CODE_REVIEW_TIMEOUT_SCALE;
+    try {
+      process.env.PI_CODE_REVIEW_TIMEOUT_SCALE = "0.02";
+      delete process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS;
+      const { repoRoot } = createReviewRepository();
+      const harness = createExtensionHarness(pendingState());
+      // The timer holds this context, so pushing into the shared extras
+      // simulates a branch notify arriving after the wait was armed.
+      const branchExtras: unknown[] = [];
+      const context = createReviewContext(repoRoot, harness, undefined, () => true, [], branchExtras);
+      await startReviewTurn(harness, "code-review", "", context);
+      const todo = harness.tools.get("review_todo");
+      if (!todo) throw new Error("review_todo was not registered.");
+      await todo.execute("tool-call", { action: "start", id: REVIEW_AGENT_NAMES[0] }, undefined, undefined, context);
+      await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }] }, context);
+      await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+      expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+      // Let the first timer check observe the still-running fan-out, then
+      // deliver the completion before the re-poll fires.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const input = reviewWorkflowInput(context);
+      const runtimeAgents = input.args.runtimeAgents as Record<string, string>;
+      const dir = mkdtempSync(join(testRoot, "async-adopt-timer-"));
+      branchExtras.push(backgroundNotify(Object.entries(runtimeAgents).map(([key, agent]) => {
+        const path = join(dir, `${key}.md`);
+        writeFileSync(path, `${key} findings`);
+        return { key, agent, status: "completed", outputArtifactPath: path };
+      })));
+      await new Promise((resolve) => setTimeout(resolve, 800));
+
+      expect(harness.notifications.some((n) => n.message.includes("Adopted the background reviewer fan-out"))).toBe(true);
+      expect(harness.notifications.some((n) => n.message.includes("did not complete"))).toBe(false);
+      expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+    } finally {
+      if (savedScale === undefined) delete process.env.PI_CODE_REVIEW_TIMEOUT_SCALE;
+      else process.env.PI_CODE_REVIEW_TIMEOUT_SCALE = savedScale;
+    }
+  });
 });
