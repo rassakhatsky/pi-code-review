@@ -66,7 +66,7 @@ describe("config fix display and gate", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
-  test("config output shows environment source when fix env is set", async () => {
+  test("config output shows mixed sources when only one fix key is env-pinned", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
     writeFileSync(
