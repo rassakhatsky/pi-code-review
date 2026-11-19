@@ -7,7 +7,7 @@ import { parseReviewCommandArgs, REVIEW_COMMAND_OPTIONS } from "../internal/revi
 import { writeReviewSettingsFile } from "../internal/review-agent-settings.ts";
 import { runReviewFixMode, shouldAutoFixAfterReview } from "../internal/review-fix-mode.ts";
 import { reviewSettingsTrackingForTest } from "../internal/review-agent-settings.ts";
-import type { ReviewTodoState } from "../internal/review-todos.ts";
+import { REVIEW_TODO_ENTRY, type ReviewTodoState } from "../internal/review-todos.ts";
 
 function initRepo() {
   const root = mkdtempSync(join(tmpdir(), "pi-fix-flags-"));
@@ -67,7 +67,7 @@ function withReport(ctx: unknown, state: ReviewTodoState, report: string) {
   (ctx as unknown as { sessionManager: unknown }).sessionManager = {
     getBranch: () => [
       { type: "message", message: { role: "assistant", content: report } },
-      { type: "custom", customType: "pi-code-review/todos", data: state },
+      { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
     ],
   };
 }

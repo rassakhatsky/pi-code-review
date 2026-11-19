@@ -9,7 +9,7 @@ import {
   reviewSettingsTrackingForTest,
 } from "../internal/review-agent-settings.ts";
 import { runReviewFixMode } from "../internal/review-fix-mode.ts";
-import type { ReviewTodoState } from "../internal/review-todos.ts";
+import { REVIEW_TODO_ENTRY, type ReviewTodoState } from "../internal/review-todos.ts";
 
 const trusted = reviewSettingsTrackingForTest({ tracked: false, uncertain: false });
 
@@ -70,7 +70,7 @@ function withReport(ctx: unknown, state: ReviewTodoState, report: string) {
   (ctx as unknown as { sessionManager: unknown }).sessionManager = {
     getBranch: () => [
       { type: "message", message: { role: "assistant", content: report } },
-      { type: "custom", customType: "pi-code-review/todos", data: state },
+      { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
     ],
   };
 }
