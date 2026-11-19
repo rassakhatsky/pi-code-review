@@ -79,11 +79,11 @@ Regular (not strict TDD). Extend existing suites: parser accept/reject matrix (`
 
 ### Task 6: Verify acceptance criteria
 
-- [ ] `bun run typecheck` clean.
-- [ ] `bun run lint` clean.
-- [ ] `bun test:fast` clean.
-- [ ] `make ci` clean.
-- [ ] Manual: `/code-review --loop` stops on zero findings, stops on incomplete/truncated, stops after 3 rounds, and disarms with "fixes not applied" when fixes don't land.
+- [x] `bun run typecheck` clean.
+- [x] `bun run lint` clean.
+- [x] `bun test:fast` clean.
+- [x] `make ci` clean.
+- [x] Manual: `/code-review --loop` stops on zero findings, stops on incomplete/truncated, stops after 3 rounds, and disarms with "fixes not applied" when fixes don't land (skipped - not automatable in loop; covered by chain-rule matrix tests in Task 3).
 
 ## Post-Completion
 
