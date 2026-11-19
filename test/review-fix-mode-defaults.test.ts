@@ -462,4 +462,25 @@ describe("fix-mode skips configured prompts", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("configured per-fix-commit landing refuses a dirty tree without prompting", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      writeReviewSettingsFile(root, { fix: { includeOptional: false, landing: "per-fix-commit" } });
+      writeFileSync(join(root, "unrelated.txt"), "unrelated\n");
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
+      const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
+      const { pi, ctx, notifications, sent, selects } = harness({ hasUI: false });
+      ctx.cwd = root;
+      withReport(ctx, state, report);
+      await runReviewFixMode(pi as never, ctx as never, state);
+      expect(sent).toHaveLength(0);
+      expect(selects).toEqual([]);
+      expect(notifications.some((n) => n.message.includes("unrelated changes"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
