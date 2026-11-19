@@ -46,8 +46,10 @@ export type ReviewDispatchDeps = {
   // Adopt-or-wait for a detached reviewer fan-out whose results may still
   // arrive as branch notifies instead of a tool_result. Absent in tests
   // that settle synchronously.
-  pollAsyncFanout?: (ctx: ExtensionContext) => AsyncFanoutPollAction;
-  asyncFanoutPollMs?: () => number;
+  asyncFanout?: {
+    poll: (ctx: ExtensionContext) => AsyncFanoutPollAction;
+    pollMs?: () => number;
+  };
 };
 
 // Prompt dispatch and settlement timers, extracted from the extension entry
@@ -130,15 +132,15 @@ export function createReviewDispatch(deps: ReviewDispatchDeps) {
       // A detached fan-out keeps working after the parent run ends. Adopt
       // its branch-delivered completion, or wait bounded, instead of
       // failing closed while reviewers are still running.
-      if (deps.pollAsyncFanout) {
-        const action = deps.pollAsyncFanout(ctx);
+      if (deps.asyncFanout) {
+        const action = deps.asyncFanout.poll(ctx);
         if (action === "adopted") {
           lifecycle.reviewAgentEndFailed = false;
           lifecycle.reviewAgentEndFailureDiagnostic = undefined;
           return;
         }
         if (action === "waiting") {
-          const pollMs = deps.asyncFanoutPollMs?.() ?? 2000;
+          const pollMs = deps.asyncFanout.pollMs?.() ?? 2000;
           lifecycle.reviewAgentEndSettlementTimer = setTimeout(check, pollMs);
           return;
         }

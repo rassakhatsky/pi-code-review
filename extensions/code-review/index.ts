@@ -1127,8 +1127,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     generationForState: (state) => reviewGenerationForState(state),
     persistTodoState: (ctx, state, options) => setReviewTodoState(ctx, state, options),
     sendUserMessage: (message) => pi.sendUserMessage(message),
-    pollAsyncFanout: (ctx) => pollAsyncFanout(ctx),
-    asyncFanoutPollMs: () => asyncFanoutPollMs(),
+    asyncFanout: {
+      poll: (ctx) => pollAsyncFanout(ctx),
+      pollMs: () => asyncFanoutPollMs(),
+    },
   });
 
   pi.registerTool({
