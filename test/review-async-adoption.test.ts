@@ -229,6 +229,36 @@ describe("review async adoption", () => {
     expect(harness.activeTools()).toContain("review_todo");
   });
 
+  test("settlement with an adopted report-bearing turn completes instead of re-arming the wait", async () => {
+    const REPORT = "## Findings\n1. issue (blocking): adopted\n";
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(pendingState());
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+    // The fan-out started: one reviewer row is in progress, no result yet.
+    const todo = harness.tools.get("review_todo");
+    if (!todo) throw new Error("review_todo was not registered.");
+    await todo.execute("tool-call", { action: "start", id: REVIEW_AGENT_NAMES[0] }, undefined, undefined, context);
+
+    const input = reviewWorkflowInput(context);
+    const runtimeAgents = input.args.runtimeAgents as Record<string, string>;
+    const dir = mkdtempSync(join(testRoot, "async-adopt-report-"));
+    const children = Object.entries(runtimeAgents).map(([key, agent]) => {
+      const path = join(dir, `${key}.md`);
+      writeFileSync(path, `${key} findings`);
+      return { key, agent, status: "completed", outputArtifactPath: path };
+    });
+    const notifyCtx = createReviewContext(repoRoot, harness, undefined, () => true, [], [backgroundNotify(children)]);
+
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT }] }, notifyCtx);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, notifyCtx);
+
+    // The settled message already publishes the report, so adoption finishes
+    // the turn instead of re-arming the bounded wait for a report turn.
+    expect(harness.notifications.some((n) => n.message.includes("Adopted the background reviewer fan-out"))).toBe(true);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+  });
+
   test("waiting fan-out keeps the turn open without a timeout note", async () => {
     // Default budget with a freshly started fan-out and no completion yet:
     // settlement must wait for the report turn, not fail closed.
