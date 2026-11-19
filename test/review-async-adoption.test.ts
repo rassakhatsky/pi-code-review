@@ -286,6 +286,24 @@ describe("review async adoption", () => {
     }
   });
 
+  test("detached async with partial workflow results stays unsupported", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(pendingState());
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+    const input = { ...reviewWorkflowInput(context), async: true };
+    const partial = successfulReviewerResults().slice(1);
+    await harness.lifecycle.get("tool_result")?.({
+      type: "tool_result",
+      toolName: "subagent",
+      input,
+      details: { ...workflowDetails(partial), asyncDir: "/tmp/detached-run", mode: "workflow", results: partial },
+      isError: false,
+    }, context);
+    // 6/7 keys must not count as covering the fan-out.
+    expect(harness.notifications.some((n) => n.message.includes("Detached reviewer runs"))).toBe(true);
+  });
+
   test("settlement fails closed with a timeout note once the budget is spent", async () => {
     process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS = "0";
     const { repoRoot } = createReviewRepository();
