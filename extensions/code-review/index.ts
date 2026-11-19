@@ -1546,7 +1546,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           const autoFile = autoStatus.file;
           const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
           autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
-          autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking, onDispatched: () => { autoFixDispatched = true; }, onDispatchFailed: () => { autoFixDispatched = false; } };
+          autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking, onDispatched: () => { autoFixDispatched = true; }, onDispatchFailed: () => { autoFixDispatched = false; if (lifecycle.reviewLoopState?.phase === "awaiting-fix") { disarmReviewLoop(lifecycle); ctx.ui.notify("Auto-fix did not dispatch; --loop stopped.", "warning"); } } };
           if (isLoopAutoFix) {
             autoDefaults = { ...autoDefaults, autoFix: true };
             // Force the scope answer too (env, then file, then safe
