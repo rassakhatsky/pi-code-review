@@ -147,8 +147,11 @@ export function collectInvalidAsyncEnvWarnings(
 // Bounded wait so a detached fan-out gets adopted, but a lost one still
 // fails closed instead of hanging the review forever.
 export function asyncFanoutWaitMs(): number {
-  const override = Number(process.env[ASYNC_FANOUT_WAIT_MS_ENV]);
-  if (Number.isFinite(override) && override >= 0) return override;
+  const raw = process.env[ASYNC_FANOUT_WAIT_MS_ENV];
+  if (raw !== undefined && raw.trim().length > 0) {
+    const override = Number(raw);
+    if (Number.isFinite(override) && override >= 0) return override;
+  }
   const scale = Number(process.env[ASYNC_TIMEOUT_SCALE_ENV]);
   const factor = Number.isFinite(scale) && scale > 0 ? scale : 1;
   return Math.max(1, Math.round(DEFAULT_ASYNC_FANOUT_WAIT_MS * factor));

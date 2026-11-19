@@ -151,6 +151,12 @@ describe("review async adoption", () => {
     expect(asyncFanoutWaitMs()).toBeGreaterThan(0);
   });
 
+  test("empty async wait override falls back to the default", () => {
+    process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS = "";
+    expect(asyncFanoutWaitMs()).toBeGreaterThan(0);
+    delete process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS;
+  });
+
   test("async-marked complete workflow results validate instead of being rejected", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(pendingState());
