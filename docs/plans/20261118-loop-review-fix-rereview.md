@@ -65,10 +65,10 @@ Regular (not strict TDD). Extend existing suites: parser accept/reject matrix (`
 
 ### Task 4: Force auto-fix + per-fix-commit for loop duration
 
-- [ ] `--loop` forces `autoFix` on and `landing: per-fix-commit` for the loop's auto-fix dispatch regardless of env/file; emit a one-time notice.
-- [ ] Ensure the forced landing reaches `runReviewFixMode` without mutating the stored config.
-- [ ] Tests: forced landing/auto-fix resolution (extend `test/review-fix-mode-defaults.test.ts` or a new loop test file).
-- [ ] Run targeted fix-mode tests green before next task.
+- [x] `--loop` forces `autoFix` on and `landing: per-fix-commit` for the loop's auto-fix dispatch regardless of env/file; emit a one-time notice.
+- [x] Ensure the forced landing reaches `runReviewFixMode` without mutating the stored config.
+- [x] Tests: forced landing/auto-fix resolution (extend `test/review-fix-mode-defaults.test.ts` or a new loop test file).
+- [x] Run targeted fix-mode tests green before next task.
 
 ### Task 5: Docs
 

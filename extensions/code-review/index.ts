@@ -1554,9 +1554,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (finished) {
       // Auto-fix once when configured: a completed review with autoFix
       // applies fixes without a second --fix. --no-auto-fix skips once.
+      // --loop forces autoFix on with per-fix-commit landing (CLI override,
+      // never persisted) so every round advances HEAD for the free re-review.
       const completedState = lifecycle.reviewTodoState;
       const skipAutoFix = lifecycle.reviewNoAutoFix;
       lifecycle.reviewNoAutoFix = false;
+      // Snapshot at settlement entry: review-settled turns run the forced
+      // loop auto-fix, fix-settled turns (reviewTurnActive false) re-review.
+      const isLoopAutoFix = loopAtEntry?.phase === "review";
+      const effectiveSkipAutoFix = isLoopAutoFix ? false : skipAutoFix;
       if (completedState && !completedState.active && completedState.outcome === "complete" && completedState.scope) {
         let autoRepoRoot: string | undefined;
         let autoDefaults: { autoFix: boolean } | undefined;
@@ -1569,6 +1575,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
             autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
             autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking };
+            if (isLoopAutoFix) {
+              autoDefaults = { autoFix: true };
+              autoOverrides = { ...autoOverrides, cli: { ...autoOverrides.cli, landing: "per-fix-commit" } };
+            }
             // Raw disk problems surface here on every path: gate-true
             // dispatches with a normalized snapshot that can no longer see
             // them, so fix mode cannot warn once for these.
@@ -1582,7 +1592,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             }
             // Gate-false path never runs fix mode, so surface remaining bad fix config here.
             // Gate-true path lets fix mode warn once when it dispatches.
-            if (!shouldAutoFixAfterReview(completedState, autoDefaults, skipAutoFix)) {
+            if (!shouldAutoFixAfterReview(completedState, autoDefaults, effectiveSkipAutoFix)) {
               const trackedWarning = reviewTrackedFixWarning(autoTracking, autoFile);
               if (trackedWarning) ctx.ui.notify(trackedWarning, "warning");
               for (const warning of collectInvalidReviewFixEnvWarnings(process.env)) {
@@ -1596,7 +1606,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           // Best-effort: a failed auto-fix resolve never breaks the review.
           ctx.ui.notify(`Auto-fix settings resolve failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
         }
-        if (autoRepoRoot && autoDefaults && shouldAutoFixAfterReview(completedState, autoDefaults, skipAutoFix)) {
+        if (autoRepoRoot && autoDefaults && shouldAutoFixAfterReview(completedState, autoDefaults, effectiveSkipAutoFix)) {
           try {
             await runReviewFixMode(pi, ctx, completedState, (unstaged) => {
               lifecycle.reviewFixCommitBlockActive = unstaged;
@@ -1735,8 +1745,12 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         lifecycle.reviewReviewerEnabled = reviewerReview;
         lifecycle.reviewNoAutoFix = fixReview ? false : noAutoFix;
         // Loop budget lives across rounds; non-loop runs never carry it.
-        if (loopReview) startReviewLoop(lifecycle);
-        else disarmReviewLoop(lifecycle);
+        // --loop forces auto-fix with per-fix commits for loop duration
+        // (headless parity: notify once, never prompt).
+        if (loopReview) {
+          startReviewLoop(lifecycle);
+          ctx.ui.notify("--loop forces auto-fix with per-fix commits for loop duration.", "info");
+        } else disarmReviewLoop(lifecycle);
 
         if (fixReview) {
           // CLI overrides win once over env/file and are not persisted.

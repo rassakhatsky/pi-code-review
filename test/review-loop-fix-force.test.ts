@@ -1,0 +1,64 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeReviewSettingsFile } from "../internal/review-agent-settings.ts";
+import { REVIEW_TODO_ENTRY } from "../internal/review-todos.ts";
+import {
+  createExtensionHarness,
+  createReviewContext,
+  createReviewRepository,
+  emitSuccessfulReviewerFanout,
+  startReviewTurn,
+  completeEveryTodo,
+} from "./code-review-extension-harness.ts";
+
+const REPORT_ONE = "## Findings\n1. issue (blocking): fix the leak\n";
+
+async function runLoopSettlement(repoRoot: string) {
+  const { createReviewTodoState } = await import("../internal/review-todos.ts");
+  const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+  const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
+  const context = createReviewContext(repoRoot, harness);
+  await startReviewTurn(harness, "code-review", "--loop", context);
+  await emitSuccessfulReviewerFanout(harness, context);
+  await completeEveryTodo(harness, context);
+  const activeState = harness.appendedStates.at(-1);
+  if (!activeState) throw new Error("No active checklist was persisted.");
+  const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT_ONE]);
+  (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
+    getBranch: () => [
+      { type: "message", message: { role: "assistant", content: REPORT_ONE } },
+      { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
+    ],
+  };
+  const sentBefore = harness.sentMessages.length;
+  await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_ONE }] }, settleContext);
+  await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
+  return { harness, sentBefore, settleContext };
+}
+
+describe("loop forced auto-fix and landing", () => {
+  test("emits a one-time forced notice at loop start", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: false } });
+    const { createReviewTodoState } = await import("../internal/review-todos.ts");
+    const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    const notices = harness.notifications.filter((n) => n.message.includes("--loop forces auto-fix"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.message).toContain("per-fix commits");
+  });
+
+  test("forces auto-fix on and per-fix-commit landing without mutating stored config", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: false } });
+    const before = readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8");
+    const { harness, sentBefore } = await runLoopSettlement(repoRoot);
+    const dispatched = harness.sentMessages.slice(sentBefore);
+    expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
+    expect(dispatched.some((m) => m.includes("Commit each Finding"))).toBe(true);
+    expect(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8")).toBe(before);
+  });
+});
