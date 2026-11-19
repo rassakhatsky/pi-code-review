@@ -111,6 +111,7 @@ pi install git:github.com/rassakhatsky/pi-code-review
 /code-review --full
 /code-review --nits
 /code-review --reviewer
+/code-review --loop
 /code-review --fix
 /code-review --pr 123
 /code-review --help
@@ -136,7 +137,9 @@ Fix answers are remembered per repo so repeat runs stop asking. The first unconf
 /code-review --fix --findings-only --leave-unstaged
 ```
 
-Loop until clean from bash. Each run is independent (no `--session-id` needed): with auto-fix on, one `/code-review` reviews and commits fixes in the same session, and the next run sees the new `HEAD`. Start with a clean tree; `--commit` refuses on dirty trees.
+Loop until clean in-process with `/code-review --loop`: one process reviews, auto-fixes, and re-reviews until clean (max 3 rounds). It forces auto-fix on with per-fix-commit landing for the loop duration (one notice, never prompts, so headless runs behave the same), advancing HEAD each round so re-reviews run incrementally. It stops on zero findings, on incomplete/truncated coverage, when fixes do not advance HEAD, or when the 3-round budget is exhausted. Incompatible with `--fix`, `--config`, `--no-auto-fix`, and bare `--reviewer`; compatible with `--only`/`--quick`/`--deep`/`--nits`/`--pr` (`--full` applies to round 1 only, re-reviews stay incremental). Single-lens loops re-run the lens fresh each round.
+
+Loop until clean from bash for cross-session work. Each run is independent (no `--session-id` needed): with auto-fix on, one `/code-review` reviews and commits fixes in the same session, and the next run sees the new `HEAD`. Start with a clean tree; `--commit` refuses on dirty trees.
 
 ```bash
 export PI_REVIEW_FIX_AUTO="1" PI_REVIEW_FIX_LANDING="per-fix-commit" PI_REVIEW_FIX_SCOPE="findings-optional"

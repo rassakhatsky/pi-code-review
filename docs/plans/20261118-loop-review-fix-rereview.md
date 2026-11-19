@@ -72,10 +72,10 @@ Regular (not strict TDD). Extend existing suites: parser accept/reject matrix (`
 
 ### Task 5: Docs
 
-- [ ] Update `README.md`: add `--loop` to the command list and prose (3-round budget, forced per-fix-commit + auto-fix, stop conditions, incompatible flags, headless parity).
-- [ ] Update `reviewHelpText` in the extension: add the `--loop` option line; update the "Loop until clean" example to name `--loop` as the in-process form.
-- [ ] Verify README examples run as written (flags match `review-command-args.ts`).
-- [ ] Run targeted arg/help tests green before next task.
+- [x] Update `README.md`: add `--loop` to the command list and prose (3-round budget, forced per-fix-commit + auto-fix, stop conditions, incompatible flags, headless parity).
+- [x] Update `reviewHelpText` in the extension: add the `--loop` option line; update the "Loop until clean" example to name `--loop` as the in-process form.
+- [x] Verify README examples run as written (flags match `review-command-args.ts`).
+- [x] Run targeted arg/help tests green before next task.
 
 ### Task 6: Verify acceptance criteria
 
