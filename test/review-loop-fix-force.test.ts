@@ -214,4 +214,45 @@ describe("loop forced auto-fix and landing", () => {
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
     expect(harness.sentMessages.length).toBe(settledCount);
   });
+
+  test("mid-window disarm sticks instead of resurrecting a stale re-review", async () => {
+    const { createReviewTodoState } = await import("../internal/review-todos.ts");
+    const { runGit } = await import("./code-review-extension-harness.ts");
+    const { repoRoot } = createReviewRepository();
+    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    const activeState = harness.appendedStates.at(-1);
+    if (!activeState) throw new Error("No active checklist was persisted.");
+    const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT_ONE]);
+    (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
+      getBranch: () => [
+        { type: "message", message: { role: "assistant", content: REPORT_ONE } },
+        { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
+      ],
+    };
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_ONE }] }, settleContext);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
+    // The forced auto-fix dispatched: the loop now waits for the fix turn.
+    expect(harness.sentMessages.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
+    // Advance HEAD with the fix, then navigate mid-window: the disarm lands
+    // during runLoopReReview's awaits and the identity guard must hold it.
+    writeFileSync(join(repoRoot, "fix.txt"), "fix\n");
+    runGit(repoRoot, "add", "fix.txt");
+    runGit(repoRoot, "commit", "-m", "fix");
+    setTimeout(() => { void harness.lifecycle.get("session_before_tree")?.({}, settleContext); }, 0);
+    const sentBeforeRereview = harness.sentMessages.length;
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
+    expect(harness.sentMessages.length).toBe(sentBeforeRereview);
+    // The loop stays disarmed afterwards: another HEAD advance still settles quietly.
+    writeFileSync(join(repoRoot, "fix2.txt"), "fix\n");
+    runGit(repoRoot, "add", "fix2.txt");
+    runGit(repoRoot, "commit", "-m", "fix2");
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
+    expect(harness.sentMessages.length).toBe(sentBeforeRereview);
+  });
 });
