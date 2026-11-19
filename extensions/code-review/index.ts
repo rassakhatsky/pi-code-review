@@ -1550,7 +1550,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             // Force the scope answer too (env, then file, then safe
             // default), the same way landing is forced: an unconfigured
             // scope would otherwise prompt with UI or diverge headless.
-            autoOverrides = { ...autoOverrides, cli: { ...autoOverrides.cli, landing: "per-fix-commit", ...(autoDefaults.includeOptional !== undefined ? { includeOptional: autoDefaults.includeOptional } : {}) } };
+            autoOverrides = { ...autoOverrides, cli: { ...autoOverrides.cli, landing: "per-fix-commit", includeOptional: autoDefaults.includeOptional } };
           }
           // Raw disk problems surface here on every path: gate-true
           // dispatches with a normalized snapshot that can no longer see
