@@ -56,12 +56,12 @@ Regular (not strict TDD). Extend existing suites: parser accept/reject matrix (`
 
 ### Task 3: Chain rule in `agent_settled`
 
-- [ ] In `agent_settled`, after the existing completion + auto-fix block, evaluate the loop chain rule by phase:
+- [x] In `agent_settled`, after the existing completion + auto-fix block, evaluate the loop chain rule by phase:
   - review-settled: findings 0 → disarm; incomplete/truncated → disarm + message; else flip to `awaiting-fix`.
   - fix-settled: read current HEAD vs last-reviewed head; advanced + budget left → `prepareReview` (incremental free) + dispatch + decrement; stuck → disarm + "fixes not applied".
-- [ ] Preserve intent flags across rounds (capture at command start; re-apply before each `prepareReview`).
-- [ ] Tests: chain-rule matrix in `test/review-auto-fix-settlement.test.ts` (zero findings, incomplete, advanced, stuck, budget out).
-- [ ] Run targeted settlement tests green before next task.
+- [x] Preserve intent flags across rounds (capture at command start; re-apply before each `prepareReview`).
+- [x] Tests: chain-rule matrix in `test/review-auto-fix-settlement.test.ts` (zero findings, incomplete, advanced, stuck, budget out).
+- [x] Run targeted settlement tests green before next task.
 
 ### Task 4: Force auto-fix + per-fix-commit for loop duration
 

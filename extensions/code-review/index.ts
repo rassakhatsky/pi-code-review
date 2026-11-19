@@ -89,6 +89,7 @@ import { ensureGitExcludeAsync, resolveRepoRootAsync } from "../../internal/revi
 import { ensureReviewModelSetup, formatReviewCurrentConfig, reviewRoutingNotice } from "../../internal/review-model-setup.js";
 import {
   assistantMessageText,
+  isTruncationIncompleteReview,
   runReviewFixMode,
   shouldAutoFixAfterReview,
   type ReviewFixModeOverrides,
@@ -1398,7 +1399,112 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   pi.on("agent_settled", async (_event, ctx) => {
     // An unstaged fix turn ends here; its commit block must not leak into later turns.
     lifecycle.reviewFixCommitBlockActive = false;
-    if (!lifecycle.reviewTurnActive) return;
+    const loopAtEntry = lifecycle.reviewLoopState;
+    if (!lifecycle.reviewTurnActive) {
+      if (loopAtEntry?.phase === "awaiting-fix") {
+        const completed = lifecycle.reviewTodoState;
+        if (!completed?.scope) {
+          disarmReviewLoop(lifecycle);
+          return;
+        }
+        let loopRepoRoot: string | undefined = completed.scope.repoRoot;
+        try {
+          if (!loopRepoRoot) loopRepoRoot = await resolveRepoRootAsync(ctx.cwd);
+        } catch (error) {
+          disarmReviewLoop(lifecycle);
+          ctx.ui.notify(`Unable to resolve repository for loop re-review (${error instanceof Error ? error.message : String(error)}); --loop stopped.`, "warning");
+          return;
+        }
+        if (!loopRepoRoot) {
+          disarmReviewLoop(lifecycle);
+          ctx.ui.notify("Unable to resolve repository for loop re-review; --loop stopped.", "warning");
+          return;
+        }
+        let currentHead: string | undefined;
+        try {
+          const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: loopRepoRoot, encoding: "utf8", timeout: 15_000 });
+          currentHead = stdout.trim() || undefined;
+        } catch {
+          currentHead = undefined;
+        }
+        if (!currentHead) {
+          disarmReviewLoop(lifecycle);
+          ctx.ui.notify("Could not verify HEAD for loop re-review; --loop stopped.", "warning");
+          return;
+        }
+        if (currentHead === completed.scope.headSha) {
+          disarmReviewLoop(lifecycle);
+          ctx.ui.notify("Fixes not applied (HEAD unchanged since last review); --loop stopped.", "warning");
+          return;
+        }
+        if (loopAtEntry.remaining <= 1) {
+          disarmReviewLoop(lifecycle);
+          ctx.ui.notify(`--loop budget exhausted after ${loopAtEntry.maxRounds} rounds; stopping.`, "warning");
+          return;
+        }
+        // releaseReviewTodo clears intent flags after each round; restore the
+        // original intent from the completed state so the re-review matches
+        // round 1 (single-lens loops re-run the lens fresh; full-mode
+        // incremental scope resolution is free inside prepareReview).
+        const loopIntent = completed.reviewIntent;
+        lifecycle.reviewNitsEnabled = loopIntent?.nits ?? false;
+        lifecycle.reviewDeepEnabled = loopIntent?.deep ?? false;
+        lifecycle.reviewReviewerEnabled = loopIntent?.reviewer ?? false;
+        lifecycle.reviewNoAutoFix = false;
+        const loopMode = completed.mode;
+        const loopAgent = completed.mode === "single" ? (completed.agent as ReviewAgentName | undefined) : undefined;
+        const loopPr = loopIntent?.prNumber;
+        let loopPrepared: PreparedReview;
+        try {
+          loopPrepared = await prepareReview(ctx, loopMode, loopAgent, false, loopPr, undefined);
+        } catch (error) {
+          disarmReviewLoop(lifecycle);
+          ctx.ui.notify(`Unable to prepare loop re-review: ${error instanceof Error ? error.message : String(error)}`, "error");
+          return;
+        }
+        if (loopPrepared.kind === "skip") {
+          disarmReviewLoop(lifecycle);
+          ctx.ui.notify(loopPrepared.message, "info");
+          return;
+        }
+        try {
+          beginReviewTodo(ctx, loopPrepared.state);
+        } catch (error) {
+          lifecycle.reviewScopeGuardActive = false;
+          lifecycle.activeReviewScope = undefined;
+          disarmReviewLoop(lifecycle);
+          restoreReviewTools();
+          ctx.ui.notify(`Unable to start loop re-review: ${error instanceof Error ? error.message : String(error)}`, "error");
+          return;
+        }
+        const loopGeneration = reviewGenerationForState(loopPrepared.state);
+        if (!loopGeneration) {
+          disarmReviewLoop(lifecycle);
+          finishReviewAfterTerminalFailure(ctx, "review generation identity was unavailable");
+          return;
+        }
+        lifecycle.pendingReviewPrompt = {
+          generation: loopGeneration,
+          inputObserved: false,
+          candidateInvalidated: false,
+        };
+        lifecycle.reviewLoopState = { remaining: loopAtEntry.remaining - 1, maxRounds: loopAtEntry.maxRounds, phase: "review" };
+        try {
+          // SAFETY: the cast only probes for a thenable and never assumes one; a void return stays undefined.
+          const dispatch = pi.sendUserMessage(loopPrepared.message) as unknown as Promise<void> | undefined;
+          reviewDispatch.scheduleReviewPromptDispatchTimeout(ctx, loopGeneration);
+          if (typeof dispatch?.then === "function") {
+            reviewDispatch.observeReviewPromptDispatch(ctx, loopGeneration, dispatch);
+          }
+        } catch (error) {
+          lifecycle.pendingReviewPrompt = undefined;
+          lifecycle.reviewTurnActive = false;
+          disarmReviewLoop(lifecycle);
+          finishReviewAfterTerminalFailure(ctx, `review prompt dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      return;
+    }
 
     if (lifecycle.reviewAgentEndFailed) {
       reviewDispatch.clearSettlementTimer();
@@ -1497,6 +1603,24 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             }, autoOverrides);
           } catch (error) {
             ctx.ui.notify(`Auto-fix failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
+          }
+        }
+      }
+      if (loopAtEntry?.phase === "review") {
+        const loopCompleted = lifecycle.reviewTodoState;
+        if (!loopCompleted || loopCompleted.active || loopCompleted.outcome !== "complete") {
+          disarmReviewLoop(lifecycle);
+          ctx.ui.notify("Review ended with incomplete coverage; --loop stopped.", "warning");
+        } else if (isTruncationIncompleteReview(loopCompleted)) {
+          disarmReviewLoop(lifecycle);
+          ctx.ui.notify("Review has incomplete diff coverage; --loop stopped.", "warning");
+        } else {
+          const loopFindings = loopCompleted.findingsCount ?? reviewFindingsCount(loopCompleted);
+          if (loopFindings === 0) {
+            disarmReviewLoop(lifecycle);
+            ctx.ui.notify("Review clean; --loop finished with no findings.", "info");
+          } else if (lifecycle.reviewLoopState) {
+            lifecycle.reviewLoopState = { ...lifecycle.reviewLoopState, phase: "awaiting-fix" };
           }
         }
       }
