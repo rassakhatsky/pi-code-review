@@ -15,6 +15,7 @@ import {
   createExtensionHarness,
   createReviewContext,
   createReviewRepository,
+  finishReviewTurn,
   reviewWorkflowInput,
   startReviewTurn,
   successfulReviewerResults,
@@ -300,8 +301,17 @@ describe("review async adoption", () => {
       details: { ...workflowDetails(partial), asyncDir: "/tmp/detached-run", mode: "workflow", results: partial },
       isError: false,
     }, context);
-    // 6/7 keys must not count as covering the fan-out.
-    expect(harness.notifications.some((n) => n.message.includes("Detached reviewer runs"))).toBe(true);
+    // 6/7 keys must not count as covering the fan-out. Leave rows open
+    // like a real detached run: the coverage failure must block validate
+    // (and the report, which was never completed) instead of validating.
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "validate")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("Detached reviewer runs are unsupported"),
+    });
+    expect(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+    });
   });
 
   test("settlement fails closed with a timeout note once the budget is spent", async () => {
