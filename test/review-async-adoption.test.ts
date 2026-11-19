@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   asyncFanoutPollMs,
   asyncFanoutWaitMs,
+  collectInvalidAsyncEnvWarnings,
   findAsyncWorkflowCompletion,
   hasReviewerFanoutStarted,
   isReviewerFanoutOutstanding,
@@ -226,6 +227,20 @@ describe("review async adoption", () => {
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
     expect(harness.notifications.some((n) => n.message.includes("did not complete"))).toBe(false);
     expect(harness.activeTools()).toContain("review_todo");
+  });
+
+  test("invalid async tuning warns instead of silently falling back", () => {
+    expect(collectInvalidAsyncEnvWarnings({})).toEqual([]);
+    expect(collectInvalidAsyncEnvWarnings({
+      PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS: "60000",
+      PI_CODE_REVIEW_TIMEOUT_SCALE: "2",
+    })).toEqual([]);
+    expect(collectInvalidAsyncEnvWarnings({ PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS: "5m" })).toHaveLength(1);
+    expect(collectInvalidAsyncEnvWarnings({ PI_CODE_REVIEW_TIMEOUT_SCALE: "fast" })).toHaveLength(1);
+    expect(collectInvalidAsyncEnvWarnings({
+      PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS: "-1",
+      PI_CODE_REVIEW_TIMEOUT_SCALE: "0",
+    })).toHaveLength(2);
   });
 
   test("async fan-out poll interval honors scale with a floor", async () => {

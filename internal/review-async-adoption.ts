@@ -114,18 +114,48 @@ export function hasReviewerFanoutStarted(
 
 const DEFAULT_ASYNC_FANOUT_WAIT_MS = 15 * 60 * 1000;
 
+export const ASYNC_FANOUT_WAIT_MS_ENV = "PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS";
+export const ASYNC_TIMEOUT_SCALE_ENV = "PI_CODE_REVIEW_TIMEOUT_SCALE";
+
+function isValidAsyncWaitOverride(value: string): boolean {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0;
+}
+
+function isValidTimeoutScale(value: string): boolean {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0;
+}
+
+// Mirror the PI_REVIEW_FIX_* handling: a typo silently changes the wait
+// into a 15-minute hang, so invalid values warn and fall back explicitly.
+export function collectInvalidAsyncEnvWarnings(
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  const warnings: string[] = [];
+  const rawWait = env[ASYNC_FANOUT_WAIT_MS_ENV];
+  if (rawWait !== undefined && rawWait.trim().length > 0 && !isValidAsyncWaitOverride(rawWait)) {
+    warnings.push(`Ignoring invalid ${ASYNC_FANOUT_WAIT_MS_ENV}="${rawWait.trim()}" (expected a non-negative number of milliseconds).`);
+  }
+  const rawScale = env[ASYNC_TIMEOUT_SCALE_ENV];
+  if (rawScale !== undefined && rawScale.trim().length > 0 && !isValidTimeoutScale(rawScale)) {
+    warnings.push(`Ignoring invalid ${ASYNC_TIMEOUT_SCALE_ENV}="${rawScale.trim()}" (expected a positive number).`);
+  }
+  return warnings;
+}
+
 // Bounded wait so a detached fan-out gets adopted, but a lost one still
 // fails closed instead of hanging the review forever.
 export function asyncFanoutWaitMs(): number {
-  const override = Number(process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS);
+  const override = Number(process.env[ASYNC_FANOUT_WAIT_MS_ENV]);
   if (Number.isFinite(override) && override >= 0) return override;
-  const scale = Number(process.env.PI_CODE_REVIEW_TIMEOUT_SCALE);
+  const scale = Number(process.env[ASYNC_TIMEOUT_SCALE_ENV]);
   const factor = Number.isFinite(scale) && scale > 0 ? scale : 1;
   return Math.max(1, Math.round(DEFAULT_ASYNC_FANOUT_WAIT_MS * factor));
 }
 
 export function asyncFanoutPollMs(): number {
-  const scale = Number(process.env.PI_CODE_REVIEW_TIMEOUT_SCALE);
+  const scale = Number(process.env[ASYNC_TIMEOUT_SCALE_ENV]);
   const factor = Number.isFinite(scale) && scale > 0 ? scale : 1;
   return Math.max(250, Math.round(2000 * factor));
 }

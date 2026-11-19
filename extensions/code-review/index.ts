@@ -105,6 +105,7 @@ import {
 import {
   asyncFanoutPollMs,
   asyncFanoutWaitMs,
+  collectInvalidAsyncEnvWarnings,
   findAsyncWorkflowCompletion,
   hasReviewerFanoutStarted,
   isReviewerFanoutOutstanding,
@@ -1041,8 +1042,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (adoptAsyncWorkflowCompletion(ctx)) return "adopted";
     const startedAt = state?.startedAt ?? Date.now();
     if (Date.now() - startedAt > asyncFanoutWaitMs()) {
+      // A typo here looks like a hang, so point at it instead of leaving
+      // the generic timeout note as the only clue.
+      const invalidAsyncEnv = collectInvalidAsyncEnvWarnings(process.env);
       lifecycle.reviewToolFailureDiagnostic =
-        `Background reviewer fan-out did not complete within ${Math.max(1, Math.round(asyncFanoutWaitMs() / 60000))} minutes; rerun the review.`;
+        `Background reviewer fan-out did not complete within ${Math.max(1, Math.round(asyncFanoutWaitMs() / 60000))} minutes; rerun the review.${invalidAsyncEnv.length > 0 ? ` ${invalidAsyncEnv.join(" ")}` : ""}`;
       return "proceed";
     }
     return "waiting";
@@ -1902,6 +1906,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         // Notify routing only once preparation succeeded so doomed runs
         // (empty diff, main branch, detached HEAD) show just the error.
         ctx.ui.notify(await reviewRoutingNotice(setupRepoRoot, setupThinking), "info");
+        // Invalid async tuning otherwise surfaces only as a hang-then-timeout.
+        for (const warning of collectInvalidAsyncEnvWarnings(process.env)) {
+          ctx.ui.notify(warning, "warning");
+        }
 
         try {
           beginReviewTodo(ctx, preparedReview.state);
