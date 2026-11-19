@@ -46,6 +46,7 @@ import {
   REVIEW_TODO_TOOL_NAME,
   REVIEW_AGENT_NAMES,
   isRecord,
+  isReviewAgentName,
   type ReviewAgentName,
   type ReviewTodoMode,
   type ReviewTodoState,
@@ -1477,7 +1478,18 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     lifecycle.reviewReviewerEnabled = loopIntent?.reviewer ?? false;
     lifecycle.reviewNoAutoFix = false;
     const loopMode = completed.mode;
-    const loopAgent = completed.mode === "single" ? (completed.agent as ReviewAgentName | undefined) : undefined;
+    let loopAgent: ReviewAgentName | undefined;
+    if (completed.mode === "single") {
+      // A corrupt or legacy persisted checklist could carry an arbitrary
+      // agent string: fail fast with an explicit disarm instead of failing
+      // later inside prepareReview.
+      if (!isReviewAgentName(completed.agent)) {
+        disarmReviewLoop(lifecycle);
+        ctx.ui.notify(`Loop re-review has an unrecognized review agent (${String(completed.agent)}); --loop stopped.`, "warning");
+        return;
+      }
+      loopAgent = completed.agent;
+    }
     const loopPr = loopIntent?.prNumber;
     let loopPrepared: PreparedReview;
     try {
