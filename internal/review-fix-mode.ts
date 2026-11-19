@@ -198,6 +198,10 @@ export type ReviewFixModeOverrides = {
   // Called once when the fix prompt is actually dispatched (never on early
   // returns), so callers can tell dispatch apart from a quiet no-op.
   onDispatched?: () => void;
+  // Called when an already-dispatched prompt rejects asynchronously, so
+  // callers that armed on onDispatched can stand down (no fix turn starts
+  // and no settlement will clear their state).
+  onDispatchFailed?: () => void;
 };
 
 export function shouldAutoFixAfterReview(
@@ -481,6 +485,7 @@ export async function runReviewFixMode(
         // A rejected dispatch starts no fix turn, so no settlement clears
         // the block; release it here instead of leaking it into later turns.
         onFixDispatch?.(false);
+        fixOverrides?.onDispatchFailed?.();
         ctx.ui.notify(`Review fix dispatch failed: ${error instanceof Error ? error.message : String(error)}`, "error");
       });
     }
