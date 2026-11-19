@@ -1420,8 +1420,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   // Loop re-review for a settled fix turn, extracted from the agent_settled
-  // handler so the settlement flow stays readable. Behavior is unchanged:
-  // every early exit disarms the loop with the same message.
+  // handler so the settlement flow stays readable. Every early exit disarms
+  // the loop with its own stop message.
   const runLoopReReview = async (ctx: ExtensionContext, loopAtEntry: ReviewLoopState): Promise<void> => {
     const completed = lifecycle.reviewTodoState;
     if (!completed?.scope) {
