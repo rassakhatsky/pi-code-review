@@ -302,9 +302,9 @@ export async function runReviewFixMode(
   if (fileResolution !== undefined && fileResolution.kind !== "disk") {
     if (fileResolution.kind === "snapshot") {
       fixFile = fileResolution.file;
-      // Snapshot override resolves without disk I/O: validate the effective
-      // snapshot, not disk. Settlement already warned on the gate-false path,
-      // gate-true warns once here on dispatch.
+      // Snapshot override resolves without disk I/O. The snapshot is
+      // normalized, so raw disk problems were already warned at settlement
+      // on every path; this only catches snapshot-visible problems.
       const invalidSnapshotFix = findInvalidReviewFixFields(fixFile?.fix);
       if (invalidSnapshotFix.length > 0) {
         ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidSnapshotFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
