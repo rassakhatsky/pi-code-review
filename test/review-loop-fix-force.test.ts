@@ -98,4 +98,36 @@ describe("loop forced auto-fix and landing", () => {
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
     expect(harness.sentMessages.length).toBe(settledCount);
   });
+
+  test("loop pins scope so unconfigured fix scope never prompts, even with UI", async () => {
+    const { createReviewTodoState } = await import("../internal/review-todos.ts");
+    const { repoRoot } = createReviewRepository();
+    const REPORT_BOTH = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+    const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    const activeState = harness.appendedStates.at(-1);
+    if (!activeState) throw new Error("No active checklist was persisted.");
+    // No fix file: scope is unconfigured. UI is available but no prompt
+    // may appear: the loop pins scope and landing for its duration.
+    const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT_BOTH]);
+    (settleContext as unknown as { hasUI: boolean }).hasUI = true;
+    (settleContext.ui as unknown as { select: () => Promise<never> }).select = async () => {
+      throw new Error("loop must not prompt for fix scope or landing");
+    };
+    (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
+      getBranch: () => [
+        { type: "message", message: { role: "assistant", content: REPORT_BOTH } },
+        { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
+      ],
+    };
+    const sentBefore = harness.sentMessages.length;
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_BOTH }] }, settleContext);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
+    expect(harness.sentMessages.slice(sentBefore).some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
+    expect(harness.notifications.some((n) => n.message.includes("optional suggestions skipped"))).toBe(true);
+  });
 });

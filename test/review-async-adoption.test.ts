@@ -243,6 +243,34 @@ describe("review async adoption", () => {
     }
   });
 
+  test("normal-path waiting schedules a bounded re-poll instead of hanging", async () => {
+    const savedScale = process.env.PI_CODE_REVIEW_TIMEOUT_SCALE;
+    try {
+      process.env.PI_CODE_REVIEW_TIMEOUT_SCALE = "0.1";
+      delete process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS;
+      const { repoRoot } = createReviewRepository();
+      const harness = createExtensionHarness(pendingState());
+      const context = createReviewContext(repoRoot, harness);
+      await startReviewTurn(harness, "code-review", "", context);
+      const todo = harness.tools.get("review_todo");
+      if (!todo) throw new Error("review_todo was not registered.");
+      await todo.execute("tool-call", { action: "start", id: REVIEW_AGENT_NAMES[0] }, undefined, undefined, context);
+      await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }] }, context);
+      await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+      // Still open with no timeout note: the re-poll timer is now armed.
+      expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+      expect(harness.notifications.some((n) => n.message.includes("did not complete"))).toBe(false);
+      // Spend the budget: the re-poll must fail closed with the timeout note.
+      process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS = "0";
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(harness.notifications.some((n) => n.message.includes("Background reviewer fan-out did not complete"))).toBe(true);
+      expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    } finally {
+      if (savedScale === undefined) delete process.env.PI_CODE_REVIEW_TIMEOUT_SCALE;
+      else process.env.PI_CODE_REVIEW_TIMEOUT_SCALE = savedScale;
+    }
+  });
+
   test("settlement fails closed with a timeout note once the budget is spent", async () => {
     process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS = "0";
     const { repoRoot } = createReviewRepository();

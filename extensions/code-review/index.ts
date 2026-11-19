@@ -1540,6 +1540,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         const text = assistantMessageText(lastAssistantMessage);
         if (!text || !findPublishedReviewFindingsHeader(text)) return;
       } else if (asyncAction === "waiting") {
+        // Same bounded wait as the failed path: without a re-poll timer
+        // the open turn would never be revisited if no further agent
+        // event arrives, instead of failing closed on the fan-out budget.
+        lifecycle.reviewAgentEndFailed = true;
+        reviewDispatch.scheduleReviewAgentEndSettlement(ctx);
         return;
       }
     }
@@ -1557,8 +1562,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (finished) {
       // Auto-fix once when configured: a completed review with autoFix
       // applies fixes without a second --fix. --no-auto-fix skips once.
-      // --loop forces autoFix on with per-fix-commit landing (CLI override,
-      // never persisted) so every round advances HEAD for the free re-review.
+      // --loop forces autoFix on with per-fix-commit landing and a pinned
+      // scope (CLI overrides, never persisted) so every round advances
+      // HEAD for the free re-review without prompting.
       const completedState = lifecycle.reviewTodoState;
       const skipAutoFix = lifecycle.reviewNoAutoFix;
       lifecycle.reviewNoAutoFix = false;
@@ -1572,7 +1578,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       let autoFixDispatched = false;
       if (completedState && !completedState.active && completedState.outcome === "complete" && completedState.scope) {
         let autoRepoRoot: string | undefined;
-        let autoDefaults: { autoFix: boolean } | undefined;
+        let autoDefaults: { autoFix: boolean; includeOptional?: boolean } | undefined;
         let autoOverrides: ReviewFixModeOverrides | undefined;
         try {
           autoRepoRoot = completedState.scope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
@@ -1584,7 +1590,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking, onDispatched: () => { autoFixDispatched = true; } };
             if (isLoopAutoFix) {
               autoDefaults = { ...autoDefaults, autoFix: true };
-              autoOverrides = { ...autoOverrides, cli: { ...autoOverrides.cli, landing: "per-fix-commit" } };
+              // Force the scope answer too (env, then file, then safe
+              // default), the same way landing is forced: an unconfigured
+              // scope would otherwise prompt with UI or diverge headless.
+              autoOverrides = { ...autoOverrides, cli: { ...autoOverrides.cli, landing: "per-fix-commit", ...(autoDefaults.includeOptional !== undefined ? { includeOptional: autoDefaults.includeOptional } : {}) } };
             }
             // Raw disk problems surface here on every path: gate-true
             // dispatches with a normalized snapshot that can no longer see
@@ -1761,11 +1770,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         lifecycle.reviewReviewerEnabled = reviewerReview;
         lifecycle.reviewNoAutoFix = fixReview ? false : noAutoFix;
         // Loop budget lives across rounds; non-loop runs never carry it.
-        // --loop forces auto-fix with per-fix commits for loop duration
-        // (headless parity: notify once, never prompt).
+        // --loop forces auto-fix with per-fix commits and a pinned scope
+        // for loop duration (headless parity: notify once, never prompt).
         if (loopReview) {
           startReviewLoop(lifecycle);
-          ctx.ui.notify("--loop forces auto-fix with per-fix commits for loop duration.", "info");
+          ctx.ui.notify("--loop forces auto-fix with per-fix commits and a pinned scope for loop duration.", "info");
         } else disarmReviewLoop(lifecycle);
 
         if (fixReview) {
