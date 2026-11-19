@@ -337,4 +337,24 @@ describe("review async adoption", () => {
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
     expect(harness.notifications.some((n) => n.message.includes("Background reviewer fan-out did not complete"))).toBe(true);
   });
+
+  test("untouched fan-out settles immediately without waiting", async () => {
+    // Even with an hour of budget, a fan-out that never started must not
+    // wait: pollAsyncFanout returns "proceed" and settlement finishes.
+    process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS = "3600000";
+    try {
+      const { repoRoot } = createReviewRepository();
+      const harness = createExtensionHarness(pendingState());
+      const context = createReviewContext(repoRoot, harness);
+      await startReviewTurn(harness, "code-review", "", context);
+      // No reviewer row is ever started: the fan-out never began.
+      await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }] }, context);
+      await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+
+      expect(harness.notifications.some((n) => n.message.includes("Background reviewer fan-out did not complete"))).toBe(false);
+      expect(harness.appendedStates.at(-1)).toMatchObject({ active: false });
+    } finally {
+      delete process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS;
+    }
+  });
 });
