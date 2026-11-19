@@ -92,6 +92,19 @@ describe("review async adoption", () => {
     expect(results.every((result) => /failed|error/i.test(result.state))).toBe(true);
   });
 
+  test("binds cancelled and stopped receipts instead of waiting out the budget", () => {
+    const keys = [...REVIEW_AGENT_NAMES];
+    const cancelled = backgroundNotify(keys.map((key, index) => ({
+      key,
+      agent: RUNTIME_AGENTS[key]!,
+      status: index % 2 === 0 ? "cancelled" : "stopped",
+    })));
+    const completion = findAsyncWorkflowCompletion([cancelled], RUNTIME_AGENTS);
+    expect(completion?.children).toHaveLength(keys.length);
+    const results = readAsyncWorkflowResults(completion!, () => "must not be read");
+    expect(results.every((result) => result.ok === false)).toBe(true);
+  });
+
   test("completed run without an output path is a failure, never a silent pass", () => {
     const keys = [...REVIEW_AGENT_NAMES];
     const noPaths = backgroundNotify(keys.map((key) => ({ key, agent: RUNTIME_AGENTS[key]!, status: "completed" })));

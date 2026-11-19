@@ -1,4 +1,14 @@
+import { REVIEW_SUBAGENT_FAILURE_STATES, REVIEW_SUBAGENT_SUCCESS_STATES } from "./review-fanout-validation.js";
 import { isRecord, type ReviewTodoState } from "./review-todos.js";
+
+// A receipt binds only once every expected reviewer reached a terminal
+// state. The gate must accept the full documented terminal set (shared
+// with the foreground fan-out states): anything narrower silently drops a
+// deterministically finished run and burns the whole wait budget instead.
+function isAsyncTerminalStatus(status: string): boolean {
+  const normalized = status.toLowerCase();
+  return REVIEW_SUBAGENT_SUCCESS_STATES.has(normalized) || REVIEW_SUBAGENT_FAILURE_STATES.has(normalized);
+}
 
 // Background (detached/async) reviewer fan-out completions arrive as session
 // `custom_message` notifies (pi-subagents `subagent-notify`), never as the
@@ -52,7 +62,7 @@ export function findAsyncWorkflowCompletion(
     if (!children) continue;
     const byKey = new Map(children.map((child) => [child.key, child]));
     if (!expectedKeys.every((key) => byKey.get(key)?.agent === runtimeAgents[key])) continue;
-    if (!expectedKeys.every((key) => /^(completed|failed|error)$/i.test(byKey.get(key)!.status))) continue;
+    if (!expectedKeys.every((key) => isAsyncTerminalStatus(byKey.get(key)!.status))) continue;
     return { children: expectedKeys.map((key) => byKey.get(key)!) };
   }
   return undefined;
@@ -74,7 +84,7 @@ export function readAsyncWorkflowResults(
   readFile: (path: string) => string | undefined,
 ): AsyncWorkflowResult[] {
   return completion.children.map((child) => {
-    if (!/^completed$/i.test(child.status)) {
+    if (!REVIEW_SUBAGENT_SUCCESS_STATES.has(child.status.toLowerCase())) {
       return { key: child.key, ok: false, state: child.status, error: `Background reviewer run ended with status '${child.status}'.` };
     }
     const output = child.outputArtifactPath ? readFile(child.outputArtifactPath) : undefined;
