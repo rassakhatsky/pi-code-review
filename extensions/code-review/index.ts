@@ -1512,6 +1512,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       inputObserved: false,
       candidateInvalidated: false,
     };
+    // A disarm during the awaits above (navigation, shutdown, restore, or
+    // terminal failure) must stick: re-arming here would resurrect a stale
+    // loop and dispatch an unexpected review prompt.
+    if (lifecycle.reviewLoopState !== loopAtEntry) return;
     lifecycle.reviewLoopState = { remaining: loopAtEntry.remaining - 1, maxRounds: loopAtEntry.maxRounds, phase: "review" };
     try {
       // SAFETY: the cast only probes for a thenable and never assumes one; a void return stays undefined.
