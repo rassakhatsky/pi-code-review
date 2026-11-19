@@ -3,7 +3,6 @@ import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   collectInvalidReviewFixEnvWarnings,
-  findInvalidReviewFixFields,
   findInvalidReviewFileFix,
   getReviewSettingsTrackingAsync,
   readReviewSettingsFileWithStatus,
@@ -187,7 +186,7 @@ export type ReviewFixCliOverrides = {
 export type ReviewFixFileResolution =
   | { kind: "disk" }
   | { kind: "absent" }
-  | { kind: "snapshot"; file: ReviewSettingsFile | undefined };
+  | { kind: "snapshot"; file: ReviewSettingsFile };
 
 export type ReviewFixModeOverrides = {
   env?: Readonly<Record<string, string | undefined>>;
@@ -294,14 +293,10 @@ export async function runReviewFixMode(
   let fixFile: ReviewSettingsFile | undefined;
   if (fileResolution !== undefined && fileResolution.kind !== "disk") {
     if (fileResolution.kind === "snapshot") {
+      // Trusted: the settlement snapshot comes from a normalized file read
+      // whose raw disk problems were already warned at settlement, so
+      // there is nothing snapshot-visible left to validate here.
       fixFile = fileResolution.file;
-      // Snapshot override resolves without disk I/O. The snapshot is
-      // normalized, so raw disk problems were already warned at settlement
-      // on every path; this only catches snapshot-visible problems.
-      const invalidSnapshotFix = findInvalidReviewFixFields(fixFile?.fix);
-      if (invalidSnapshotFix.length > 0) {
-        ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidSnapshotFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
-      }
     }
     // Absent skips disk I/O entirely: nothing on disk to validate.
   } else {

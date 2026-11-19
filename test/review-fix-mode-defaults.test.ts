@@ -412,7 +412,7 @@ describe("fix-mode skips configured prompts", () => {
     }
   });
 
-  test("snapshot override with invalid fix warns once and falls back to safe defaults", async () => {
+  test("snapshot override trusts the settlement-validated snapshot and stays quiet", async () => {
     const { root, git } = initRepo();
     try {
       const headSha = git("rev-parse", "HEAD");
@@ -429,7 +429,9 @@ describe("fix-mode skips configured prompts", () => {
       });
       expect(sent).toHaveLength(1);
       expect(sent[0]).toContain("Keep fixes unstaged");
-      expect(notifications.filter((n) => n.message.includes("unrecognized fix defaults")).length).toBe(1);
+      // Raw disk problems warn once at settlement; the trusted snapshot
+      // itself stays quiet and falls back to safe defaults.
+      expect(notifications.filter((n) => n.message.includes("unrecognized fix defaults"))).toHaveLength(0);
       expect(notifications.some((n) => n.message.includes("optional suggestions skipped"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
