@@ -132,6 +132,51 @@ describe("loop forced auto-fix and landing", () => {
     expect(harness.notifications.some((n) => n.message.includes("optional suggestions skipped"))).toBe(true);
   });
 
+  test("loop honors a configured findings-optional scope with optional suggestions", async () => {
+    const { createReviewTodoState } = await import("../internal/review-todos.ts");
+    const { repoRoot } = createReviewRepository();
+    const REPORT_BOTH = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+    const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
+    const context = createReviewContext(repoRoot, harness);
+    process.env.PI_REVIEW_FIX_SCOPE = "findings-optional";
+    try {
+      await startReviewTurn(harness, "code-review", "--loop", context);
+      await emitSuccessfulReviewerFanout(harness, context);
+      await completeEveryTodo(harness, context);
+    } finally {
+      delete process.env.PI_REVIEW_FIX_SCOPE;
+    }
+    const activeState = harness.appendedStates.at(-1);
+    if (!activeState) throw new Error("No active checklist was persisted.");
+    // UI is available but no prompt may appear: the configured scope
+    // answers without asking, and the loop pins it for its duration.
+    const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT_BOTH]);
+    (settleContext as unknown as { hasUI: boolean }).hasUI = true;
+    (settleContext.ui as unknown as { select: () => Promise<never> }).select = async () => {
+      throw new Error("loop must not prompt for fix scope or landing");
+    };
+    (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
+      getBranch: () => [
+        { type: "message", message: { role: "assistant", content: REPORT_BOTH } },
+        { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
+      ],
+    };
+    const sentBefore = harness.sentMessages.length;
+    process.env.PI_REVIEW_FIX_SCOPE = "findings-optional";
+    try {
+      await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_BOTH }] }, settleContext);
+      await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
+    } finally {
+      delete process.env.PI_REVIEW_FIX_SCOPE;
+    }
+    const dispatched = harness.sentMessages.slice(sentBefore);
+    expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
+    // The optional block is included, not skipped.
+    expect(dispatched.some((m) => m.includes("suggestion blocks under Optional feedback"))).toBe(true);
+    expect(harness.notifications.some((n) => n.message.includes("optional suggestions skipped"))).toBe(false);
+  });
+
   test("rejected loop auto-fix disarms instead of arming a stale re-review", async () => {
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const { runGit } = await import("./code-review-extension-harness.ts");
