@@ -195,6 +195,9 @@ export type ReviewFixModeOverrides = {
   fileResolution?: ReviewFixFileResolution;
   tracking?: ReviewSettingsTracking;
   cli?: ReviewFixCliOverrides;
+  // Called once when the fix prompt is actually dispatched (never on early
+  // returns), so callers can tell dispatch apart from a quiet no-op.
+  onDispatched?: () => void;
 };
 
 export function shouldAutoFixAfterReview(
@@ -486,6 +489,7 @@ export async function runReviewFixMode(
     // A dropped void dispatch starts no turn and never settles: its block
     // clears on turn settlement, session events, or the next /code-review run.
     onFixDispatch?.(!fixCommitPerFinding);
+    fixOverrides?.onDispatched?.();
   } catch (error) {
     ctx.ui.notify(`Unable to start review fixes: ${error instanceof Error ? error.message : String(error)}`, "error");
   }

@@ -1405,6 +1405,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         const completed = lifecycle.reviewTodoState;
         if (!completed?.scope) {
           disarmReviewLoop(lifecycle);
+          ctx.ui.notify("Review state has no scope; --loop stopped.", "warning");
           return;
         }
         let loopRepoRoot: string | undefined = completed.scope.repoRoot;
@@ -1421,15 +1422,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           return;
         }
         let currentHead: string | undefined;
+        let loopHeadError: string | undefined;
         try {
           const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: loopRepoRoot, encoding: "utf8", timeout: 15_000 });
           currentHead = stdout.trim() || undefined;
-        } catch {
+        } catch (error) {
           currentHead = undefined;
+          loopHeadError = error instanceof Error ? error.message : String(error);
         }
         if (!currentHead) {
           disarmReviewLoop(lifecycle);
-          ctx.ui.notify("Could not verify HEAD for loop re-review; --loop stopped.", "warning");
+          ctx.ui.notify(`Could not verify HEAD for loop re-review${loopHeadError ? ` (${loopHeadError})` : ""}; --loop stopped.`, "warning");
           return;
         }
         if (currentHead === completed.scope.headSha) {
@@ -1563,6 +1566,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       // loop auto-fix, fix-settled turns (reviewTurnActive false) re-review.
       const isLoopAutoFix = loopAtEntry?.phase === "review";
       const effectiveSkipAutoFix = isLoopAutoFix ? false : skipAutoFix;
+      // Tracks whether the fix prompt was actually dispatched: runReviewFixMode
+      // returns void with many quiet early returns, so the loop chain rule
+      // must not arm awaiting-fix unless a fix turn really started.
+      let autoFixDispatched = false;
       if (completedState && !completedState.active && completedState.outcome === "complete" && completedState.scope) {
         let autoRepoRoot: string | undefined;
         let autoDefaults: { autoFix: boolean } | undefined;
@@ -1574,7 +1581,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             const autoFile = autoStatus.file;
             const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
             autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
-            autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking };
+            autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking, onDispatched: () => { autoFixDispatched = true; } };
             if (isLoopAutoFix) {
               autoDefaults = { ...autoDefaults, autoFix: true };
               autoOverrides = { ...autoOverrides, cli: { ...autoOverrides.cli, landing: "per-fix-commit" } };
@@ -1629,8 +1636,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           if (loopFindings === 0) {
             disarmReviewLoop(lifecycle);
             ctx.ui.notify("Review clean; --loop finished with no findings.", "info");
-          } else if (lifecycle.reviewLoopState) {
+          } else if (autoFixDispatched && lifecycle.reviewLoopState) {
             lifecycle.reviewLoopState = { ...lifecycle.reviewLoopState, phase: "awaiting-fix" };
+          } else {
+            // The fix turn never started (refused, cancelled, or resolve
+            // failure), so no fix settlement will arrive: stop loudly
+            // instead of leaving a stale armed loop.
+            disarmReviewLoop(lifecycle);
+            ctx.ui.notify("Auto-fix did not dispatch; --loop stopped.", "warning");
           }
         }
       }
