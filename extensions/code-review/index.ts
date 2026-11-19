@@ -101,6 +101,7 @@ import {
   createReviewLifecycleState,
   disarmReviewLoop,
   startReviewLoop,
+  type ReviewLoopState,
 } from "../../internal/review-lifecycle-state.js";
 import {
   asyncFanoutPollMs,
@@ -1410,115 +1411,220 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     lifecycle.reviewTodoState = correctPublishedReportTodoCount(lifecycle.reviewTodoState, assistantMessageText(message)).state;
   };
 
+  // Loop re-review for a settled fix turn, extracted from the agent_settled
+  // handler so the settlement flow stays readable. Behavior is unchanged:
+  // every early exit disarms the loop with the same message.
+  const runLoopReReview = async (ctx: ExtensionContext, loopAtEntry: ReviewLoopState): Promise<void> => {
+    const completed = lifecycle.reviewTodoState;
+    if (!completed?.scope) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Review state has no scope; --loop stopped.", "warning");
+      return;
+    }
+    let loopRepoRoot: string | undefined = completed.scope.repoRoot;
+    try {
+      if (!loopRepoRoot) loopRepoRoot = await resolveRepoRootAsync(ctx.cwd);
+    } catch (error) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify(`Unable to resolve repository for loop re-review (${error instanceof Error ? error.message : String(error)}); --loop stopped.`, "warning");
+      return;
+    }
+    if (!loopRepoRoot) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Unable to resolve repository for loop re-review; --loop stopped.", "warning");
+      return;
+    }
+    let currentHead: string | undefined;
+    let loopHeadError: string | undefined;
+    try {
+      const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: loopRepoRoot, encoding: "utf8", timeout: 15_000 });
+      currentHead = stdout.trim() || undefined;
+    } catch (error) {
+      currentHead = undefined;
+      loopHeadError = error instanceof Error ? error.message : String(error);
+    }
+    if (!currentHead) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify(`Could not verify HEAD for loop re-review${loopHeadError ? ` (${loopHeadError})` : ""}; --loop stopped.`, "warning");
+      return;
+    }
+    if (currentHead === completed.scope.headSha) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Fixes not applied (HEAD unchanged since last review); --loop stopped.", "warning");
+      return;
+    }
+    if (loopAtEntry.remaining <= 1) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify(`--loop budget exhausted after ${loopAtEntry.maxRounds} rounds; stopping.`, "warning");
+      return;
+    }
+    // releaseReviewTodo clears intent flags after each round; restore the
+    // original intent from the completed state so the re-review matches
+    // round 1 (single-lens loops re-run the lens fresh; full-mode
+    // incremental scope resolution is free inside prepareReview).
+    const loopIntent = completed.reviewIntent;
+    lifecycle.reviewNitsEnabled = loopIntent?.nits ?? false;
+    lifecycle.reviewDeepEnabled = loopIntent?.deep ?? false;
+    lifecycle.reviewReviewerEnabled = loopIntent?.reviewer ?? false;
+    lifecycle.reviewNoAutoFix = false;
+    const loopMode = completed.mode;
+    const loopAgent = completed.mode === "single" ? (completed.agent as ReviewAgentName | undefined) : undefined;
+    const loopPr = loopIntent?.prNumber;
+    let loopPrepared: PreparedReview;
+    try {
+      loopPrepared = await prepareReview(ctx, loopMode, loopAgent, false, loopPr, undefined);
+    } catch (error) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify(`Unable to prepare loop re-review: ${error instanceof Error ? error.message : String(error)}`, "error");
+      return;
+    }
+    if (loopPrepared.kind === "skip") {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify(loopPrepared.message, "info");
+      return;
+    }
+    try {
+      beginReviewTodo(ctx, loopPrepared.state);
+    } catch (error) {
+      lifecycle.reviewScopeGuardActive = false;
+      lifecycle.activeReviewScope = undefined;
+      disarmReviewLoop(lifecycle);
+      restoreReviewTools();
+      ctx.ui.notify(`Unable to start loop re-review: ${error instanceof Error ? error.message : String(error)}`, "error");
+      return;
+    }
+    const loopGeneration = reviewGenerationForState(loopPrepared.state);
+    if (!loopGeneration) {
+      disarmReviewLoop(lifecycle);
+      finishReviewAfterTerminalFailure(ctx, "review generation identity was unavailable");
+      return;
+    }
+    lifecycle.pendingReviewPrompt = {
+      generation: loopGeneration,
+      inputObserved: false,
+      candidateInvalidated: false,
+    };
+    lifecycle.reviewLoopState = { remaining: loopAtEntry.remaining - 1, maxRounds: loopAtEntry.maxRounds, phase: "review" };
+    try {
+      // SAFETY: the cast only probes for a thenable and never assumes one; a void return stays undefined.
+      const dispatch = pi.sendUserMessage(loopPrepared.message) as unknown as Promise<void> | undefined;
+      reviewDispatch.scheduleReviewPromptDispatchTimeout(ctx, loopGeneration);
+      if (typeof dispatch?.then === "function") {
+        reviewDispatch.observeReviewPromptDispatch(ctx, loopGeneration, dispatch);
+      }
+    } catch (error) {
+      lifecycle.pendingReviewPrompt = undefined;
+      lifecycle.reviewTurnActive = false;
+      disarmReviewLoop(lifecycle);
+      finishReviewAfterTerminalFailure(ctx, `review prompt dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  // Settlement auto-fix, extracted from the agent_settled handler. Returns
+  // whether the fix prompt was actually dispatched: runReviewFixMode
+  // returns void with many quiet early returns, so the loop chain rule
+  // must not arm awaiting-fix unless a fix turn really started.
+  const maybeRunAutoFixAfterReview = async (
+    ctx: ExtensionContext,
+    completedState: ReviewTodoState | undefined,
+    isLoopAutoFix: boolean,
+    effectiveSkipAutoFix: boolean,
+  ): Promise<boolean> => {
+    let autoFixDispatched = false;
+    if (completedState && !completedState.active && completedState.outcome === "complete" && completedState.scope) {
+      let autoRepoRoot: string | undefined;
+      let autoDefaults: { autoFix: boolean; includeOptional?: boolean } | undefined;
+      let autoOverrides: ReviewFixModeOverrides | undefined;
+      try {
+        autoRepoRoot = completedState.scope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
+        if (autoRepoRoot) {
+          const autoStatus = readReviewSettingsFileWithStatus(autoRepoRoot);
+          const autoFile = autoStatus.file;
+          const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
+          autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
+          autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking, onDispatched: () => { autoFixDispatched = true; } };
+          if (isLoopAutoFix) {
+            autoDefaults = { ...autoDefaults, autoFix: true };
+            // Force the scope answer too (env, then file, then safe
+            // default), the same way landing is forced: an unconfigured
+            // scope would otherwise prompt with UI or diverge headless.
+            autoOverrides = { ...autoOverrides, cli: { ...autoOverrides.cli, landing: "per-fix-commit", ...(autoDefaults.includeOptional !== undefined ? { includeOptional: autoDefaults.includeOptional } : {}) } };
+          }
+          // Raw disk problems surface here on every path: gate-true
+          // dispatches with a normalized snapshot that can no longer see
+          // them, so fix mode cannot warn once for these.
+          if (autoStatus.status === "unreadable") {
+            ctx.ui.notify(`Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); falling back to safe defaults until fixed.`, "warning");
+          } else {
+            const invalidFix = findInvalidReviewFileFix(autoRepoRoot);
+            if (invalidFix.length > 0) {
+              ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
+            }
+          }
+          // Gate-false path never runs fix mode, so surface remaining bad fix config here.
+          // Gate-true path lets fix mode warn once when it dispatches.
+          if (!shouldAutoFixAfterReview(completedState, autoDefaults, effectiveSkipAutoFix)) {
+            const trackedWarning = reviewTrackedFixWarning(autoTracking, autoFile);
+            if (trackedWarning) ctx.ui.notify(trackedWarning, "warning");
+            for (const warning of collectInvalidReviewFixEnvWarnings(process.env)) {
+              ctx.ui.notify(warning, "warning");
+            }
+          }
+        } else {
+          ctx.ui.notify("Auto-fix skipped: could not resolve repository root; run /code-review --fix manually.", "warning");
+        }
+      } catch (error) {
+        // Best-effort: a failed auto-fix resolve never breaks the review.
+        ctx.ui.notify(`Auto-fix settings resolve failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
+      }
+      if (autoRepoRoot && autoDefaults && shouldAutoFixAfterReview(completedState, autoDefaults, effectiveSkipAutoFix)) {
+        try {
+          await runReviewFixMode(pi, ctx, completedState, (unstaged) => {
+            lifecycle.reviewFixCommitBlockActive = unstaged;
+          }, autoOverrides);
+        } catch (error) {
+          ctx.ui.notify(`Auto-fix failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
+        }
+      }
+    }
+    return autoFixDispatched;
+  };
+
+  // Loop chain rule for a review-settled turn, extracted from the
+  // agent_settled handler alongside the auto-fix gating above.
+  const applyLoopChainRule = (ctx: ExtensionContext, loopAtEntry: ReviewLoopState | undefined, autoFixDispatched: boolean): void => {
+    if (loopAtEntry?.phase !== "review") return;
+    const loopCompleted = lifecycle.reviewTodoState;
+    if (!loopCompleted || loopCompleted.active || loopCompleted.outcome !== "complete") {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Review ended with incomplete coverage; --loop stopped.", "warning");
+    } else if (isTruncationIncompleteReview(loopCompleted)) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Review has incomplete diff coverage; --loop stopped.", "warning");
+    } else {
+      const loopFindings = loopCompleted.findingsCount ?? reviewFindingsCount(loopCompleted);
+      if (loopFindings === 0) {
+        disarmReviewLoop(lifecycle);
+        ctx.ui.notify("Review clean; --loop finished with no findings.", "info");
+      } else if (autoFixDispatched && lifecycle.reviewLoopState) {
+        lifecycle.reviewLoopState = { ...lifecycle.reviewLoopState, phase: "awaiting-fix" };
+      } else {
+        // The fix turn never started (refused, cancelled, or resolve
+        // failure), so no fix settlement will arrive: stop loudly
+        // instead of leaving a stale armed loop.
+        disarmReviewLoop(lifecycle);
+        ctx.ui.notify("Auto-fix did not dispatch; --loop stopped.", "warning");
+      }
+    }
+  };
+
   pi.on("agent_settled", async (_event, ctx) => {
     // An unstaged fix turn ends here; its commit block must not leak into later turns.
     lifecycle.reviewFixCommitBlockActive = false;
     const loopAtEntry = lifecycle.reviewLoopState;
     if (!lifecycle.reviewTurnActive) {
       if (loopAtEntry?.phase === "awaiting-fix") {
-        const completed = lifecycle.reviewTodoState;
-        if (!completed?.scope) {
-          disarmReviewLoop(lifecycle);
-          ctx.ui.notify("Review state has no scope; --loop stopped.", "warning");
-          return;
-        }
-        let loopRepoRoot: string | undefined = completed.scope.repoRoot;
-        try {
-          if (!loopRepoRoot) loopRepoRoot = await resolveRepoRootAsync(ctx.cwd);
-        } catch (error) {
-          disarmReviewLoop(lifecycle);
-          ctx.ui.notify(`Unable to resolve repository for loop re-review (${error instanceof Error ? error.message : String(error)}); --loop stopped.`, "warning");
-          return;
-        }
-        if (!loopRepoRoot) {
-          disarmReviewLoop(lifecycle);
-          ctx.ui.notify("Unable to resolve repository for loop re-review; --loop stopped.", "warning");
-          return;
-        }
-        let currentHead: string | undefined;
-        let loopHeadError: string | undefined;
-        try {
-          const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: loopRepoRoot, encoding: "utf8", timeout: 15_000 });
-          currentHead = stdout.trim() || undefined;
-        } catch (error) {
-          currentHead = undefined;
-          loopHeadError = error instanceof Error ? error.message : String(error);
-        }
-        if (!currentHead) {
-          disarmReviewLoop(lifecycle);
-          ctx.ui.notify(`Could not verify HEAD for loop re-review${loopHeadError ? ` (${loopHeadError})` : ""}; --loop stopped.`, "warning");
-          return;
-        }
-        if (currentHead === completed.scope.headSha) {
-          disarmReviewLoop(lifecycle);
-          ctx.ui.notify("Fixes not applied (HEAD unchanged since last review); --loop stopped.", "warning");
-          return;
-        }
-        if (loopAtEntry.remaining <= 1) {
-          disarmReviewLoop(lifecycle);
-          ctx.ui.notify(`--loop budget exhausted after ${loopAtEntry.maxRounds} rounds; stopping.`, "warning");
-          return;
-        }
-        // releaseReviewTodo clears intent flags after each round; restore the
-        // original intent from the completed state so the re-review matches
-        // round 1 (single-lens loops re-run the lens fresh; full-mode
-        // incremental scope resolution is free inside prepareReview).
-        const loopIntent = completed.reviewIntent;
-        lifecycle.reviewNitsEnabled = loopIntent?.nits ?? false;
-        lifecycle.reviewDeepEnabled = loopIntent?.deep ?? false;
-        lifecycle.reviewReviewerEnabled = loopIntent?.reviewer ?? false;
-        lifecycle.reviewNoAutoFix = false;
-        const loopMode = completed.mode;
-        const loopAgent = completed.mode === "single" ? (completed.agent as ReviewAgentName | undefined) : undefined;
-        const loopPr = loopIntent?.prNumber;
-        let loopPrepared: PreparedReview;
-        try {
-          loopPrepared = await prepareReview(ctx, loopMode, loopAgent, false, loopPr, undefined);
-        } catch (error) {
-          disarmReviewLoop(lifecycle);
-          ctx.ui.notify(`Unable to prepare loop re-review: ${error instanceof Error ? error.message : String(error)}`, "error");
-          return;
-        }
-        if (loopPrepared.kind === "skip") {
-          disarmReviewLoop(lifecycle);
-          ctx.ui.notify(loopPrepared.message, "info");
-          return;
-        }
-        try {
-          beginReviewTodo(ctx, loopPrepared.state);
-        } catch (error) {
-          lifecycle.reviewScopeGuardActive = false;
-          lifecycle.activeReviewScope = undefined;
-          disarmReviewLoop(lifecycle);
-          restoreReviewTools();
-          ctx.ui.notify(`Unable to start loop re-review: ${error instanceof Error ? error.message : String(error)}`, "error");
-          return;
-        }
-        const loopGeneration = reviewGenerationForState(loopPrepared.state);
-        if (!loopGeneration) {
-          disarmReviewLoop(lifecycle);
-          finishReviewAfterTerminalFailure(ctx, "review generation identity was unavailable");
-          return;
-        }
-        lifecycle.pendingReviewPrompt = {
-          generation: loopGeneration,
-          inputObserved: false,
-          candidateInvalidated: false,
-        };
-        lifecycle.reviewLoopState = { remaining: loopAtEntry.remaining - 1, maxRounds: loopAtEntry.maxRounds, phase: "review" };
-        try {
-          // SAFETY: the cast only probes for a thenable and never assumes one; a void return stays undefined.
-          const dispatch = pi.sendUserMessage(loopPrepared.message) as unknown as Promise<void> | undefined;
-          reviewDispatch.scheduleReviewPromptDispatchTimeout(ctx, loopGeneration);
-          if (typeof dispatch?.then === "function") {
-            reviewDispatch.observeReviewPromptDispatch(ctx, loopGeneration, dispatch);
-          }
-        } catch (error) {
-          lifecycle.pendingReviewPrompt = undefined;
-          lifecycle.reviewTurnActive = false;
-          disarmReviewLoop(lifecycle);
-          finishReviewAfterTerminalFailure(ctx, `review prompt dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
-        }
+        await runLoopReReview(ctx, loopAtEntry);
       }
       return;
     }
@@ -1586,90 +1692,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       // loop auto-fix, fix-settled turns (reviewTurnActive false) re-review.
       const isLoopAutoFix = loopAtEntry?.phase === "review";
       const effectiveSkipAutoFix = isLoopAutoFix ? false : skipAutoFix;
-      // Tracks whether the fix prompt was actually dispatched: runReviewFixMode
-      // returns void with many quiet early returns, so the loop chain rule
-      // must not arm awaiting-fix unless a fix turn really started.
-      let autoFixDispatched = false;
-      if (completedState && !completedState.active && completedState.outcome === "complete" && completedState.scope) {
-        let autoRepoRoot: string | undefined;
-        let autoDefaults: { autoFix: boolean; includeOptional?: boolean } | undefined;
-        let autoOverrides: ReviewFixModeOverrides | undefined;
-        try {
-          autoRepoRoot = completedState.scope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
-          if (autoRepoRoot) {
-            const autoStatus = readReviewSettingsFileWithStatus(autoRepoRoot);
-            const autoFile = autoStatus.file;
-            const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
-            autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
-            autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking, onDispatched: () => { autoFixDispatched = true; } };
-            if (isLoopAutoFix) {
-              autoDefaults = { ...autoDefaults, autoFix: true };
-              // Force the scope answer too (env, then file, then safe
-              // default), the same way landing is forced: an unconfigured
-              // scope would otherwise prompt with UI or diverge headless.
-              autoOverrides = { ...autoOverrides, cli: { ...autoOverrides.cli, landing: "per-fix-commit", ...(autoDefaults.includeOptional !== undefined ? { includeOptional: autoDefaults.includeOptional } : {}) } };
-            }
-            // Raw disk problems surface here on every path: gate-true
-            // dispatches with a normalized snapshot that can no longer see
-            // them, so fix mode cannot warn once for these.
-            if (autoStatus.status === "unreadable") {
-              ctx.ui.notify(`Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); falling back to safe defaults until fixed.`, "warning");
-            } else {
-              const invalidFix = findInvalidReviewFileFix(autoRepoRoot);
-              if (invalidFix.length > 0) {
-                ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
-              }
-            }
-            // Gate-false path never runs fix mode, so surface remaining bad fix config here.
-            // Gate-true path lets fix mode warn once when it dispatches.
-            if (!shouldAutoFixAfterReview(completedState, autoDefaults, effectiveSkipAutoFix)) {
-              const trackedWarning = reviewTrackedFixWarning(autoTracking, autoFile);
-              if (trackedWarning) ctx.ui.notify(trackedWarning, "warning");
-              for (const warning of collectInvalidReviewFixEnvWarnings(process.env)) {
-                ctx.ui.notify(warning, "warning");
-              }
-            }
-          } else {
-            ctx.ui.notify("Auto-fix skipped: could not resolve repository root; run /code-review --fix manually.", "warning");
-          }
-        } catch (error) {
-          // Best-effort: a failed auto-fix resolve never breaks the review.
-          ctx.ui.notify(`Auto-fix settings resolve failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
-        }
-        if (autoRepoRoot && autoDefaults && shouldAutoFixAfterReview(completedState, autoDefaults, effectiveSkipAutoFix)) {
-          try {
-            await runReviewFixMode(pi, ctx, completedState, (unstaged) => {
-              lifecycle.reviewFixCommitBlockActive = unstaged;
-            }, autoOverrides);
-          } catch (error) {
-            ctx.ui.notify(`Auto-fix failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
-          }
-        }
-      }
-      if (loopAtEntry?.phase === "review") {
-        const loopCompleted = lifecycle.reviewTodoState;
-        if (!loopCompleted || loopCompleted.active || loopCompleted.outcome !== "complete") {
-          disarmReviewLoop(lifecycle);
-          ctx.ui.notify("Review ended with incomplete coverage; --loop stopped.", "warning");
-        } else if (isTruncationIncompleteReview(loopCompleted)) {
-          disarmReviewLoop(lifecycle);
-          ctx.ui.notify("Review has incomplete diff coverage; --loop stopped.", "warning");
-        } else {
-          const loopFindings = loopCompleted.findingsCount ?? reviewFindingsCount(loopCompleted);
-          if (loopFindings === 0) {
-            disarmReviewLoop(lifecycle);
-            ctx.ui.notify("Review clean; --loop finished with no findings.", "info");
-          } else if (autoFixDispatched && lifecycle.reviewLoopState) {
-            lifecycle.reviewLoopState = { ...lifecycle.reviewLoopState, phase: "awaiting-fix" };
-          } else {
-            // The fix turn never started (refused, cancelled, or resolve
-            // failure), so no fix settlement will arrive: stop loudly
-            // instead of leaving a stale armed loop.
-            disarmReviewLoop(lifecycle);
-            ctx.ui.notify("Auto-fix did not dispatch; --loop stopped.", "warning");
-          }
-        }
-      }
+      const autoFixDispatched = await maybeRunAutoFixAfterReview(ctx, completedState, isLoopAutoFix, effectiveSkipAutoFix);
+      applyLoopChainRule(ctx, loopAtEntry, autoFixDispatched);
     }
   });
 
