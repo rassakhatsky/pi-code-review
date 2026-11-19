@@ -120,6 +120,11 @@ describe("review command args", () => {
       expect(parsed.kind).toBe("error");
       if (parsed.kind === "error") expect(parsed.message).toContain("--loop");
     }
+    for (const args of ["--loop --commit", "--loop --leave-unstaged", "--loop --findings-only", "--loop --include-optional"]) {
+      const parsed = parseReviewCommandArgs(args);
+      expect(parsed.kind).toBe("error");
+      if (parsed.kind === "error") expect(parsed.message).toContain("--fix");
+    }
     const fixError = parseReviewCommandArgs("--loop --fix");
     if (fixError.kind === "error") expect(fixError.message).toContain("--fix");
     const configError = parseReviewCommandArgs("--loop --config");
