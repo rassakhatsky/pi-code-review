@@ -17,8 +17,8 @@ export type PendingReviewTodoPersistence = {
 };
 
 // Fixed 3-round budget for `--loop`: review -> auto-fix -> re-review until
-// clean. Documented in README; single source so parser help, command start,
-// and the Task 3 chain rule cannot drift.
+// clean. Single source for startReviewLoop and the chain rule; the parser
+// help text, command help, and README duplicate the number.
 export const REVIEW_LOOP_MAX_ROUNDS = 3;
 
 export type ReviewLoopPhase = "review" | "awaiting-fix";
