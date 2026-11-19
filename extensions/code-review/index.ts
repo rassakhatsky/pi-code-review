@@ -1576,7 +1576,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
             autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
             autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking };
             if (isLoopAutoFix) {
-              autoDefaults = { autoFix: true };
+              autoDefaults = { ...autoDefaults, autoFix: true };
               autoOverrides = { ...autoOverrides, cli: { ...autoOverrides.cli, landing: "per-fix-commit" } };
             }
             // Raw disk problems surface here on every path: gate-true
