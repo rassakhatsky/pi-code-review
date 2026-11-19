@@ -354,7 +354,8 @@ export async function runReviewFixMode(
       return;
     }
     // Non-UI cannot ask, so stop with an actionable message unless the
-    // stored scope already answers (includeOptional true applies without UI).
+    // stored scope already answers (a configured scope applies without UI
+    // either way: true includes the suggestions, false skips them).
     if (effectiveScopeConfigured) {
       if (!effectiveIncludeDefault) {
         const skipped = optional.kind === "count" ? ` ${optional.count} optional suggestions skipped due to Findings-only scope.` : "";
