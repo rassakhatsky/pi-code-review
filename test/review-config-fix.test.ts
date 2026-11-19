@@ -75,10 +75,29 @@ describe("config fix display and gate", () => {
     );
     process.env.PI_REVIEW_FIX_SCOPE = "findings-optional";
     const details = await formatReviewCurrentConfig(repoRoot, "off");
-    expect(details).toContain("Fix defaults (environment):");
+    expect(details).toContain("Fix defaults (mixed sources (see pins below)):");
     expect(details).toContain("scope findings+optional");
     expect(details).toContain("Fix env overrides file for: scope.");
     delete process.env.PI_REVIEW_FIX_SCOPE;
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("config output shows environment source only when every fix key is env-pinned", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ fix: { includeOptional: false, landing: "unstaged", autoFix: false } }),
+    );
+    process.env.PI_REVIEW_FIX_SCOPE = "findings-optional";
+    process.env.PI_REVIEW_FIX_LANDING = "per-fix-commit";
+    process.env.PI_REVIEW_FIX_AUTO = "1";
+    const details = await formatReviewCurrentConfig(repoRoot, "off");
+    expect(details).toContain("Fix defaults (environment):");
+    expect(details).toContain("Fix env overrides file for: scope, landing, auto-fix.");
+    delete process.env.PI_REVIEW_FIX_SCOPE;
+    delete process.env.PI_REVIEW_FIX_LANDING;
+    delete process.env.PI_REVIEW_FIX_AUTO;
     rmSync(repoRoot, { recursive: true, force: true });
   });
 

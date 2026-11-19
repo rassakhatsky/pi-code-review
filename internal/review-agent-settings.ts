@@ -280,22 +280,26 @@ export function resolveReviewFixDefaults(
   };
 }
 
-export type ReviewFixSource = "environment" | "repo" | "session";
+// Per-key provenance for the three fix answers. A single label cannot
+// represent env-pinned scope with file-backed landing, so mixed origins
+// report as "mixed" instead of claiming one source for all three.
+export type ReviewFixSource = "environment" | "repo" | "session" | "mixed";
 
 export function reviewFixSource(
   env: Readonly<Record<string, string | undefined>>,
   file: ReviewSettingsFile | undefined,
   tracking: ReviewSettingsTracking,
 ): ReviewFixSource {
-  if (
-    normalizeReviewFixScopeEnv(env[REVIEW_FIX_SCOPE_ENV]) !== undefined
-    || normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]) !== undefined
-    || normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]) !== undefined
-  ) {
-    return "environment";
-  }
-  if (resolveReviewFixSettings(file, tracking) !== undefined) return "repo";
-  return "session";
+  const fileFix = resolveReviewFixSettings(file, tracking);
+  const sources = [
+    normalizeReviewFixScopeEnv(env[REVIEW_FIX_SCOPE_ENV]) !== undefined ? "environment" : fileFix?.includeOptional !== undefined ? "repo" : "session",
+    normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]) !== undefined ? "environment" : fileFix?.landing !== undefined ? "repo" : "session",
+    normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]) !== undefined ? "environment" : fileFix?.autoFix !== undefined ? "repo" : "session",
+  ] as const;
+  if (sources.every((source) => source === "environment")) return "environment";
+  if (sources.every((source) => source === "repo")) return "repo";
+  if (sources.every((source) => source === "session")) return "session";
+  return "mixed";
 }
 
 export function reviewFixEnvCoverage(env: Readonly<Record<string, string | undefined>>): {
