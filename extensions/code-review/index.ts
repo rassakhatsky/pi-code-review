@@ -1011,6 +1011,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     // An adopted result supersedes a transient malformed result from an
     // earlier attempt. Do not leave the old diagnostic sticky.
     lifecycle.reviewSubagentResultDiagnostic = formatReviewSubagentResultFailureDiagnostic(details, expectedKeys);
+    // Failed background runs never count as usable: fail closed so the
+    // recorded failure diagnostic and retry path surface instead of
+    // completing on missing evidence.
+    if (!results.every((result) => result.ok)) return false;
     lifecycle.reviewWorkflowRetryEligible = false;
     lifecycle.reviewValidatedForegroundFanout = true;
     lifecycle.reviewConcurrentSubagentDiagnostic = undefined;
@@ -1660,9 +1664,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const asyncAction = pollAsyncFanout(ctx);
       if (asyncAction === "adopted") {
         // Finish now only when this message already publishes the report;
-        // otherwise wait for the report turn.
+        // otherwise wait for the report turn with a bounded revisit so an
+        // adopted-but-reportless turn still fails closed on the budget.
         const text = assistantMessageText(lastAssistantMessage);
-        if (!text || !findPublishedReviewFindingsHeader(text)) return;
+        if (!text || !findPublishedReviewFindingsHeader(text)) {
+          lifecycle.reviewAgentEndFailed = true;
+          reviewDispatch.scheduleReviewAgentEndSettlement(ctx);
+          return;
+        }
       } else if (asyncAction === "waiting") {
         // Same bounded wait as the failed path: without a re-poll timer
         // the open turn would never be revisited if no further agent
