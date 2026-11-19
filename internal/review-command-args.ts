@@ -1,4 +1,5 @@
 import { isReviewAgentName, REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoMode } from "./review-todos.js";
+import type { ReviewFixLanding } from "./review-agent-settings.js";
 
 export type { ReviewAgentName };
 
@@ -49,7 +50,7 @@ export type ParsedReviewCommand =
     // One optional per fix axis (undefined = flag absent): a single value
     // per axis keeps mutually exclusive pairs unrepresentable in the type.
     fixScope?: "findings-only" | "findings-optional";
-    fixLanding?: "unstaged" | "per-fix-commit";
+    fixLanding?: ReviewFixLanding;
     noAutoFix: boolean;
     prNumber?: number;
     mode: ReviewTodoMode;
