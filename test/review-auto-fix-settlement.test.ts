@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeReviewSettingsFile, type ReviewFixLanding } from "../internal/review-agent-settings.ts";
@@ -210,7 +211,7 @@ describe("loop chain rule", () => {
   const REPORT_ONE = "## Findings\n1. issue (blocking): fix the leak\n";
   const REPORT_ZERO = "## Findings\nNo issues found\n";
 
-  async function finishWithReport(harness: any, context: any, report: string) {
+  async function finishWithReport(harness: ReturnType<typeof createExtensionHarness>, context: ExtensionContext, report: string) {
     const messages = [{ role: "assistant", stopReason: "stop", content: report }];
     await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages }, context);
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
@@ -276,6 +277,59 @@ describe("loop chain rule", () => {
     expect(rereview.includes("Correlation marker")).toBe(true);
     expect(rereview.includes("Re-review")).toBe(true);
     expect(harness.appendedStates.at(-1)?.reviewIntent).toMatchObject({ nits: true });
+  });
+
+  test("truncated complete coverage disarms without arming a re-review", async () => {
+    const { REVIEW_DIFF_TRUNCATED_SIGNAL } = await import("../internal/review-git-scope-guard.ts");
+    const { repoRoot } = createReviewRepository();
+    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    const { createReviewTodoState } = await import("../internal/review-todos.ts");
+    const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    const tool = harness.tools.get("review_todo");
+    if (!tool) throw new Error("review_todo was not registered.");
+    const active = harness.appendedStates.at(-1);
+    if (!active) throw new Error("No active checklist was persisted.");
+    for (const [index, item] of active.items.entries()) {
+      await tool.execute("tool-call", {
+        action: "complete",
+        id: item.id,
+        ...(index === 0 ? { detail: `${REVIEW_DIFF_TRUNCATED_SIGNAL}: 1 file(s) truncated before the tail was fetched` } : {}),
+      }, undefined, undefined, context);
+    }
+    await finishWithReport(harness, context, REPORT_ONE);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+    expect(harness.notifications.some((n) => n.message.includes("incomplete diff coverage") && n.message.includes("--loop stopped"))).toBe(true);
+    const sentAfterReview = harness.sentMessages.length;
+    writeFileSync(join(repoRoot, "fix.txt"), "fix\n");
+    runGit(repoRoot, "add", "fix.txt");
+    runGit(repoRoot, "commit", "-m", "fix");
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+    expect(harness.sentMessages.length).toBe(sentAfterReview);
+  });
+
+  test("HEAD advanced dispatches a re-review and preserves deep and reviewer intent", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    const { createReviewTodoState } = await import("../internal/review-todos.ts");
+    const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--loop --deep --reviewer", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    await finishWithReport(harness, context, REPORT_ONE);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete", findingsCount: 1 });
+    const sentAfterReview = harness.sentMessages.length;
+    writeFileSync(join(repoRoot, "fix.txt"), "fix\n");
+    runGit(repoRoot, "add", "fix.txt");
+    runGit(repoRoot, "commit", "-m", "fix");
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+    expect(harness.sentMessages.length).toBe(sentAfterReview + 1);
+    expect(harness.appendedStates.at(-1)?.reviewIntent).toMatchObject({ deep: true, reviewer: true });
   });
 
   test("HEAD stuck disarms with fixes-not-applied", async () => {
