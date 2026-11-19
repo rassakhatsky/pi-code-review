@@ -212,9 +212,16 @@ describe("loop chain rule", () => {
   const REPORT_ZERO = "## Findings\nNo issues found\n";
 
   async function finishWithReport(harness: ReturnType<typeof createExtensionHarness>, context: ExtensionContext, report: string) {
+    // Carry the published report in the session branch the way a real
+    // review turn does: settlement auto-fix reads it from there, and the
+    // loop chain rule must only arm after a real dispatch.
+    const activeState = harness.appendedStates.at(-1);
+    const settleContext = activeState
+      ? createReviewContext(context.cwd, harness, activeState, () => true, [report])
+      : context;
     const messages = [{ role: "assistant", stopReason: "stop", content: report }];
-    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages }, context);
-    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages }, settleContext);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
   }
 
   test("zero findings disarms without re-review", async () => {
