@@ -492,8 +492,13 @@ export async function runReviewFixMode(
     ctx.ui.notify(`Unable to start review fixes: ${error instanceof Error ? error.message : String(error)}`, "error");
     return false;
   }
-  // An immediately rejected dispatch runs its catch above before the caller
-  // resumes, so the returned flag already reflects async failure.
+  // Drain already-queued microtasks and one macrotask so an immediate or
+  // timer-queued rejection lands in the catch above before the caller arms
+  // the loop on the returned flag. A rejection racing in later still flips
+  // only this dead local — but that means a turn genuinely started and then
+  // failed, which the loud catch above reports and whose missing settlement
+  // fails closed on the stuck-HEAD disarm instead of hanging.
   await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
   return fixDispatched;
 }
