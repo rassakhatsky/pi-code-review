@@ -1818,7 +1818,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         if (fixReview) {
           // CLI overrides win once over env/file and are not persisted.
           const cli: { includeOptional?: boolean; landing?: "unstaged" | "per-fix-commit" } = {};
-          if (fixScope !== undefined) cli.includeOptional = fixScope;
+          if (fixScope !== undefined) cli.includeOptional = fixScope === "findings-optional";
           if (fixLanding !== undefined) cli.landing = fixLanding;
           await runReviewFixMode(pi, ctx, lifecycle.reviewTodoState, (unstaged) => {
             lifecycle.reviewFixCommitBlockActive = unstaged;

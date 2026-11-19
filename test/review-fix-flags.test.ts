@@ -78,7 +78,7 @@ describe("fix override flags parser", () => {
     expect(parsed.kind).toBe("run");
     if (parsed.kind !== "run") throw new Error("expected run");
     expect(parsed.fixReview).toBe(true);
-    expect(parsed.fixScope).toBe(true);
+    expect(parsed.fixScope).toBe("findings-optional");
     expect(parsed.fixLanding).toBe("per-fix-commit");
   });
 
@@ -86,7 +86,7 @@ describe("fix override flags parser", () => {
     const parsed = parseReviewCommandArgs("--fix --findings-only --leave-unstaged --no-auto-fix");
     expect(parsed.kind).toBe("run");
     if (parsed.kind !== "run") throw new Error("expected run");
-    expect(parsed.fixScope).toBe(false);
+    expect(parsed.fixScope).toBe("findings-only");
     expect(parsed.fixLanding).toBe("unstaged");
     expect(parsed.noAutoFix).toBe(true);
   });

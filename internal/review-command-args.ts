@@ -48,8 +48,7 @@ export type ParsedReviewCommand =
     loopReview: boolean;
     // One optional per fix axis (undefined = flag absent): a single value
     // per axis keeps mutually exclusive pairs unrepresentable in the type.
-    // fixScope false = --findings-only, true = --include-optional.
-    fixScope?: boolean;
+    fixScope?: "findings-only" | "findings-optional";
     fixLanding?: "unstaged" | "per-fix-commit";
     noAutoFix: boolean;
     prNumber?: number;
@@ -233,7 +232,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   }
   // Collapse each fix axis to a single optional once mutual exclusivity
   // above rules out the both-flags case, so the run type cannot express it.
-  const fixScope = findingsOnly ? false : includeOptional ? true : undefined;
+  const fixScope = findingsOnly ? "findings-only" : includeOptional ? "findings-optional" : undefined;
   const fixLanding = commitPerFix ? "per-fix-commit" : leaveUnstaged ? "unstaged" : undefined;
   if (fixReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || configReview || onlyAgent !== undefined || prNumber !== undefined)) {
     return {
