@@ -724,8 +724,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const releaseReviewTodo = () => {
-    // Loop state survives release across rounds; Task 3 disarms explicitly
-    // on zero findings, incomplete coverage, stuck HEAD, or budget out.
+    // Loop state survives release across rounds; the agent_settled chain
+    // rule disarms explicitly on zero findings, incomplete coverage,
+    // stuck HEAD, or budget out.
     const finishedState = lifecycle.reviewTodoState;
     pruneStaleReviewAgentDirectories(finishedState);
     removeFinishedReviewAgentDirectory(finishedState);
@@ -930,7 +931,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         ...(findingsCount !== undefined ? { findingsCount } : {}),
       };
     // Incomplete terminal state ends any active loop; a complete state
-    // preserves it for the Task 3 chain rule (zero findings disarms there).
+    // preserves it for the agent_settled chain rule (zero findings
+    // disarms there).
     if (finalState.outcome !== "complete") disarmReviewLoop(lifecycle);
     const persistence = setReviewTodoState(ctx, finalState, {
       operation: "the final review state",
@@ -984,13 +986,21 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (!isReviewerFanoutOutstanding(state, expectedKeys)) return false;
     const completion = findAsyncWorkflowCompletion(ctx.sessionManager.getBranch(), runtimeAgents);
     if (!completion) return false;
+    // Keep the first read error per artifact: the downstream failure note
+    // only says "missing or empty", which hides ENOENT vs EACCES vs
+    // transient I/O when debugging a detached delivery.
+    const readErrors: string[] = [];
     const results = readAsyncWorkflowResults(completion, (path) => {
       try {
         return readFileSync(path, "utf8");
-      } catch {
+      } catch (error) {
+        readErrors.push(`${path}: ${error instanceof Error ? error.message : String(error)}`);
         return undefined;
       }
     });
+    if (readErrors.length > 0) {
+      ctx.ui.notify(`Background reviewer artifact read failed for ${readErrors.join("; ")}.`, "warning");
+    }
     const details = { mode: "workflow", results };
     lifecycle.reviewFailedSubagentResults = mergeReviewSubagentResultFailures(
       lifecycle.reviewFailedSubagentResults,
