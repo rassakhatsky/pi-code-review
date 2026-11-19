@@ -2,6 +2,7 @@ import { expect, test, describe, afterEach } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  asyncFanoutPollMs,
   asyncFanoutWaitMs,
   findAsyncWorkflowCompletion,
   hasReviewerFanoutStarted,
@@ -72,6 +73,30 @@ describe("review async adoption", () => {
     // Incomplete coverage never binds: one reviewer still running.
     const partial = backgroundNotify(keys.slice(1).map((key) => ({ key, agent: RUNTIME_AGENTS[key]!, status: "completed" })));
     expect(findAsyncWorkflowCompletion([partial], RUNTIME_AGENTS)).toBeUndefined();
+  });
+
+  test("binds failed and error receipts instead of dropping them", () => {
+    const keys = [...REVIEW_AGENT_NAMES];
+    const failed = backgroundNotify(keys.map((key, index) => ({
+      key,
+      agent: RUNTIME_AGENTS[key]!,
+      status: index % 2 === 0 ? "failed" : "error",
+      outputArtifactPath: `/out/${key}.md`,
+    })));
+    const completion = findAsyncWorkflowCompletion([failed], RUNTIME_AGENTS);
+    expect(completion?.children).toHaveLength(keys.length);
+    const results = readAsyncWorkflowResults(completion!, () => "stale output");
+    expect(results.every((result) => result.ok === false)).toBe(true);
+    expect(results.every((result) => /failed|error/i.test(result.state))).toBe(true);
+  });
+
+  test("completed run without an output path is a failure, never a silent pass", () => {
+    const keys = [...REVIEW_AGENT_NAMES];
+    const noPaths = backgroundNotify(keys.map((key) => ({ key, agent: RUNTIME_AGENTS[key]!, status: "completed" })));
+    const completion = findAsyncWorkflowCompletion([noPaths], RUNTIME_AGENTS);
+    expect(completion?.children).toHaveLength(keys.length);
+    const results = readAsyncWorkflowResults(completion!, () => "must not be read");
+    expect(results.every((result) => result.ok === false)).toBe(true);
   });
 
   test("reads persisted reviewer outputs and fails missing or failed runs", () => {
@@ -181,6 +206,41 @@ describe("review async adoption", () => {
     // Still open: the report turn has yet to publish.
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
     expect(harness.activeTools()).toContain("review_todo");
+  });
+
+  test("waiting fan-out keeps the turn open without a timeout note", async () => {
+    // Default budget with a freshly started fan-out and no completion yet:
+    // settlement must wait for the report turn, not fail closed.
+    delete process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS;
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(pendingState());
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+    const todo = harness.tools.get("review_todo");
+    if (!todo) throw new Error("review_todo was not registered.");
+    await todo.execute("tool-call", { action: "start", id: REVIEW_AGENT_NAMES[0] }, undefined, undefined, context);
+
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }] }, context);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+    expect(harness.notifications.some((n) => n.message.includes("did not complete"))).toBe(false);
+    expect(harness.activeTools()).toContain("review_todo");
+  });
+
+  test("async fan-out poll interval honors scale with a floor", async () => {
+    const savedScale = process.env.PI_CODE_REVIEW_TIMEOUT_SCALE;
+    try {
+      delete process.env.PI_CODE_REVIEW_TIMEOUT_SCALE;
+      expect(asyncFanoutPollMs()).toBe(2000);
+      process.env.PI_CODE_REVIEW_TIMEOUT_SCALE = "0.1";
+      expect(asyncFanoutPollMs()).toBe(250);
+      process.env.PI_CODE_REVIEW_TIMEOUT_SCALE = "3";
+      expect(asyncFanoutPollMs()).toBe(6000);
+    } finally {
+      if (savedScale === undefined) delete process.env.PI_CODE_REVIEW_TIMEOUT_SCALE;
+      else process.env.PI_CODE_REVIEW_TIMEOUT_SCALE = savedScale;
+    }
   });
 
   test("settlement fails closed with a timeout note once the budget is spent", async () => {
