@@ -16,6 +16,19 @@ export type PendingReviewTodoPersistence = {
   finalize: boolean;
 };
 
+// Fixed 3-round budget for `--loop`: review -> auto-fix -> re-review until
+// clean. Single source for startReviewLoop and the chain rule; the parser
+// help text, command help, and README duplicate the number.
+export const REVIEW_LOOP_MAX_ROUNDS = 3;
+
+export type ReviewLoopPhase = "review" | "awaiting-fix";
+
+export type ReviewLoopState = {
+  remaining: number;
+  maxRounds: number;
+  phase: ReviewLoopPhase;
+};
+
 // Mutable review lifecycle state, previously inline `let` bindings in the
 // extension entry. One instance per extension registration; create it inside
 // codeReviewExtension so concurrent harnesses never share state.
@@ -29,6 +42,7 @@ export type ReviewLifecycleState = {
   reviewNitsEnabled: boolean;
   reviewDeepEnabled: boolean;
   reviewReviewerEnabled: boolean;
+  reviewNoAutoFix: boolean;
   pendingReviewPrompt: PendingReviewPrompt | undefined;
   reviewPromptDispatchTimer: ReturnType<typeof setTimeout> | undefined;
   reviewAgentEndSettlementTimer: ReturnType<typeof setTimeout> | undefined;
@@ -41,14 +55,20 @@ export type ReviewLifecycleState = {
   reviewFailedSubagentResults: ReviewSubagentResult[];
   reviewConcurrentSubagentDiagnostic: string | undefined;
   reviewValidatedForegroundFanout: boolean;
+  reviewAsyncAwaitingReport: boolean;
   reviewWorkflowRetryCount: number;
   reviewWorkflowRetryEligible: boolean;
   pendingReviewTodoPersistence: PendingReviewTodoPersistence | undefined;
   reviewNavigationBlockCount: number;
+  // In-memory only, never persisted. Survives releaseReviewTodo across
+  // loop rounds; cleared only by disarmReviewLoop on terminal failure,
+  // interrupt, shutdown, command-start failure, or explicit disarm.
+  reviewLoopState: ReviewLoopState | undefined;
 };
 
 export function createReviewLifecycleState(): ReviewLifecycleState {
   return {
+    reviewLoopState: undefined,
     reviewScopeGuardActive: false,
     reviewFixCommitBlockActive: false,
     activeReviewScope: undefined,
@@ -58,6 +78,7 @@ export function createReviewLifecycleState(): ReviewLifecycleState {
     reviewNitsEnabled: false,
     reviewDeepEnabled: false,
     reviewReviewerEnabled: false,
+    reviewNoAutoFix: false,
     pendingReviewPrompt: undefined,
     reviewPromptDispatchTimer: undefined,
     reviewAgentEndSettlementTimer: undefined,
@@ -70,11 +91,24 @@ export function createReviewLifecycleState(): ReviewLifecycleState {
     reviewFailedSubagentResults: [],
     reviewConcurrentSubagentDiagnostic: undefined,
     reviewValidatedForegroundFanout: false,
+    reviewAsyncAwaitingReport: false,
     reviewWorkflowRetryCount: 0,
     reviewWorkflowRetryEligible: false,
     pendingReviewTodoPersistence: undefined,
     reviewNavigationBlockCount: 0,
   };
+}
+
+export function startReviewLoop(state: ReviewLifecycleState): void {
+  state.reviewLoopState = {
+    remaining: REVIEW_LOOP_MAX_ROUNDS,
+    maxRounds: REVIEW_LOOP_MAX_ROUNDS,
+    phase: "review",
+  };
+}
+
+export function disarmReviewLoop(state: ReviewLifecycleState): void {
+  state.reviewLoopState = undefined;
 }
 
 export function clearReviewPromptDispatchTimer(state: ReviewLifecycleState): void {
@@ -97,5 +131,6 @@ export function clearReviewTurnDiagnostics(state: ReviewLifecycleState): void {
   state.reviewSubagentResultDiagnostic = undefined;
   state.reviewConcurrentSubagentDiagnostic = undefined;
   state.reviewValidatedForegroundFanout = false;
+  state.reviewAsyncAwaitingReport = false;
   state.reviewWorkflowRetryEligible = false;
 }

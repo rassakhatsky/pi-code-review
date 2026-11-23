@@ -1,4 +1,5 @@
 import { isReviewAgentName, REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoMode } from "./review-todos.js";
+import type { ReviewFixLanding } from "./review-agent-settings.js";
 
 export type { ReviewAgentName };
 
@@ -13,7 +14,13 @@ export const REVIEW_COMMAND_OPTIONS = [
   { flag: "--nits", help: "Include nitpick (non-blocking) feedback; dropped by default" },
   { flag: "--reviewer", help: "Append compact per-issue comments for the PR author (location, issue, how to check; fix line only when self-contained)" },
   { flag: "--pr <n>", help: "Add PR #n title/body as author-intent context (uses gh)" },
+  { flag: "--loop", help: "Review, auto-fix, and re-review until clean (max 3 rounds)" },
   { flag: "--fix", help: "Apply fixes from the last completed review; run alone" },
+  { flag: "--findings-only", help: "Apply Findings only (only with --fix)" },
+  { flag: "--include-optional", help: "Apply Findings + optional suggestions (only with --fix)" },
+  { flag: "--commit", help: "Commit each fix as you go (only with --fix)" },
+  { flag: "--leave-unstaged", help: "Leave fixes unstaged (only with --fix)" },
+  { flag: "--no-auto-fix", help: "Skip auto-fix once (normal review runs; ignored with --fix)" },
   { flag: "--config", help: "Show current model configuration and offer Keep / Update / Reset" },
   { flag: "--help", help: "Show this help" },
 ] as const;
@@ -23,8 +30,15 @@ export function formatReviewCommandFlags(): string {
   return `${flags.slice(0, -1).join(", ")}, and ${flags[flags.length - 1]}`;
 }
 
+const REVIEW_COMMAND_HELP_COLUMN_WIDTH =
+  Math.max("(none)".length, ...REVIEW_COMMAND_OPTIONS.map(({ flag }) => flag.length)) + 2;
+
+export function formatReviewCommandOption(flag: string, help: string): string {
+  return `  ${flag.padEnd(REVIEW_COMMAND_HELP_COLUMN_WIDTH)}${help}`;
+}
+
 export function formatReviewCommandOptions(): string[] {
-  return REVIEW_COMMAND_OPTIONS.map(({ flag, help }) => `  ${flag.padEnd(15)}${help}`);
+  return REVIEW_COMMAND_OPTIONS.map(({ flag, help }) => formatReviewCommandOption(flag, help));
 }
 
 export type ParsedReviewCommand =
@@ -39,6 +53,12 @@ export type ParsedReviewCommand =
     deepReview: boolean;
     fixReview: boolean;
     configReview: boolean;
+    loopReview: boolean;
+    // One optional per fix axis (undefined = flag absent): a single value
+    // per axis keeps mutually exclusive pairs unrepresentable in the type.
+    fixScope?: "findings-only" | "findings-optional";
+    fixLanding?: ReviewFixLanding;
+    noAutoFix: boolean;
     prNumber?: number;
     mode: ReviewTodoMode;
     agent?: ReviewAgentName;
@@ -56,6 +76,12 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   let deepReview = false;
   let fixReview = false;
   let configReview = false;
+  let loopReview = false;
+  let findingsOnly = false;
+  let includeOptional = false;
+  let commitPerFix = false;
+  let leaveUnstaged = false;
+  let noAutoFix = false;
   let prNumber: number | undefined;
   let onlyAgent: ReviewAgentName | undefined;
 
@@ -90,8 +116,32 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       fixReview = true;
       continue;
     }
+    if (token === "--findings-only") {
+      findingsOnly = true;
+      continue;
+    }
+    if (token === "--include-optional") {
+      includeOptional = true;
+      continue;
+    }
+    if (token === "--commit") {
+      commitPerFix = true;
+      continue;
+    }
+    if (token === "--leave-unstaged") {
+      leaveUnstaged = true;
+      continue;
+    }
+    if (token === "--no-auto-fix") {
+      noAutoFix = true;
+      continue;
+    }
     if (token === "--config") {
       configReview = true;
+      continue;
+    }
+    if (token === "--loop") {
+      loopReview = true;
       continue;
     }
     if (token === "--only") {
@@ -152,16 +202,64 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     };
   }
   if (hasHelp) return { kind: "help" };
+  if (loopReview && fixReview) {
+    return {
+      kind: "error",
+      message: "/code-review --loop cannot be combined with --fix; --loop runs its own review with auto-fix and re-review.",
+    };
+  }
+  if (loopReview && configReview) {
+    return {
+      kind: "error",
+      message: "/code-review --loop cannot be combined with --config; run it alone to show the current configuration and re-run setup.",
+    };
+  }
+  if (loopReview && noAutoFix) {
+    return {
+      kind: "error",
+      message: "/code-review --loop cannot be combined with --no-auto-fix; --loop always runs auto-fix with per-fix commits.",
+    };
+  }
+  if (loopReview && reviewerReview && !fullReview && !nitsReview && !deepReview && !quickReview && onlyAgent === undefined && prNumber === undefined) {
+    return {
+      kind: "error",
+      message: "/code-review --loop cannot be combined with bare --reviewer; --loop runs a fresh review with auto-fix and re-review, while bare --reviewer reuses the last report without re-running reviewers.",
+    };
+  }
+  if (findingsOnly && includeOptional) {
+    return {
+      kind: "error",
+      message: "/code-review --findings-only and --include-optional are mutually exclusive; pick one fix scope.",
+    };
+  }
+  if (commitPerFix && leaveUnstaged) {
+    return {
+      kind: "error",
+      message: "/code-review --commit and --leave-unstaged are mutually exclusive; pick one fix landing.",
+    };
+  }
+  // Collapse each fix axis to a single optional once mutual exclusivity
+  // above rules out the both-flags case, so the run type cannot express it.
+  const fixScope = findingsOnly ? "findings-only" : includeOptional ? "findings-optional" : undefined;
+  const fixLanding = commitPerFix ? "per-fix-commit" : leaveUnstaged ? "unstaged" : undefined;
   if (fixReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || configReview || onlyAgent !== undefined || prNumber !== undefined)) {
     return {
       kind: "error",
       message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --config, --only <agent>, or --pr <n>; run it alone after a completed or incomplete review with a published report.",
     };
   }
-  if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgent !== undefined || prNumber !== undefined)) {
+  if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgent !== undefined || prNumber !== undefined || fixScope !== undefined || fixLanding !== undefined || noAutoFix)) {
     return {
       kind: "error",
-      message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --only <agent>, or --pr <n>; run it alone to show the current configuration and re-run setup.",
+      message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --findings-only, --include-optional, --commit, --leave-unstaged, --no-auto-fix, --only <agent>, or --pr <n>; run it alone to show the current configuration and re-run setup.",
+    };
+  }
+  // Fix-scoped overrides require --fix, except --no-auto-fix which also
+  // skips auto-fix once on a normal review run.
+  if ((fixScope !== undefined || fixLanding !== undefined) && !fixReview) {
+    return {
+      kind: "error",
+      message: "/code-review --findings-only, --include-optional, --commit, and --leave-unstaged can only be used with --fix; run /code-review --fix with one scope and one landing override.",
     };
   }
   if (quickReview && deepReview) {
@@ -204,5 +302,5 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     mode = "single";
     agent = "code-reviewer";
   }
-  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, prNumber, mode, agent };
+  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixScope, fixLanding, noAutoFix, prNumber, mode, agent };
 }

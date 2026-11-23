@@ -1,6 +1,18 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+  collectInvalidReviewFixEnvWarnings,
+  findInvalidReviewFileFix,
+  getReviewSettingsTrackingAsync,
+  readReviewSettingsFileWithStatus,
+  resolveReviewFixDefaults,
+  reviewTrackedFixWarning,
+  REVIEW_SETTINGS_RELATIVE_PATH,
+  type ReviewFixLanding,
+  type ReviewSettingsFile,
+  type ReviewSettingsTracking,
+} from "./review-agent-settings.js";
 import { resolveRepoRootAsync } from "./review-git-exclude.js";
 import { REVIEW_DIFF_TRUNCATED_SIGNAL } from "./review-git-scope-guard.js";
 import { isRecord, REVIEW_TODO_ENTRY, type ReviewTodoState } from "./review-todos.js";
@@ -166,12 +178,42 @@ export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): str
   return undefined;
 }
 
+export type ReviewFixCliOverrides = {
+  includeOptional?: boolean;
+  landing?: ReviewFixLanding;
+};
+
+export type ReviewFixFileResolution =
+  | { kind: "disk" }
+  | { kind: "absent" }
+  | { kind: "snapshot"; file: ReviewSettingsFile };
+
+export type ReviewFixModeOverrides = {
+  env?: Readonly<Record<string, string | undefined>>;
+  // Undefined resolution reads from disk; absent skips disk I/O entirely.
+  fileResolution?: ReviewFixFileResolution;
+  tracking?: ReviewSettingsTracking;
+  cli?: ReviewFixCliOverrides;
+};
+
+export function shouldAutoFixAfterReview(
+  state: ReviewTodoState | undefined,
+  defaults: { autoFix: boolean },
+  noAutoFix?: boolean,
+): boolean {
+  if (noAutoFix) return false;
+  if (!defaults.autoFix) return false;
+  if (!state || state.active || state.outcome !== "complete" || !state.scope) return false;
+  return true;
+}
+
 export async function runReviewFixMode(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   state: ReviewTodoState | undefined,
   onFixDispatch?: (unstaged: boolean) => void,
-): Promise<void> {
+  fixOverrides?: ReviewFixModeOverrides,
+): Promise<boolean> {
   const completed = state
     && !state.active
     && (state.outcome === "complete" || state.outcome === "incomplete")
@@ -180,11 +222,11 @@ export async function runReviewFixMode(
     : undefined;
   if (!completed?.scope) {
     ctx.ui.notify("No completed review to fix; run /code-review first.", "warning");
-    return;
+    return false;
   }
-  if (completed.outcome !== "complete" && isTruncationIncompleteReview(completed)) {
+  if (isTruncationIncompleteReview(completed)) {
     ctx.ui.notify("Last review has incomplete diff coverage (truncated review_diff tail was never fetched); rerun /code-review with full coverage before --fix.", "warning");
-    return;
+    return false;
   }
   if (completed.outcome !== "complete") {
     ctx.ui.notify("Last review ended incomplete; applying validated fixes from the published report.", "warning");
@@ -198,24 +240,24 @@ export async function runReviewFixMode(
     fixRepoRoot = fixScope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
   } catch (error) {
     ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning");
-    return;
+    return false;
   }
   if (!fixRepoRoot) {
     ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "warning");
-    return;
+    return false;
   }
   const fixBaseline = await readCurrentFixBaseline(fixRepoRoot);
   if (fixBaseline.headSha === undefined || fixBaseline.mainSha === undefined) {
     ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");
-    return;
+    return false;
   }
   if (fixBaseline.headSha !== fixScope.headSha) {
     ctx.ui.notify(`HEAD moved since the last review (reviewed ${fixScope.headSha}, now ${fixBaseline.headSha}); rerun /code-review before --fix.`, "warning");
-    return;
+    return false;
   }
   if (fixBaseline.mainSha !== fixScope.mainSha) {
     ctx.ui.notify(`Local main moved since the last review (reviewed ${fixScope.mainSha}, now ${fixBaseline.mainSha}); rerun /code-review before --fix.`, "warning");
-    return;
+    return false;
   }
   // A fresh or compacted session has no report in model context;
   // refuse rather than let fix mode guess from the checklist alone.
@@ -224,7 +266,7 @@ export async function runReviewFixMode(
   const lastReport = lastAssistantMessageBeforeLatestTodo(ctx);
   if (lastReport === undefined) {
     ctx.ui.notify("No published review report found in this session; rerun /code-review before --fix.", "warning");
-    return;
+    return false;
   }
   // Single source of truth is the report text the fixer sees. Re-derive
   // the count and refuse to let a mismatched checklist count drive branches.
@@ -234,7 +276,7 @@ export async function runReviewFixMode(
     // count unconfirmed: it may be lying, so stop instead of letting it pick
     // the fix/optional branch. A fully unknown count still proceeds below.
     ctx.ui.notify("Review report Findings count could not be parsed; rerun /code-review before --fix.", "warning");
-    return;
+    return false;
   }
   if (textFindingsCount !== undefined && textFindingsCount !== completed.findingsCount) {
     ctx.ui.notify(
@@ -243,6 +285,45 @@ export async function runReviewFixMode(
     );
   }
   const effectiveFindingsCount = textFindingsCount ?? completed.findingsCount;
+  // Effective scope/landing is CLI once, then env, then repo file, then
+  // safe defaults (findings-only, unstaged). Configured answers skip
+  // their prompts; unconfigured paths keep the ask/stop behavior.
+  const fixEnv = fixOverrides?.env ?? process.env;
+  const fileResolution = fixOverrides?.fileResolution;
+  let fixFile: ReviewSettingsFile | undefined;
+  if (fileResolution !== undefined && fileResolution.kind !== "disk") {
+    if (fileResolution.kind === "snapshot") {
+      // Trusted: the settlement snapshot comes from a normalized file read
+      // whose raw disk problems were already warned at settlement, so
+      // there is nothing snapshot-visible left to validate here.
+      fixFile = fileResolution.file;
+    }
+    // Absent skips disk I/O entirely: nothing on disk to validate.
+  } else {
+    const fixStatus = readReviewSettingsFileWithStatus(fixRepoRoot);
+    if (fixStatus.status === "unreadable") {
+      ctx.ui.notify(`Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); falling back to safe defaults until fixed.`, "warning");
+    }
+    fixFile = fixStatus.file;
+  }
+  const fixTracking = fixOverrides?.tracking ?? await getReviewSettingsTrackingAsync(fixRepoRoot);
+  for (const warning of collectInvalidReviewFixEnvWarnings(fixEnv)) {
+    ctx.ui.notify(warning, "warning");
+  }
+  if (fileResolution === undefined || fileResolution.kind === "disk") {
+    const invalidFix = findInvalidReviewFileFix(fixRepoRoot);
+    if (invalidFix.length > 0) {
+      ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
+    }
+  }
+  const fixTrackingWarning = reviewTrackedFixWarning(fixTracking, fixFile);
+  if (fixTrackingWarning) ctx.ui.notify(fixTrackingWarning, "warning");
+  const fixDefaults = resolveReviewFixDefaults(fixEnv, fixFile, fixTracking);
+  const fixCli = fixOverrides?.cli;
+  const effectiveIncludeDefault = fixCli?.includeOptional ?? fixDefaults.includeOptional;
+  const effectiveScopeConfigured = fixCli?.includeOptional !== undefined || fixDefaults.scopeConfigured;
+  const effectiveLanding = fixCli?.landing ?? fixDefaults.landing;
+  const effectiveLandingConfigured = fixCli?.landing !== undefined || fixDefaults.landingConfigured;
   let fixOptionalOnly = false;
   let fixIncludeOptional = false;
   if (effectiveFindingsCount === 0) {
@@ -250,27 +331,38 @@ export async function runReviewFixMode(
     // Absent Optional section means no suggestions (workflow omits empty section).
     if (optional.kind === "absent") {
       ctx.ui.notify("Last review reported no findings to fix.", "info");
-      return;
+      return false;
     }
     if (optional.kind === "unparsable") {
       ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
-      return;
+      return false;
     }
     if (optional.kind === "empty") {
       ctx.ui.notify("Optional feedback is present but has no actionable suggestions to apply; apply any remaining items manually.", "info");
-      return;
+      return false;
     }
-    // Non-UI cannot ask, so stop with an actionable message.
-    if (!ctx.hasUI) {
-      ctx.ui.notify(`Last review reported no Findings, but ${optional.count} suggestions in Optional feedback. Rerun with UI to apply them.`, "info");
-      return;
+    // Non-UI cannot ask, so stop with an actionable message unless the
+    // stored scope already answers (a configured scope applies without UI
+    // either way: true includes the suggestions, false skips them).
+    if (effectiveScopeConfigured) {
+      if (!effectiveIncludeDefault) {
+        const skipped = optional.kind === "count" ? ` ${optional.count} optional suggestions skipped due to Findings-only scope.` : "";
+        ctx.ui.notify(`Last review reported no findings to fix.${skipped}`, "info");
+        return false;
+      }
+      fixOptionalOnly = true;
+    } else {
+      if (!ctx.hasUI) {
+        ctx.ui.notify(`Last review reported no Findings, but ${optional.count} suggestions in Optional feedback. Rerun with UI to apply them.`, "info");
+        return false;
+      }
+      const optionalChoice = await ctx.ui.select(`No Findings, ${optional.count} suggestions in Optional feedback. Apply them?`, [
+        "Apply suggestions",
+        "Stop",
+      ]);
+      if (optionalChoice !== "Apply suggestions") return false;
+      fixOptionalOnly = true;
     }
-    const optionalChoice = await ctx.ui.select(`No Findings, ${optional.count} suggestions in Optional feedback. Apply them?`, [
-      "Apply suggestions",
-      "Stop",
-    ]);
-    if (optionalChoice !== "Apply suggestions") return;
-    fixOptionalOnly = true;
   } else {
     // Findings and actionable Optional feedback coexist: let the user pick the fix scope, like the commit landing menu below.
     const optional = describePublishedReviewOptional(lastReport);
@@ -278,7 +370,12 @@ export async function runReviewFixMode(
       ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
     }
     if (optional.kind === "count" && optional.count > 0) {
-      if (!ctx.hasUI) {
+      if (effectiveScopeConfigured) {
+        fixIncludeOptional = effectiveIncludeDefault;
+        if (!effectiveIncludeDefault) {
+          ctx.ui.notify(`${optional.count} optional suggestions skipped due to Findings-only scope.`, "info");
+        }
+      } else if (!ctx.hasUI) {
         ctx.ui.notify(`${optional.count} optional suggestions skipped; rerun with UI for Findings + optional.`, "info");
       } else {
       const findingsOnlyOption = "Findings only";
@@ -287,7 +384,7 @@ export async function runReviewFixMode(
         findingsOnlyOption,
         findingsAndOptionalOption,
       ]);
-      if (scopeChoice === undefined) return;
+      if (scopeChoice === undefined) return false;
       fixIncludeOptional = scopeChoice === findingsAndOptionalOption;
       }
     }
@@ -311,12 +408,14 @@ export async function runReviewFixMode(
     );
   }
   let fixCommitPerFinding = false;
-  if (ctx.hasUI) {
+  if (effectiveLandingConfigured) {
+    fixCommitPerFinding = effectiveLanding === "per-fix-commit";
+  } else if (ctx.hasUI) {
     const fixCommitChoice = await ctx.ui.select("How should review fixes land?", [
       "Leave fixes unstaged",
       "Commit each fix as you go (one commit per fix)",
     ]);
-    if (fixCommitChoice === undefined) return;
+    if (fixCommitChoice === undefined) return false;
     fixCommitPerFinding = fixCommitChoice.startsWith("Commit each fix");
   }
   if (fixCommitPerFinding) {
@@ -325,11 +424,11 @@ export async function runReviewFixMode(
     const treeStatus = await readWorkingTreeStatus(fixRepoRoot);
     if (treeStatus === undefined) {
       ctx.ui.notify("Could not verify working tree; stash or commit unrelated changes before --fix with per-fix commits, or leave fixes unstaged.", "warning");
-      return;
+      return false;
     }
     if (treeStatus.trim().length > 0) {
       ctx.ui.notify("Working tree has unrelated changes; stash or commit them before --fix with per-fix commits, or leave fixes unstaged.", "warning");
-      return;
+      return false;
     }
   } else {
     // Unstaged fixes land on top of the working tree, so unrelated WIP in
@@ -367,13 +466,19 @@ export async function runReviewFixMode(
       ? "Review the result with plain `git diff` (unstaged leftovers) and `git log` (fix commits) before finishing."
       : "Review the unstaged result with plain `git diff` before finishing.",
   ].join("\n");
+  // True once pi.sendUserMessage returns without throwing or rejecting
+  // immediately: Pi's ExtensionAPI wrapper returns void (undefined) on real
+  // dispatches, so void must count as dispatched for --loop to proceed.
+  let fixDispatched = false;
   try {
     // SAFETY: the cast only probes for a thenable (`typeof dispatch?.then`) and never assumes one; a void return stays undefined.
     const dispatch = pi.sendUserMessage(fixMessage) as unknown as Promise<void> | undefined;
+    fixDispatched = true;
     if (typeof dispatch?.then === "function") {
       dispatch.catch((error) => {
         // A rejected dispatch starts no fix turn, so no settlement clears
         // the block; release it here instead of leaking it into later turns.
+        fixDispatched = false;
         onFixDispatch?.(false);
         ctx.ui.notify(`Review fix dispatch failed: ${error instanceof Error ? error.message : String(error)}`, "error");
       });
@@ -385,5 +490,15 @@ export async function runReviewFixMode(
     onFixDispatch?.(!fixCommitPerFinding);
   } catch (error) {
     ctx.ui.notify(`Unable to start review fixes: ${error instanceof Error ? error.message : String(error)}`, "error");
+    return false;
   }
+  // Drain already-queued microtasks and one macrotask so an immediate or
+  // timer-queued rejection lands in the catch above before the caller arms
+  // the loop on the returned flag. A rejection racing in later still flips
+  // only this dead local — but that means a turn genuinely started and then
+  // failed, which the loud catch above reports and whose missing settlement
+  // fails closed on the stuck-HEAD disarm instead of hanging.
+  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return fixDispatched;
 }

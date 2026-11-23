@@ -35,6 +35,7 @@ import {
   correctPublishedReportTodoCount,
   createReviewTodoState,
   finalizeReviewTodoState,
+  findPublishedReviewFindingsHeader,
   recordReviewTodoFailure,
   renderReviewTodo,
   restoreReviewTodoStateResult,
@@ -45,6 +46,7 @@ import {
   REVIEW_TODO_TOOL_NAME,
   REVIEW_AGENT_NAMES,
   isRecord,
+  isReviewAgentName,
   type ReviewAgentName,
   type ReviewTodoMode,
   type ReviewTodoState,
@@ -62,14 +64,20 @@ import {
   REVIEW_SUBAGENT_FAILURE_STATES,
   REVIEW_SUBAGENT_SUCCESS_STATES,
 } from "../../internal/review-fanout-validation.js";
-import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
+import { formatReviewCommandOption, formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
 import {
+  collectInvalidReviewFixEnvWarnings,
   currentReviewThinking,
+  findInvalidReviewFileFix,
   getReviewSettingsTrackingAsync,
   readReviewSettingsFile,
+  readReviewSettingsFileWithStatus,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
+  resolveReviewFixDefaults,
+  reviewTrackedFixWarning,
   reviewTrackedModelWarning,
+  REVIEW_SETTINGS_RELATIVE_PATH,
   type ReviewAgentTier,
 } from "../../internal/review-agent-settings.js";
 import {
@@ -82,15 +90,30 @@ import { ensureGitExcludeAsync, resolveRepoRootAsync } from "../../internal/revi
 import { ensureReviewModelSetup, formatReviewCurrentConfig, reviewRoutingNotice } from "../../internal/review-model-setup.js";
 import {
   assistantMessageText,
+  isTruncationIncompleteReview,
   runReviewFixMode,
+  shouldAutoFixAfterReview,
+  type ReviewFixModeOverrides,
 } from "../../internal/review-fix-mode.js";
 import { runReviewReviewerMode } from "../../internal/review-reviewer-mode.js";
 import {
   clearReviewPromptDispatchTimer,
   clearReviewTurnDiagnostics,
   createReviewLifecycleState,
+  disarmReviewLoop,
+  startReviewLoop,
+  type ReviewLoopState,
 } from "../../internal/review-lifecycle-state.js";
-import { createReviewDispatch } from "../../internal/review-dispatch.js";
+import {
+  asyncFanoutPollMs,
+  asyncFanoutWaitMs,
+  collectInvalidAsyncEnvWarnings,
+  findAsyncWorkflowCompletion,
+  hasReviewerFanoutStarted,
+  isReviewerFanoutOutstanding,
+  readAsyncWorkflowResults,
+} from "../../internal/review-async-adoption.js";
+import { createReviewDispatch, type AsyncFanoutPollAction } from "../../internal/review-dispatch.js";
 export {
   REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
   REVIEW_PROMPT_DISPATCH_TIMEOUT_MS,
@@ -481,12 +504,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       ? lifecycle.reviewTodoState
       : undefined;
 
-    if (mode === "full" && !fullReview && prNumber === undefined && previousCompleted?.scope) {
+    if (mode === "full" && !fullReview && previousCompleted?.scope) {
       const previousScope = previousCompleted.scope;
-      const currentIntent = { nits: lifecycle.reviewNitsEnabled, deep: lifecycle.reviewDeepEnabled, reviewer: lifecycle.reviewReviewerEnabled };
+      const currentIntent = {
+        nits: lifecycle.reviewNitsEnabled,
+        deep: lifecycle.reviewDeepEnabled,
+        reviewer: lifecycle.reviewReviewerEnabled,
+        ...(prNumber !== undefined ? { prNumber } : {}),
+      };
       // A prior run under different intent flags never satisfies a plain re-review.
       const intentMatches = reviewIntentMatches(previousCompleted.reviewIntent, currentIntent);
-      if (intentMatches && reviewScopeIdentity(previousScope) === reviewScopeIdentity(scope)) {
+      if (prNumber === undefined && intentMatches && reviewScopeIdentity(previousScope) === reviewScopeIdentity(scope)) {
         const findingsCount = previousCompleted.findingsCount;
         // The skip return bypasses the prompt's stale-baseline warning, so
         // carry it here instead of reporting a clean skip on a stale base.
@@ -704,6 +732,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const releaseReviewTodo = () => {
+    // Loop state survives release across rounds; the agent_settled chain
+    // rule disarms explicitly on zero findings, incomplete coverage,
+    // stuck HEAD, or budget out.
     const finishedState = lifecycle.reviewTodoState;
     pruneStaleReviewAgentDirectories(finishedState);
     removeFinishedReviewAgentDirectory(finishedState);
@@ -907,6 +938,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         ...finalizeReviewTodoState(state),
         ...(findingsCount !== undefined ? { findingsCount } : {}),
       };
+    // Incomplete terminal state ends any active loop; a complete state
+    // preserves it for the agent_settled chain rule (zero findings
+    // disarms there).
+    if (finalState.outcome !== "complete") disarmReviewLoop(lifecycle);
     const persistence = setReviewTodoState(ctx, finalState, {
       operation: "the final review state",
       finalize: true,
@@ -919,6 +954,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       // Keep lifecycle.pendingReviewTodoPersistence.state as the intended durable
       // terminal result, but show a terminal incomplete fallback until it can
       // be persisted successfully.
+      disarmReviewLoop(lifecycle);
       updateReviewTodoStateInMemory(ctx, fallbackState);
       releaseReviewTodo();
       return false;
@@ -942,6 +978,113 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         ? `Review turn failed: ${diagnostics.join("; ")}`
         : "Review turn failed with a terminal agent error.";
     finishReviewTodo(ctx, diagnostic);
+  };
+
+  // Adopt a detached fan-out whose completion landed in the branch as a
+  // background notify instead of a tool_result. Returns true when usable
+  // results were adopted and the review can continue.
+  const adoptAsyncWorkflowCompletion = (ctx: ExtensionContext): boolean => {
+    const state = lifecycle.reviewTodoState;
+    if (!lifecycle.reviewTurnActive || !state?.active || !state.scope) return false;
+    if (lifecycle.reviewValidatedForegroundFanout) return false;
+    const generation = reviewGenerationForState(state);
+    const runtimeAgents = reviewGenerationRuntimeAgents(generation);
+    if (!generation || !runtimeAgents) return false;
+    const expectedKeys = expectedReviewReviewerKeys(state);
+    if (!isReviewerFanoutOutstanding(state, expectedKeys)) return false;
+    const expectedRuntimeAgents = Object.fromEntries(
+      expectedKeys
+        .map((key) => [key, runtimeAgents[key]] as const)
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0),
+    );
+    if (Object.keys(expectedRuntimeAgents).length !== expectedKeys.length) return false;
+    const completion = findAsyncWorkflowCompletion(ctx.sessionManager.getBranch(), expectedRuntimeAgents);
+    if (!completion) return false;
+    // Keep the first read error per artifact: the downstream failure note
+    // only says "missing or empty", which hides ENOENT vs EACCES vs
+    // transient I/O when debugging a detached delivery.
+    const readErrors: string[] = [];
+    const results = readAsyncWorkflowResults(completion, (path) => {
+      try {
+        return readFileSync(path, "utf8");
+      } catch (error) {
+        readErrors.push(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+        return undefined;
+      }
+    });
+    if (readErrors.length > 0) {
+      ctx.ui.notify(`Background reviewer artifact read failed for ${readErrors.join("; ")}.`, "warning");
+    }
+    const details = { mode: "workflow", results };
+    lifecycle.reviewFailedSubagentResults = mergeReviewSubagentResultFailures(
+      lifecycle.reviewFailedSubagentResults,
+      reviewSubagentResultFailures(details, expectedKeys),
+    );
+    // An adopted result supersedes a transient malformed result from an
+    // earlier attempt. Do not leave the old diagnostic sticky.
+    lifecycle.reviewSubagentResultDiagnostic = formatReviewSubagentResultFailureDiagnostic(details, expectedKeys);
+    // Failed background runs never count as usable: fail closed so the
+    // recorded failure diagnostic and retry path surface instead of
+    // completing on missing evidence.
+    if (!results.every((result) => result.ok)) return false;
+    lifecycle.reviewWorkflowRetryEligible = false;
+    lifecycle.reviewValidatedForegroundFanout = true;
+    lifecycle.reviewConcurrentSubagentDiagnostic = undefined;
+    lifecycle.reviewToolFailureDiagnostic = undefined;
+    lifecycle.reviewUnsupportedAsyncDiagnostic = undefined;
+    ctx.ui.notify("Adopted the background reviewer fan-out result; continuing the review.", "info");
+    return true;
+  };
+
+  // Bounded wait for a detached fan-out: adopt its completion, keep
+  // waiting while started reviewers are still running, or let settlement
+  // proceed (fail-closed with a timeout note) once the budget is spent.
+  // Waiting applies only while no fan-out signal has arrived yet and at
+  // least one reviewer started; untouched rows mean nothing was
+  // dispatched, so settlement keeps its fail-closed behavior. A received
+  // result keeps the existing retry and fail-closed paths untouched.
+  const pollAsyncFanout = (ctx: ExtensionContext): AsyncFanoutPollAction => {
+    const state = lifecycle.reviewTodoState;
+    if (lifecycle.reviewTurnActive && lifecycle.reviewAsyncAwaitingReport) {
+      const startedAt = state?.startedAt ?? Date.now();
+      if (Date.now() - startedAt > asyncFanoutWaitMs()) {
+        const invalidAsyncEnv = collectInvalidAsyncEnvWarnings(process.env);
+        lifecycle.reviewToolFailureDiagnostic =
+          `Background reviewer fan-out was adopted, but no review report was published within ${Math.max(1, Math.round(asyncFanoutWaitMs() / 60000))} minutes; rerun the review.${invalidAsyncEnv.length > 0 ? ` ${invalidAsyncEnv.join(" ")}` : ""}`;
+        return "proceed";
+      }
+      return "waiting";
+    }
+    if (!lifecycle.reviewTurnActive || lifecycle.reviewValidatedForegroundFanout) return "proceed";
+    if (
+      lifecycle.reviewFailedSubagentResults.length > 0
+      || lifecycle.reviewSubagentResultDiagnostic !== undefined
+      || lifecycle.reviewToolFailureDiagnostic !== undefined
+      || lifecycle.reviewConcurrentSubagentDiagnostic !== undefined
+      || lifecycle.reviewUnsupportedAsyncDiagnostic !== undefined
+      || lifecycle.reviewWorkflowRetryEligible
+    ) return "proceed";
+    const expectedKeys = expectedReviewReviewerKeys(state);
+    if (!isReviewerFanoutOutstanding(state, expectedKeys) || !hasReviewerFanoutStarted(state, expectedKeys)) return "proceed";
+    if (adoptAsyncWorkflowCompletion(ctx)) return "adopted";
+    // Adoption may have seen a terminal background completion with failed or
+    // missing outputs and recorded diagnostics above: proceed immediately so a
+    // clean-stop turn records blocked reviewer rows instead of arming a timer
+    // that escalates into a terminal agent failure on the next tick.
+    if (
+      lifecycle.reviewFailedSubagentResults.length > 0
+      || lifecycle.reviewSubagentResultDiagnostic !== undefined
+    ) return "proceed";
+    const startedAt = state?.startedAt ?? Date.now();
+    if (Date.now() - startedAt > asyncFanoutWaitMs()) {
+      // A typo here looks like a hang, so point at it instead of leaving
+      // the generic timeout note as the only clue.
+      const invalidAsyncEnv = collectInvalidAsyncEnvWarnings(process.env);
+      lifecycle.reviewToolFailureDiagnostic =
+        `Background reviewer fan-out did not complete within ${Math.max(1, Math.round(asyncFanoutWaitMs() / 60000))} minutes; rerun the review.${invalidAsyncEnv.length > 0 ? ` ${invalidAsyncEnv.join(" ")}` : ""}`;
+      return "proceed";
+    }
+    return "waiting";
   };
 
   const restoreReviewSession = (ctx: ExtensionContext) => {
@@ -977,6 +1120,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       return;
     }
     const wasActive = state.active;
+    // Session restore interrupts an active review-phase loop round; the
+    // fix-wait phase holds an inactive checklist, so it rides out a
+    // restore and is disarmed by navigation, shutdown, or a new command.
+    if (wasActive) disarmReviewLoop(lifecycle);
     const interruptionDiagnostic = wasActive
       ? "This code review was interrupted by session restoration or navigation; rerun /code-review."
       : undefined;
@@ -984,7 +1131,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (interruptionDiagnostic) {
       state = markReviewIncomplete(state, interruptReviewDiagnostic(interruptionDiagnostic));
     }
-    if (corruptionDiagnostic) state = markReviewIncomplete(state, corruptionDiagnostic);
+    if (corruptionDiagnostic) {
+      disarmReviewLoop(lifecycle);
+      state = markReviewIncomplete(state, corruptionDiagnostic);
+    }
 
     updateReviewTodoStateInMemory(ctx, state);
 
@@ -1011,6 +1161,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     generationForState: (state) => reviewGenerationForState(state),
     persistTodoState: (ctx, state, options) => setReviewTodoState(ctx, state, options),
     sendUserMessage: (message) => pi.sendUserMessage(message),
+    asyncFanout: {
+      poll: (ctx) => pollAsyncFanout(ctx),
+      pollMs: () => asyncFanoutPollMs(),
+    },
   });
 
   pi.registerTool({
@@ -1093,6 +1247,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   pi.on("session_before_tree", async (_event, ctx) => {
     lifecycle.reviewTurnActive = false;
     lifecycle.reviewFixCommitBlockActive = false;
+    // Navigation interrupts any loop round, including a fix turn with no
+    // active checklist; finishReviewTodo below also disarms via incomplete.
+    disarmReviewLoop(lifecycle);
     // Resolve any failed append before the session leaf changes. Restoration
     // can leave a terminal state inactive in memory while its append is still
     // pending, so the active flag alone is not a navigation barrier.
@@ -1201,11 +1358,18 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         failedSubagentResults,
       );
     }
-    if (hasExplicitAsyncMode) {
+    // A detached delivery still counts when it carries the complete mapped
+    // fan-out; only incomplete async results stay unsupported.
+    const workflowResults = hasWorkflowResults && Array.isArray(details.results) ? details.results : undefined;
+    const asyncResultsCoverFanout = workflowResults !== undefined
+      && expectedReviewReviewerKeys(lifecycle.reviewTodoState).every((key) =>
+        workflowResults.some((result: unknown) => isRecord(result) && (result.key === key || result.workflowKey === key)),
+      );
+    if (hasExplicitAsyncMode && !asyncResultsCoverFanout) {
       lifecycle.reviewUnsupportedAsyncDiagnostic = "Detached reviewer runs are unsupported; rerun the review with foreground reviewer calls (async: false).";
     }
     if (!event.isError) {
-      if (hasExplicitAsyncMode) return;
+      if (hasExplicitAsyncMode && !asyncResultsCoverFanout) return;
 
       const validation = validateReviewSubagentFanout(
         input,
@@ -1245,6 +1409,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
   pi.on("agent_end", async (event, ctx) => {
     if (!lifecycle.reviewTurnActive) return;
+    lifecycle.reviewAsyncAwaitingReport = false;
 
     const messages: unknown[] = Array.isArray(event.messages) ? [...event.messages] : [];
     const lastAssistantMessage = [...messages].reverse().find((message) => isRecord(message) && message.role === "assistant");
@@ -1285,13 +1450,284 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     lifecycle.reviewTodoState = correctPublishedReportTodoCount(lifecycle.reviewTodoState, assistantMessageText(message)).state;
   };
 
+  // Loop re-review for a settled fix turn, extracted from the agent_settled
+  // handler so the settlement flow stays readable. Every failure exit disarms
+  // the loop with its own stop message; the stale-entry guard below returns
+  // quietly to preserve a prior disarm.
+  const runLoopReReview = async (ctx: ExtensionContext, loopAtEntry: ReviewLoopState): Promise<void> => {
+    const completed = lifecycle.reviewTodoState;
+    if (!completed?.scope) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Review state has no scope; --loop stopped.", "warning");
+      return;
+    }
+    let loopRepoRoot: string | undefined = completed.scope.repoRoot;
+    try {
+      if (!loopRepoRoot) loopRepoRoot = await resolveRepoRootAsync(ctx.cwd);
+    } catch (error) {
+      if (lifecycle.reviewLoopState !== loopAtEntry) return;
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify(`Unable to resolve repository for loop re-review (${error instanceof Error ? error.message : String(error)}); --loop stopped.`, "warning");
+      return;
+    }
+    if (lifecycle.reviewLoopState !== loopAtEntry) return;
+    if (!loopRepoRoot) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Unable to resolve repository for loop re-review; --loop stopped.", "warning");
+      return;
+    }
+    let currentHead: string | undefined;
+    let loopHeadError: string | undefined;
+    try {
+      const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: loopRepoRoot, encoding: "utf8", timeout: 15_000 });
+      currentHead = stdout.trim() || undefined;
+    } catch (error) {
+      currentHead = undefined;
+      loopHeadError = error instanceof Error ? error.message : String(error);
+    }
+    if (lifecycle.reviewLoopState !== loopAtEntry) return;
+    if (!currentHead) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify(`Could not verify HEAD for loop re-review${loopHeadError ? ` (${loopHeadError})` : ""}; --loop stopped.`, "warning");
+      return;
+    }
+    if (currentHead === completed.scope.headSha) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Fixes not applied (HEAD unchanged since last review); --loop stopped.", "warning");
+      return;
+    }
+    if (loopAtEntry.remaining <= 1) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify(`--loop budget exhausted after ${loopAtEntry.maxRounds} rounds; stopping.`, "warning");
+      return;
+    }
+    // releaseReviewTodo clears intent flags after each round; restore the
+    // original intent from the completed state so the re-review matches
+    // round 1 (single-lens loops re-run the lens fresh; full-mode
+    // incremental scope resolution is free inside prepareReview).
+    const loopIntent = completed.reviewIntent;
+    lifecycle.reviewNitsEnabled = loopIntent?.nits ?? false;
+    lifecycle.reviewDeepEnabled = loopIntent?.deep ?? false;
+    lifecycle.reviewReviewerEnabled = loopIntent?.reviewer ?? false;
+    lifecycle.reviewNoAutoFix = false;
+    const loopMode = completed.mode;
+    let loopAgent: ReviewAgentName | undefined;
+    if (completed.mode === "single") {
+      // A corrupt or legacy persisted checklist could carry an arbitrary
+      // agent string: fail fast with an explicit disarm instead of failing
+      // later inside prepareReview.
+      if (!isReviewAgentName(completed.agent)) {
+        disarmReviewLoop(lifecycle);
+        ctx.ui.notify(`Loop re-review has an unrecognized review agent (${String(completed.agent)}); --loop stopped.`, "warning");
+        return;
+      }
+      loopAgent = completed.agent;
+    }
+    const loopPr = loopIntent?.prNumber;
+    let loopPrepared: PreparedReview;
+    try {
+      loopPrepared = await prepareReview(ctx, loopMode, loopAgent, false, loopPr, undefined);
+    } catch (error) {
+      if (lifecycle.reviewLoopState !== loopAtEntry) return;
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify(`Unable to prepare loop re-review: ${error instanceof Error ? error.message : String(error)}`, "error");
+      return;
+    }
+    // A disarm during the awaits above (navigation, shutdown, restore, or
+    // terminal failure) must stick before beginReviewTodo persists an active
+    // checklist and activates review tools, otherwise the session stays wedged.
+    if (lifecycle.reviewLoopState !== loopAtEntry) {
+      if (loopPrepared.kind === "review") removeFinishedReviewAgentDirectory(loopPrepared.state);
+      if (!lifecycle.reviewTodoState?.active && !lifecycle.reviewTurnActive && !lifecycle.pendingReviewPrompt) {
+        lifecycle.activeReviewScope = undefined;
+        lifecycle.reviewNitsEnabled = false;
+        lifecycle.reviewDeepEnabled = false;
+        lifecycle.reviewReviewerEnabled = false;
+        lifecycle.reviewNoAutoFix = false;
+      }
+      return;
+    }
+    if (loopPrepared.kind === "skip") {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify(loopPrepared.message, "info");
+      return;
+    }
+    try {
+      beginReviewTodo(ctx, loopPrepared.state);
+    } catch (error) {
+      lifecycle.reviewScopeGuardActive = false;
+      lifecycle.activeReviewScope = undefined;
+      disarmReviewLoop(lifecycle);
+      restoreReviewTools();
+      ctx.ui.notify(`Unable to start loop re-review: ${error instanceof Error ? error.message : String(error)}`, "error");
+      return;
+    }
+    const loopGeneration = reviewGenerationForState(loopPrepared.state);
+    if (!loopGeneration) {
+      disarmReviewLoop(lifecycle);
+      finishReviewAfterTerminalFailure(ctx, "review generation identity was unavailable");
+      return;
+    }
+    lifecycle.pendingReviewPrompt = {
+      generation: loopGeneration,
+      inputObserved: false,
+      candidateInvalidated: false,
+    };
+    lifecycle.reviewLoopState = { remaining: loopAtEntry.remaining - 1, maxRounds: loopAtEntry.maxRounds, phase: "review" };
+    try {
+      // SAFETY: the cast only probes for a thenable and never assumes one; a void return stays undefined.
+      const dispatch = pi.sendUserMessage(loopPrepared.message) as unknown as Promise<void> | undefined;
+      reviewDispatch.scheduleReviewPromptDispatchTimeout(ctx, loopGeneration);
+      if (typeof dispatch?.then === "function") {
+        reviewDispatch.observeReviewPromptDispatch(ctx, loopGeneration, dispatch);
+      }
+    } catch (error) {
+      lifecycle.pendingReviewPrompt = undefined;
+      lifecycle.reviewTurnActive = false;
+      disarmReviewLoop(lifecycle);
+      finishReviewAfterTerminalFailure(ctx, `review prompt dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  // Settlement auto-fix, extracted from the agent_settled handler. Returns
+  // whether the fix prompt was dispatched: runReviewFixMode returns false on
+  // quiet early returns, synchronous throws, or immediate rejections, so the
+  // loop chain rule arms awaiting-fix only when a fix turn was sent.
+  const maybeRunAutoFixAfterReview = async (
+    ctx: ExtensionContext,
+    completedState: ReviewTodoState | undefined,
+    isLoopAutoFix: boolean,
+    effectiveSkipAutoFix: boolean,
+    loopAtEntry?: ReviewLoopState,
+  ): Promise<boolean> => {
+    let autoFixDispatched = false;
+    if (completedState && !completedState.active && completedState.outcome === "complete" && completedState.scope) {
+      let autoRepoRoot: string | undefined;
+      let autoDefaults: { autoFix: boolean; includeOptional?: boolean } | undefined;
+      let autoOverrides: ReviewFixModeOverrides | undefined;
+      try {
+        autoRepoRoot = completedState.scope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
+        if (autoRepoRoot) {
+          const autoStatus = readReviewSettingsFileWithStatus(autoRepoRoot);
+          const autoFile = autoStatus.file;
+          const autoTracking = await getReviewSettingsTrackingAsync(autoRepoRoot);
+          autoDefaults = resolveReviewFixDefaults(process.env, autoFile, autoTracking);
+          autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking };
+          if (isLoopAutoFix) {
+            autoDefaults = { ...autoDefaults, autoFix: true };
+            // Force the scope answer too (env, then file, then safe
+            // default), the same way landing is forced: an unconfigured
+            // scope would otherwise prompt with UI or diverge headless.
+            autoOverrides = { ...autoOverrides, cli: { ...autoOverrides.cli, landing: "per-fix-commit", includeOptional: autoDefaults.includeOptional } };
+          }
+          // Raw disk problems surface here on every path: gate-true
+          // dispatches with a normalized snapshot that can no longer see
+          // them, so fix mode cannot warn once for these.
+          if (autoStatus.status === "unreadable") {
+            ctx.ui.notify(`Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); falling back to safe defaults until fixed.`, "warning");
+          } else {
+            const invalidFix = findInvalidReviewFileFix(autoRepoRoot);
+            if (invalidFix.length > 0) {
+              ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
+            }
+          }
+          // Gate-false path never runs fix mode, so surface remaining bad fix config here.
+          // Gate-true path lets fix mode warn once when it dispatches.
+          if (!shouldAutoFixAfterReview(completedState, autoDefaults, effectiveSkipAutoFix)) {
+            const trackedWarning = reviewTrackedFixWarning(autoTracking, autoFile);
+            if (trackedWarning) ctx.ui.notify(trackedWarning, "warning");
+            for (const warning of collectInvalidReviewFixEnvWarnings(process.env)) {
+              ctx.ui.notify(warning, "warning");
+            }
+          }
+        } else {
+          ctx.ui.notify("Auto-fix skipped: could not resolve repository root; run /code-review --fix manually.", "warning");
+        }
+      } catch (error) {
+        // Best-effort: a failed auto-fix resolve never breaks the review.
+        ctx.ui.notify(`Auto-fix settings resolve failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
+      }
+      if (isLoopAutoFix && lifecycle.reviewLoopState !== loopAtEntry) return false;
+      if (autoRepoRoot && autoDefaults && shouldAutoFixAfterReview(completedState, autoDefaults, effectiveSkipAutoFix)) {
+        try {
+          autoFixDispatched = await runReviewFixMode(pi, ctx, completedState, (unstaged) => {
+            lifecycle.reviewFixCommitBlockActive = unstaged;
+          }, autoOverrides);
+        } catch (error) {
+          ctx.ui.notify(`Auto-fix failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
+        }
+      }
+    }
+    return autoFixDispatched;
+  };
+
+  // Loop stop check before dispatching auto-fix so a clean or truncated
+  // review never dispatches an unreviewed optional-fix turn before stopping.
+  const canContinueLoopToAutoFix = (ctx: ExtensionContext, loopCompleted: ReviewTodoState | undefined): boolean => {
+    if (!loopCompleted || loopCompleted.active || loopCompleted.outcome !== "complete") {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Review ended with incomplete coverage; --loop stopped.", "warning");
+      return false;
+    }
+    if (isTruncationIncompleteReview(loopCompleted)) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Review has incomplete diff coverage; --loop stopped.", "warning");
+      return false;
+    }
+    const loopFindings = loopCompleted.findingsCount ?? reviewFindingsCount(loopCompleted);
+    if (loopFindings === 0) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Review clean; --loop finished with no findings.", "info");
+      return false;
+    }
+    return true;
+  };
+
+  // Loop chain rule after auto-fix attempts for a review-settled turn.
+  // Identity-check against loopAtEntry so a mid-await disarm or new --loop
+  // never gets falsely stopped, resurrected, or overwritten.
+  const applyLoopChainRule = (ctx: ExtensionContext, loopAtEntry: ReviewLoopState | undefined, autoFixDispatched: boolean): void => {
+    if (loopAtEntry?.phase !== "review") return;
+    if (lifecycle.reviewLoopState !== loopAtEntry) return;
+    if (autoFixDispatched) {
+      lifecycle.reviewLoopState = { ...loopAtEntry, phase: "awaiting-fix" };
+    } else {
+      // The fix turn never started (refused, cancelled, or resolve
+      // failure), so no fix settlement will arrive: stop loudly
+      // instead of leaving a stale armed loop.
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Auto-fix did not dispatch; --loop stopped.", "warning");
+    }
+  };
+
   pi.on("agent_settled", async (_event, ctx) => {
     // An unstaged fix turn ends here; its commit block must not leak into later turns.
     lifecycle.reviewFixCommitBlockActive = false;
-    if (!lifecycle.reviewTurnActive) return;
+    const loopAtEntry = lifecycle.reviewLoopState;
+    if (!lifecycle.reviewTurnActive) {
+      if (loopAtEntry?.phase === "awaiting-fix") {
+        await runLoopReReview(ctx, loopAtEntry);
+      }
+      return;
+    }
 
     if (lifecycle.reviewAgentEndFailed) {
       reviewDispatch.clearSettlementTimer();
+      // A detached fan-out may still deliver: adopt its completion or wait
+      // bounded instead of failing closed while reviewers are running.
+      const asyncAction = pollAsyncFanout(ctx);
+      if (asyncAction === "adopted") {
+        // Wait bounded for the follow-up report turn so an adopted fan-out
+        // whose report turn never arrives still fails closed on the budget.
+        lifecycle.reviewAsyncAwaitingReport = true;
+        lifecycle.reviewAgentEndFailureDiagnostic = undefined;
+        reviewDispatch.scheduleReviewAgentEndSettlement(ctx);
+        return;
+      }
+      if (asyncAction === "waiting") {
+        reviewDispatch.scheduleReviewAgentEndSettlement(ctx);
+        return;
+      }
       lifecycle.reviewAgentEndFailed = false;
       lifecycle.reviewTurnActive = false;
       finishReviewAfterTerminalFailure(ctx);
@@ -1302,6 +1738,28 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
     const lastAssistantMessage = lifecycle.reviewAgentEndLastAssistantMessage;
     lifecycle.reviewAgentEndFailureDiagnostic = undefined;
+    if (!lifecycle.reviewValidatedForegroundFanout) {
+      const asyncAction = pollAsyncFanout(ctx);
+      if (asyncAction === "adopted") {
+        // Finish now only when this message already publishes the report;
+        // otherwise wait for the report turn with a bounded revisit so an
+        // adopted-but-reportless turn still fails closed on the budget.
+        const text = assistantMessageText(lastAssistantMessage);
+        if (!text || !findPublishedReviewFindingsHeader(text)) {
+          lifecycle.reviewAsyncAwaitingReport = true;
+          lifecycle.reviewAgentEndFailed = true;
+          reviewDispatch.scheduleReviewAgentEndSettlement(ctx);
+          return;
+        }
+      } else if (asyncAction === "waiting") {
+        // Same bounded wait as the failed path: without a re-poll timer
+        // the open turn would never be revisited if no further agent
+        // event arrives, instead of failing closed on the fan-out budget.
+        lifecycle.reviewAgentEndFailed = true;
+        reviewDispatch.scheduleReviewAgentEndSettlement(ctx);
+        return;
+      }
+    }
     if (reviewDispatch.retryReviewWorkflow(ctx)) return;
     completePublishedReportTodo(lifecycle.reviewAgentEndLastAssistantMessage);
 
@@ -1313,10 +1771,31 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       lastAssistantMessage.stopReason = "error";
       lastAssistantMessage.errorMessage = "Review checklist persistence failed; review completion was not recorded.";
     }
+    if (finished) {
+      // Auto-fix once when configured: a completed review with autoFix
+      // applies fixes without a second --fix. --no-auto-fix skips once.
+      // --loop forces autoFix on with per-fix-commit landing and a pinned
+      // scope (CLI overrides, never persisted) so every round advances
+      // HEAD for the free re-review without prompting.
+      const completedState = lifecycle.reviewTodoState;
+      const skipAutoFix = lifecycle.reviewNoAutoFix;
+      lifecycle.reviewNoAutoFix = false;
+      // Snapshot at settlement entry: review-settled turns run the forced
+      // loop auto-fix, fix-settled turns (reviewTurnActive false) re-review.
+      const isLoopAutoFix = loopAtEntry?.phase === "review";
+      if (isLoopAutoFix && !canContinueLoopToAutoFix(ctx, completedState)) {
+        return;
+      }
+      const effectiveSkipAutoFix = isLoopAutoFix ? false : skipAutoFix;
+      const autoFixDispatched = await maybeRunAutoFixAfterReview(ctx, completedState, isLoopAutoFix, effectiveSkipAutoFix, loopAtEntry);
+      applyLoopChainRule(ctx, loopAtEntry, autoFixDispatched);
+    }
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
     lifecycle.reviewFixCommitBlockActive = false;
+    // Shutdown ends any loop round, including a fix turn with no active checklist.
+    disarmReviewLoop(lifecycle);
     if (lifecycle.reviewTodoState?.active) {
       lifecycle.reviewTurnActive = false;
       const finished = finishReviewTodo(ctx, interruptReviewDiagnostic("Review was interrupted by session shutdown; rerun /code-review."));
@@ -1335,7 +1814,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "Staged, unstaged, and untracked files are not reviewed.",
     "",
     "Options:",
-    "  (none)         Full review with all seven lenses",
+    formatReviewCommandOption("(none)", "Full review with all seven lenses"),
     ...formatReviewCommandOptions(),
     "",
     "Agents:",
@@ -1348,6 +1827,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "  /code-review --pr 123",
     "  /code-review --reviewer",
     "  /code-review --fix",
+    "",
+    "Loop until clean (in-process, max 3 rounds):",
+    "  /code-review --loop",
+    "",
+    "Loop across sessions (bash, each run independent; auto-fix commits inside):",
+    "  export PI_REVIEW_FIX_AUTO=1 PI_REVIEW_FIX_LANDING=per-fix-commit PI_REVIEW_FIX_SCOPE=findings-optional",
+    "  for i in 1 2 3 4 5; do pi --print \"/code-review\" > /tmp/review.txt",
+    "    grep -q \"No issues found\" /tmp/review.txt && break",
+    "    grep -qi \"incomplete\\|truncated\" /tmp/review.txt && break; done",
   ].join("\n");
 
   pi.registerCommand("code-review", {
@@ -1364,7 +1852,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, prNumber, mode, agent } = parsed;
+        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixScope, fixLanding, noAutoFix, prNumber, mode, agent } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1413,11 +1901,19 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         lifecycle.reviewNitsEnabled = nitsReview;
         lifecycle.reviewDeepEnabled = deepReview;
         lifecycle.reviewReviewerEnabled = reviewerReview;
+        lifecycle.reviewNoAutoFix = fixReview ? false : noAutoFix;
+        // Clear any prior loop at command entry; a valid --loop arms only
+        // once preparation succeeds so doomed runs stay quiet and disarmed.
+        disarmReviewLoop(lifecycle);
 
         if (fixReview) {
+          // CLI overrides win once over env/file and are not persisted.
+          const cli: { includeOptional?: boolean; landing?: "unstaged" | "per-fix-commit" } = {};
+          if (fixScope !== undefined) cli.includeOptional = fixScope === "findings-optional";
+          if (fixLanding !== undefined) cli.landing = fixLanding;
           await runReviewFixMode(pi, ctx, lifecycle.reviewTodoState, (unstaged) => {
             lifecycle.reviewFixCommitBlockActive = unstaged;
-          });
+          }, Object.keys(cli).length > 0 ? { cli } : undefined);
           return;
         }
 
@@ -1448,6 +1944,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
         if (setupRepoRoot === undefined) {
           ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "error");
+          disarmReviewLoop(lifecycle);
           return;
         }
         const setupThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
@@ -1468,10 +1965,12 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         // authoritatively for the full scope.
         if (detachedHead) {
           ctx.ui.notify("Cannot review a detached HEAD; check out a topic branch first.", "error");
+          disarmReviewLoop(lifecycle);
           return;
         }
         if (setupBranch === "main") {
           ctx.ui.notify("Cannot review the local main branch; check out a topic branch first.", "error");
+          disarmReviewLoop(lifecycle);
           return;
         }
         try {
@@ -1479,6 +1978,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           // Anything else defers to prepareReview for the authoritative report.
           await execFileAsync("git", ["diff", "--quiet", "main...HEAD"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 });
           ctx.ui.notify("Cannot start code review because the committed main...HEAD diff is empty.", "error");
+          disarmReviewLoop(lifecycle);
           return;
         } catch (error) {
           // Exit 1 means differences exist, so the review proceeds. Any
@@ -1505,6 +2005,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         } catch (error) {
           lifecycle.reviewScopeGuardActive = false;
           lifecycle.activeReviewScope = undefined;
+          disarmReviewLoop(lifecycle);
           ctx.ui.notify(
             `Unable to prepare code review: ${error instanceof Error ? error.message : String(error)}`,
             "error",
@@ -1513,18 +2014,28 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
 
         if (preparedReview.kind === "skip") {
+          disarmReviewLoop(lifecycle);
           ctx.ui.notify(preparedReview.message, "info");
           return;
         }
-        // Notify routing only once preparation succeeded so doomed runs
-        // (empty diff, main branch, detached HEAD) show just the error.
+        // Notify routing and arm --loop only once preparation succeeded so
+        // doomed runs (empty diff, main branch, detached HEAD) show just the error.
+        if (loopReview) {
+          startReviewLoop(lifecycle);
+          ctx.ui.notify("--loop forces auto-fix with per-fix commits and a pinned scope for loop duration.", "info");
+        }
         ctx.ui.notify(await reviewRoutingNotice(setupRepoRoot, setupThinking), "info");
+        // Invalid async tuning otherwise surfaces only as a hang-then-timeout.
+        for (const warning of collectInvalidAsyncEnvWarnings(process.env)) {
+          ctx.ui.notify(warning, "warning");
+        }
 
         try {
           beginReviewTodo(ctx, preparedReview.state);
         } catch (error) {
           lifecycle.reviewScopeGuardActive = false;
           lifecycle.activeReviewScope = undefined;
+          disarmReviewLoop(lifecycle);
           restoreReviewTools();
           ctx.ui.notify(
             `Unable to start code review: ${error instanceof Error ? error.message : String(error)}`,
@@ -1535,6 +2046,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
         const generation = reviewGenerationForState(preparedReview.state);
         if (!generation) {
+          disarmReviewLoop(lifecycle);
           finishReviewAfterTerminalFailure(ctx, "review generation identity was unavailable");
           return;
         }

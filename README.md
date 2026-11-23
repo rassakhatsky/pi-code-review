@@ -111,6 +111,7 @@ pi install git:github.com/rassakhatsky/pi-code-review
 /code-review --full
 /code-review --nits
 /code-review --reviewer
+/code-review --loop
 /code-review --fix
 /code-review --pr 123
 /code-review --help
@@ -126,13 +127,38 @@ pi install git:github.com/rassakhatsky/pi-code-review
 
 `--reviewer` appends a `## Comments for the author` section after the standard report: one compact per-issue comment (`#### path/file.ext:Lstart` header, what is wrong, a `Check:` verification step, and a `Fix:` line only when the fix is self-contained and near-certain). Applies to `issue`/`todo` findings only; omitted when there are no findings. Combinable with `--quick`, `--deep`, `--full`, `--nits`, `--pr`, and `--only`; cannot be combined with `--fix`. Run bare `/code-review --reviewer` after a completed or non-truncation incomplete review with a published report to generate that section from the last report without re-running the reviewers (HEAD and local main must be unchanged, Findings non-empty, no existing Comments section); zero Findings or an existing Comments section reports nothing to do, while a missing report, moved HEAD/main, unusable count, truncation-incomplete coverage, non-git working tree, or unverifiable HEAD/main runs a full review with comments enabled.
 
-`--fix` asks upfront how fixes should land (`Leave fixes unstaged` or `Commit each fix as you go (one commit per fix)`), then applies each validated fix from the last completed or incomplete review with a published report (suggestion blocks plus the concrete fix directions under Findings) to the working tree and verifies without `review_diff` (targeted checks such as `bun run typecheck` when available). When committing, it commits each Finding as it fixes it (finding subject as message, a shared hunk grouped under the blocking finding's subject, non-Finding edits left unstaged), re-runs targeted checks after each per-Finding commit so every commit is green on its own, and reports each SHA and message. It runs alone after a completed or incomplete review and cannot be combined with other flags; when Findings is zero it offers to apply Optional-feedback suggestions when present (UI only — headless reports to rerun with UI), and stops with a no-findings message when none exist. When Findings and actionable Optional-feedback suggestions coexist, it first asks what fixes should cover (`Findings only` or `Findings + optional (N suggestions)`), then how fixes should land; the combined scope applies Optional-feedback suggestions/nitpicks alongside Findings (each item committed per-item when the commit option is picked). A review counts as complete for `--fix` when the model closes the `report` checklist row or when its final message is the structured report, so a missed checklist update does not block `--fix`. `--fix` re-derives the findings count from that report text and ignores a mismatched checklist count. Reviews that ended `incomplete` with truncated `review_diff` coverage are refused; rerun `/code-review` with full coverage first. Unstaged fixes run with `git commit` blocked for the fix turn, so the fixer cannot commit unexpectedly; per-fix-commit runs allow commits.
+`--fix` applies each validated fix from the last completed or incomplete review with a published report (suggestion blocks plus the concrete fix directions under Findings) to the working tree and verifies without `review_diff` (targeted checks such as `bun run typecheck` when available). When committing, it commits each Finding as it fixes it (finding subject as message, a shared hunk grouped under the blocking finding's subject, non-Finding edits left unstaged), re-runs targeted checks after each per-Finding commit so every commit is green on its own, and reports each SHA and message. It runs alone after a completed or incomplete review and cannot be combined with review flags (`--quick`, `--deep`, `--full`, `--nits`, `--reviewer`, `--config`, `--only`, `--pr`); when Findings is zero and scope is unconfigured it offers to apply Optional-feedback suggestions when present (UI asks — headless reports to rerun with UI); when scope is configured to findings-optional it auto-applies them even headless, when configured to Findings-only it auto-stops with a skip notice; and stops with a no-findings message when none exist. A review counts as complete for `--fix` when the model closes the `report` checklist row or when its final message is the structured report, so a missed checklist update does not block `--fix`. `--fix` re-derives the findings count from that report text and ignores a mismatched checklist count. Reviews that ended `incomplete` with truncated `review_diff` coverage are refused; rerun `/code-review` with full coverage first. Unstaged fixes run with `git commit` blocked for the fix turn, so the fixer cannot commit unexpectedly; per-fix-commit runs allow commits.
+
+Fix answers are remembered per repo so repeat runs stop asking. The first unconfigured `--fix` with both Findings and actionable Optional feedback asks what fixes should cover (`Findings only` or `Findings + optional`) and how fixes should land (`Leave fixes unstaged` or `Commit each fix as you go`); `/code-review --config` Update saves scope, landing, and auto-fix to `.pi/code-review-settings.json` so the next `--fix` asks nothing. Missing keys follow safe defaults: Findings only, unstaged, no auto-fix. One-shot overrides do not change the saved file: `--findings-only` / `--include-optional` pick a scope once, `--commit` / `--leave-unstaged` pick a landing once, `--no-auto-fix` skips auto-fix once on a normal review run (ignored with `--fix`). `--findings-only` and `--include-optional` are mutually exclusive, as are `--commit` and `--leave-unstaged`; the four scope/landing flags require `--fix`.
+
+```text
+/code-review --fix
+/code-review --fix --include-optional --commit
+/code-review --fix --findings-only --leave-unstaged
+```
+
+Loop until clean in-process with `/code-review --loop`: one process reviews, auto-fixes, and re-reviews until clean (max 3 rounds). It forces auto-fix on with per-fix-commit landing for the loop duration (one notice, never prompts, so headless runs behave the same), advancing HEAD each round so re-reviews run incrementally. It stops on zero findings, on incomplete/truncated coverage, when fixes do not advance HEAD, or when the 3-round budget is exhausted. Incompatible with `--fix`, `--config`, `--no-auto-fix`, and bare `--reviewer`; compatible with `--only`/`--quick`/`--deep`/`--nits`/`--pr` (`--full` applies to round 1 only, re-reviews stay incremental). Single-lens loops re-run the lens fresh each round.
+
+Loop until clean from bash for cross-session work. Each run is independent (no `--session-id` needed): with auto-fix on, one `/code-review` reviews and commits fixes in the same session, and the next run sees the new `HEAD`. Start with a clean tree; `--commit` refuses on dirty trees.
+
+```bash
+export PI_REVIEW_FIX_AUTO="1" PI_REVIEW_FIX_LANDING="per-fix-commit" PI_REVIEW_FIX_SCOPE="findings-optional"
+for i in 1 2 3 4 5; do
+  pi --print "/code-review" > /tmp/review.txt
+  grep -q "No issues found" /tmp/review.txt && break
+  grep -qi "incomplete\\|truncated" /tmp/review.txt && break
+done
+```
+
+Stop on clean, on incomplete/truncated coverage, or after 5 rounds. (`--fix` alone still needs the same session as its review; the loop above avoids that by fixing inside each run.)
+
+When auto-fix is on, a completed review with actionable findings applies fixes without a second `--fix` invocation. Enable it via `/code-review --config` Update, or `export PI_REVIEW_FIX_AUTO="1"`; pass `--no-auto-fix` once to skip it for a single run.
 
 Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same `main`/`HEAD`/changed-file set, the command reports `No changes since last review at <headSha>; N findings stand.` instead of re-running; a completed single-lens review never satisfies the skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review.
 
 ### Reviewer model and thinking level
 
-First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (including `--only`) prompts for that tier's model (from the same catalogue `/models` shows) and thinking level, saves both to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`, same as the feedback log), and never asks again. The thinking choices are filtered by the chosen model: each model supports different levels, and non-reasoning models offer `off` only. Delete that file to get prompted again. Cancelling the prompt runs the review on the session model and thinking level instead and asks again next time. There is no per-run model override flag; `/code-review --config` prints the current model configuration and offers Keep / Update / Reset-to-inherit (deleting the file so missing keys follow the session) without starting a review.
+First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (including `--only`) prompts for that tier's model (from the same catalogue `/models` shows) and thinking level, saves both to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`, same as the feedback log), and never asks again. The thinking choices are filtered by the chosen model: each model supports different levels, and non-reasoning models offer `off` only. Delete that file to get prompted again. Cancelling the prompt runs the review on the session model and thinking level instead and asks again next time. There is no per-run model override flag; `/code-review --config` prints the current model and fix configuration and offers Keep / Update / Reset-to-inherit (deleting the file so model keys follow the session and fix keys fall back to safe defaults) without starting a review. Update re-prompts unpinned tiers plus unpinned fix scope, landing, and auto-fix; pinned keys are skipped and the untouched section is preserved; Reset deletes the file so models follow the session again and fix answers fall back to safe defaults.
 
 Every run prints one line saying what the reviewers use and where it came from, for example `Review models (.pi/code-review-settings.json): reviewer inherit / xhigh, light inherit / low.`
 
@@ -145,6 +171,22 @@ The seven lenses are split into two tiers, so you can spend a strong model on bu
 | Light | `code-simplifier`, `comment-analyzer`, `pr-test-analyzer` | `PI_REVIEW_MODEL_LIGHT` | `PI_REVIEW_THINKING_LIGHT` |
 
 Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the repo file, then the current session's model or thinking level. Model defaults to `inherit` (the session model). The repo file is local-only: it is kept out of git, so never commit it — a tracked copy's saved model pin is ignored with a warning (only thinking still applies), but committing it still leaks thinking levels to anyone who reviews that branch. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
+
+Fix defaults use the same local-only file under a `fix` key (`includeOptional`, `landing`, `autoFix`). Precedence is env, then the repo file, then safe defaults (Findings only, unstaged, no auto-fix). A tracked copy's saved fix defaults are ignored with a warning, same as model pins — untrack the file to use local fix defaults. Headless runs never prompt and use env, then file, then safe defaults.
+
+| Fix key | Env variable | Values |
+|---|---|---|
+| Scope | `PI_REVIEW_FIX_SCOPE` | `findings` / `findings-optional` |
+| Landing | `PI_REVIEW_FIX_LANDING` | `unstaged` / `per-fix-commit` |
+| Auto-fix | `PI_REVIEW_FIX_AUTO` | `0` / `1` |
+
+Invalid env values are ignored with a warning and fall through to the file, then defaults.
+
+```bash
+export PI_REVIEW_FIX_SCOPE="findings-optional"
+export PI_REVIEW_FIX_LANDING="per-fix-commit"
+export PI_REVIEW_FIX_AUTO="1"
+```
 
 ```bash
 # one model for every lens
