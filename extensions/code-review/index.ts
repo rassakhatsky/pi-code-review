@@ -987,7 +987,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (!generation || !runtimeAgents) return false;
     const expectedKeys = expectedReviewReviewerKeys(state);
     if (!isReviewerFanoutOutstanding(state, expectedKeys)) return false;
-    const completion = findAsyncWorkflowCompletion(ctx.sessionManager.getBranch(), runtimeAgents);
+    const expectedRuntimeAgents = Object.fromEntries(
+      expectedKeys
+        .map((key) => [key, runtimeAgents[key]] as const)
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0),
+    );
+    if (Object.keys(expectedRuntimeAgents).length !== expectedKeys.length) return false;
+    const completion = findAsyncWorkflowCompletion(ctx.sessionManager.getBranch(), expectedRuntimeAgents);
     if (!completion) return false;
     // Keep the first read error per artifact: the downstream failure note
     // only says "missing or empty", which hides ENOENT vs EACCES vs

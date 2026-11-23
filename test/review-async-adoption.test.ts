@@ -229,6 +229,31 @@ describe("review async adoption", () => {
     expect(harness.activeTools()).toContain("review_todo");
   });
 
+  test("settlement adopts a single-lens background completion instead of waiting for all 7 lenses", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(pendingState());
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--quick", context);
+    const todo = harness.tools.get("review_todo");
+    if (!todo) throw new Error("review_todo was not registered.");
+    await todo.execute("tool-call", { action: "start", id: "code-reviewer" }, undefined, undefined, context);
+
+    const input = reviewWorkflowInput(context);
+    const runtimeAgents = input.args.runtimeAgents as Record<string, string>;
+    const dir = mkdtempSync(join(testRoot, "async-adopt-single-"));
+    const path = join(dir, "code-reviewer.md");
+    writeFileSync(path, "code-reviewer findings");
+    const children = [{ key: "code-reviewer", agent: runtimeAgents["code-reviewer"]!, status: "completed", outputArtifactPath: path }];
+    const notifyCtx = createReviewContext(repoRoot, harness, undefined, () => true, [], [backgroundNotify(children)]);
+
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [] }, notifyCtx);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, notifyCtx);
+
+    expect(harness.notifications.some((n) => n.message.includes("Adopted the background reviewer fan-out"))).toBe(true);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true, mode: "single", agent: "code-reviewer" });
+    expect(harness.activeTools()).toContain("review_todo");
+  });
+
   test("settlement with an adopted report-bearing turn completes instead of re-arming the wait", async () => {
     const REPORT = "## Findings\n1. issue (blocking): adopted\n";
     const { repoRoot } = createReviewRepository();
