@@ -1712,7 +1712,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       // bounded instead of failing closed while reviewers are running.
       const asyncAction = pollAsyncFanout(ctx);
       if (asyncAction === "adopted") {
-        lifecycle.reviewAgentEndFailed = false;
+        // Wait bounded for the follow-up report turn so an adopted fan-out
+        // whose report turn never arrives still fails closed on the budget.
+        lifecycle.reviewAsyncAwaitingReport = true;
+        lifecycle.reviewAgentEndFailureDiagnostic = undefined;
+        reviewDispatch.scheduleReviewAgentEndSettlement(ctx);
         return;
       }
       if (asyncAction === "waiting") {

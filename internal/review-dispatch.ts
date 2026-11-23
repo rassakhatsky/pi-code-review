@@ -135,8 +135,13 @@ export function createReviewDispatch(deps: ReviewDispatchDeps) {
       if (deps.asyncFanout) {
         const action = deps.asyncFanout.poll(ctx);
         if (action === "adopted") {
-          lifecycle.reviewAgentEndFailed = false;
+          // Wait bounded for the follow-up report turn instead of disarming
+          // the settlement timer; if no report arrives before the budget
+          // expires, the next poll returns "proceed" and fails closed.
+          lifecycle.reviewAsyncAwaitingReport = true;
           lifecycle.reviewAgentEndFailureDiagnostic = undefined;
+          const pollMs = deps.asyncFanout.pollMs?.() ?? 2000;
+          lifecycle.reviewAgentEndSettlementTimer = setTimeout(check, pollMs);
           return;
         }
         if (action === "waiting") {
