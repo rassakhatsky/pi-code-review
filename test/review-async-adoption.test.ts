@@ -256,7 +256,8 @@ describe("review async adoption", () => {
     // The settled message already publishes the report, so adoption finishes
     // the turn instead of re-arming the bounded wait for a report turn.
     expect(harness.notifications.some((n) => n.message.includes("Adopted the background reviewer fan-out"))).toBe(true);
-    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, findingsCount: 1 });
+    expect(harness.activeTools()).not.toContain("review_todo");
   });
 
   test("waiting fan-out keeps the turn open without a timeout note", async () => {
