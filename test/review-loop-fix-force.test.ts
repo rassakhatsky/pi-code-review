@@ -370,4 +370,53 @@ describe("loop forced auto-fix and landing", () => {
     expect(harness.sentMessages.slice(sentBefore).some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(false);
     expect(harness.notifications.some((n) => n.message.includes("--loop finished with no findings"))).toBe(true);
   });
+
+  test("mid-settlement disarm during auto-fix await stops quietly without touching a new loop", async () => {
+    const { createReviewTodoState } = await import("../internal/review-todos.ts");
+    const { repoRoot } = createReviewRepository();
+    const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    const activeState = harness.appendedStates.at(-1);
+    if (!activeState) throw new Error("No active checklist was persisted.");
+    // Omit the report so runReviewFixMode returns false after its async
+    // baseline await; meanwhile navigate mid-await and start a fresh --loop
+    // so the stale applyLoopChainRule must not disarm it.
+    const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, []);
+    (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
+      getBranch: () => [
+        { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
+      ],
+    };
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: "done" }] }, settleContext);
+    // Schedule navigation + fresh --loop start during the async fix-mode awaits.
+    let freshLoopStarted: Promise<string> | undefined;
+    setTimeout(() => {
+      void harness.lifecycle.get("session_before_tree")?.({}, context);
+      freshLoopStarted = startReviewTurn(harness, "code-review", "--loop --quick", context);
+    }, 0);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
+    await freshLoopStarted;
+    expect(harness.notifications.some((n) => n.message.includes("Auto-fix did not dispatch; --loop stopped."))).toBe(false);
+    // Complete the fresh --quick --loop round cleanly to prove it stayed armed
+    // through the stale settlement and still dispatches auto-fix.
+    await emitSuccessfulReviewerFanout(harness, context, ["code-reviewer"]);
+    await completeEveryTodo(harness, context);
+    const freshActive = harness.appendedStates.at(-1);
+    if (!freshActive) throw new Error("Fresh loop checklist was not persisted.");
+    const freshSettle = createReviewContext(repoRoot, harness, freshActive, () => true, [REPORT_ONE]);
+    (freshSettle as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
+      getBranch: () => [
+        { type: "message", message: { role: "assistant", content: REPORT_ONE } },
+        { type: "custom", customType: REVIEW_TODO_ENTRY, data: freshActive },
+      ],
+    };
+    const beforeFreshFix = harness.sentMessages.length;
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_ONE }] }, freshSettle);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, freshSettle);
+    expect(harness.sentMessages.slice(beforeFreshFix).some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
+  });
 });

@@ -1593,6 +1593,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     completedState: ReviewTodoState | undefined,
     isLoopAutoFix: boolean,
     effectiveSkipAutoFix: boolean,
+    loopAtEntry?: ReviewLoopState,
   ): Promise<boolean> => {
     let autoFixDispatched = false;
     if (completedState && !completedState.active && completedState.outcome === "complete" && completedState.scope) {
@@ -1641,6 +1642,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         // Best-effort: a failed auto-fix resolve never breaks the review.
         ctx.ui.notify(`Auto-fix settings resolve failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
       }
+      if (isLoopAutoFix && lifecycle.reviewLoopState !== loopAtEntry) return false;
       if (autoRepoRoot && autoDefaults && shouldAutoFixAfterReview(completedState, autoDefaults, effectiveSkipAutoFix)) {
         try {
           autoFixDispatched = await runReviewFixMode(pi, ctx, completedState, (unstaged) => {
@@ -1677,10 +1679,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   // Loop chain rule after auto-fix attempts for a review-settled turn.
+  // Identity-check against loopAtEntry so a mid-await disarm or new --loop
+  // never gets falsely stopped, resurrected, or overwritten.
   const applyLoopChainRule = (ctx: ExtensionContext, loopAtEntry: ReviewLoopState | undefined, autoFixDispatched: boolean): void => {
     if (loopAtEntry?.phase !== "review") return;
-    if (autoFixDispatched && lifecycle.reviewLoopState) {
-      lifecycle.reviewLoopState = { ...lifecycle.reviewLoopState, phase: "awaiting-fix" };
+    if (lifecycle.reviewLoopState !== loopAtEntry) return;
+    if (autoFixDispatched) {
+      lifecycle.reviewLoopState = { ...loopAtEntry, phase: "awaiting-fix" };
     } else {
       // The fix turn never started (refused, cancelled, or resolve
       // failure), so no fix settlement will arrive: stop loudly
@@ -1773,7 +1778,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         return;
       }
       const effectiveSkipAutoFix = isLoopAutoFix ? false : skipAutoFix;
-      const autoFixDispatched = await maybeRunAutoFixAfterReview(ctx, completedState, isLoopAutoFix, effectiveSkipAutoFix);
+      const autoFixDispatched = await maybeRunAutoFixAfterReview(ctx, completedState, isLoopAutoFix, effectiveSkipAutoFix, loopAtEntry);
       applyLoopChainRule(ctx, loopAtEntry, autoFixDispatched);
     }
   });
