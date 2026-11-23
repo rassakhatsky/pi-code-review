@@ -11,6 +11,7 @@ import {
   reviewSettingsTrackingForTest,
   writeReviewSettingsFile,
 } from "../internal/review-agent-settings.ts";
+import { ensureGitExcludeAsync } from "../internal/review-git-exclude.ts";
 import { runReviewFixMode } from "../internal/review-fix-mode.ts";
 import { REVIEW_TODO_ENTRY, type ReviewTodoState } from "../internal/review-todos.ts";
 
@@ -266,6 +267,7 @@ describe("fix-mode skips configured prompts", () => {
     try {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      expect((await ensureGitExcludeAsync(root)).ok).toBe(true);
       writeReviewSettingsFile(root, { fix: { includeOptional: true, landing: "per-fix-commit" } });
       const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
       const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
@@ -470,6 +472,7 @@ describe("fix-mode skips configured prompts", () => {
     try {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      expect((await ensureGitExcludeAsync(root)).ok).toBe(true);
       writeReviewSettingsFile(root, { fix: { includeOptional: false, landing: "per-fix-commit" } });
       writeFileSync(join(root, "unrelated.txt"), "unrelated\n");
       const report = "## Findings\n1. issue (blocking): fix the leak\n";

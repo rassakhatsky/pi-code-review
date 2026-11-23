@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseReviewCommandArgs, REVIEW_COMMAND_OPTIONS } from "../internal/review-command-args.ts";
 import { writeReviewSettingsFile } from "../internal/review-agent-settings.ts";
+import { ensureGitExcludeAsync } from "../internal/review-git-exclude.ts";
 import { runReviewFixMode, shouldAutoFixAfterReview } from "../internal/review-fix-mode.ts";
 import { reviewSettingsTrackingForTest } from "../internal/review-agent-settings.ts";
 import { REVIEW_TODO_ENTRY, type ReviewTodoState } from "../internal/review-todos.ts";
@@ -217,6 +218,7 @@ describe("fix-mode CLI overrides win once", () => {
   test("CLI overrides never persist to the settings file", async () => {
     const { root, git } = initRepo();
     try {
+      expect((await ensureGitExcludeAsync(root)).ok).toBe(true);
       writeReviewSettingsFile(root, { fix: { includeOptional: false, landing: "unstaged" } });
       const before = readFileSync(join(root, ".pi", "code-review-settings.json"), "utf8");
       const headSha = git("rev-parse", "HEAD");
