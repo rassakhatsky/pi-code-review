@@ -1062,6 +1062,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const expectedKeys = expectedReviewReviewerKeys(state);
     if (!isReviewerFanoutOutstanding(state, expectedKeys) || !hasReviewerFanoutStarted(state, expectedKeys)) return "proceed";
     if (adoptAsyncWorkflowCompletion(ctx)) return "adopted";
+    // Adoption may have seen a terminal background completion with failed or
+    // missing outputs and recorded diagnostics above: proceed immediately so a
+    // clean-stop turn records blocked reviewer rows instead of arming a timer
+    // that escalates into a terminal agent failure on the next tick.
+    if (
+      lifecycle.reviewFailedSubagentResults.length > 0
+      || lifecycle.reviewSubagentResultDiagnostic !== undefined
+    ) return "proceed";
     const startedAt = state?.startedAt ?? Date.now();
     if (Date.now() - startedAt > asyncFanoutWaitMs()) {
       // A typo here looks like a hang, so point at it instead of leaving

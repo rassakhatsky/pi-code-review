@@ -285,6 +285,42 @@ describe("review async adoption", () => {
     expect(harness.activeTools()).not.toContain("review_todo");
   });
 
+  test("failed background completion settles immediately on clean stop without escalating to terminal error", async () => {
+    const REPORT = "## Findings\n1. issue (blocking): partial report\n";
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(pendingState());
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+    const todo = harness.tools.get("review_todo");
+    if (!todo) throw new Error("review_todo was not registered.");
+    await todo.execute("tool-call", { action: "start", id: REVIEW_AGENT_NAMES[0] }, undefined, undefined, context);
+
+    const input = reviewWorkflowInput(context);
+    const runtimeAgents = input.args.runtimeAgents as Record<string, string>;
+    const dir = mkdtempSync(join(testRoot, "async-adopt-failed-"));
+    const children = Object.entries(runtimeAgents).map(([key, agent], index) => {
+      if (index === 0) {
+        return { key, agent, status: "failed" };
+      }
+      const path = join(dir, `${key}.md`);
+      writeFileSync(path, `${key} findings`);
+      return { key, agent, status: "completed", outputArtifactPath: path };
+    });
+    const notifyCtx = createReviewContext(repoRoot, harness, undefined, () => true, [], [backgroundNotify(children)]);
+
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT }] }, notifyCtx);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, notifyCtx);
+
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === REVIEW_AGENT_NAMES[0])).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("failed"),
+    });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({ status: "completed" });
+    expect(harness.notifications.some((n) => n.message.includes("Review turn failed"))).toBe(false);
+  });
+
   test("normal-path adopted reportless turn stays open for the report turn instead of failing at 0ms", async () => {
     const savedScale = process.env.PI_CODE_REVIEW_TIMEOUT_SCALE;
     try {
