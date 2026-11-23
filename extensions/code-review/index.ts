@@ -64,7 +64,7 @@ import {
   REVIEW_SUBAGENT_FAILURE_STATES,
   REVIEW_SUBAGENT_SUCCESS_STATES,
 } from "../../internal/review-fanout-validation.js";
-import { formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
+import { formatReviewCommandOption, formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
 import {
   collectInvalidReviewFixEnvWarnings,
   currentReviewThinking,
@@ -1800,7 +1800,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "Staged, unstaged, and untracked files are not reviewed.",
     "",
     "Options:",
-    "  (none)         Full review with all seven lenses",
+    formatReviewCommandOption("(none)", "Full review with all seven lenses"),
     ...formatReviewCommandOptions(),
     "",
     "Agents:",

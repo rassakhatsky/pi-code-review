@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseReviewCommandArgs, REVIEW_COMMAND_OPTIONS } from "../internal/review-command-args.ts";
+import { formatReviewCommandOptions, parseReviewCommandArgs, REVIEW_COMMAND_OPTIONS } from "../internal/review-command-args.ts";
 
 describe("review command args", () => {
   test("parses the full review and single-lens forms", () => {
@@ -152,6 +152,15 @@ describe("review command args", () => {
       // fix-scoped overrides need --fix (except --no-auto-fix).
       const probe = flag === "--only <agent>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag === "--findings-only" || flag === "--include-optional" || flag === "--commit" || flag === "--leave-unstaged" ? `--fix ${flag}` : flag;
       expect(parseReviewCommandArgs(probe).kind).not.toBe("error");
+    }
+  });
+
+  test("formats help options with spacing between every flag and its description", () => {
+    const lines = formatReviewCommandOptions();
+    expect(lines).toHaveLength(REVIEW_COMMAND_OPTIONS.length);
+    for (const [index, { flag, help }] of REVIEW_COMMAND_OPTIONS.entries()) {
+      expect(lines[index]).toMatch(new RegExp(`^  ${flag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}  +`));
+      expect(lines[index]).toContain(help);
     }
   });
 });

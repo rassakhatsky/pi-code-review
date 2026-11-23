@@ -30,8 +30,15 @@ export function formatReviewCommandFlags(): string {
   return `${flags.slice(0, -1).join(", ")}, and ${flags[flags.length - 1]}`;
 }
 
+const REVIEW_COMMAND_HELP_COLUMN_WIDTH =
+  Math.max("(none)".length, ...REVIEW_COMMAND_OPTIONS.map(({ flag }) => flag.length)) + 2;
+
+export function formatReviewCommandOption(flag: string, help: string): string {
+  return `  ${flag.padEnd(REVIEW_COMMAND_HELP_COLUMN_WIDTH)}${help}`;
+}
+
 export function formatReviewCommandOptions(): string[] {
-  return REVIEW_COMMAND_OPTIONS.map(({ flag, help }) => `  ${flag.padEnd(15)}${help}`);
+  return REVIEW_COMMAND_OPTIONS.map(({ flag, help }) => formatReviewCommandOption(flag, help));
 }
 
 export type ParsedReviewCommand =
