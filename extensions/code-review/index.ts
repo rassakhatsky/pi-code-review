@@ -1888,13 +1888,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         lifecycle.reviewDeepEnabled = deepReview;
         lifecycle.reviewReviewerEnabled = reviewerReview;
         lifecycle.reviewNoAutoFix = fixReview ? false : noAutoFix;
-        // Loop budget lives across rounds; non-loop runs never carry it.
-        // --loop forces auto-fix with per-fix commits and a pinned scope
-        // for loop duration (headless parity: notify once, never prompt).
-        if (loopReview) {
-          startReviewLoop(lifecycle);
-          ctx.ui.notify("--loop forces auto-fix with per-fix commits and a pinned scope for loop duration.", "info");
-        } else disarmReviewLoop(lifecycle);
+        // Clear any prior loop at command entry; a valid --loop arms only
+        // once preparation succeeds so doomed runs stay quiet and disarmed.
+        disarmReviewLoop(lifecycle);
 
         if (fixReview) {
           // CLI overrides win once over env/file and are not persisted.
@@ -2008,8 +2004,12 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(preparedReview.message, "info");
           return;
         }
-        // Notify routing only once preparation succeeded so doomed runs
-        // (empty diff, main branch, detached HEAD) show just the error.
+        // Notify routing and arm --loop only once preparation succeeded so
+        // doomed runs (empty diff, main branch, detached HEAD) show just the error.
+        if (loopReview) {
+          startReviewLoop(lifecycle);
+          ctx.ui.notify("--loop forces auto-fix with per-fix commits and a pinned scope for loop duration.", "info");
+        }
         ctx.ui.notify(await reviewRoutingNotice(setupRepoRoot, setupThinking), "info");
         // Invalid async tuning otherwise surfaces only as a hang-then-timeout.
         for (const warning of collectInvalidAsyncEnvWarnings(process.env)) {
@@ -2032,6 +2032,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
         const generation = reviewGenerationForState(preparedReview.state);
         if (!generation) {
+          disarmReviewLoop(lifecycle);
           finishReviewAfterTerminalFailure(ctx, "review generation identity was unavailable");
           return;
         }

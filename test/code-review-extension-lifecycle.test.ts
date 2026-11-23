@@ -3777,6 +3777,7 @@ describe("review loop state", () => {
     await command.handler("--loop", context);
     expect(harness.sentMessages).toHaveLength(0);
     expect(harness.notifications.some(({ message }) => message.includes("empty"))).toBe(true);
+    expect(harness.notifications.some(({ message }) => message.includes("--loop forces auto-fix"))).toBe(false);
   });
 
   test("shutdown after a --loop start settles without an active checklist", async () => {
