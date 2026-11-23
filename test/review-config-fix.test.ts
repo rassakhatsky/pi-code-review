@@ -334,4 +334,33 @@ describe("config fix display and gate", () => {
       rmSync(repoRoot, { recursive: true, force: true });
     }
   });
+
+  test("--config on a fresh repo with env-pinned tiers still configures and saves fix defaults", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    const savedModelEnv = process.env.PI_REVIEW_MODEL;
+    process.env.PI_REVIEW_MODEL = "acme/strong";
+    try {
+      const seen: string[] = [];
+      const ctx = makeCtx({
+        select: async (title) => {
+          seen.push(title);
+          if (title === "Review fix scope") return "Findings + optional";
+          if (title === "Review fix landing") return "Commit each fix as you go";
+          if (title === "Review auto-fix after review") return "On";
+          throw new Error(`unexpected prompt: ${title}`);
+        },
+        confirm: async () => true,
+      });
+      expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("saved");
+      expect(seen).toEqual(["Review fix scope", "Review fix landing", "Review auto-fix after review"]);
+      const saved = JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"));
+      expect(saved).toEqual({
+        fix: { includeOptional: true, landing: "per-fix-commit", autoFix: true },
+      });
+    } finally {
+      if (savedModelEnv === undefined) delete process.env.PI_REVIEW_MODEL;
+      else process.env.PI_REVIEW_MODEL = savedModelEnv;
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -345,10 +345,10 @@ export async function ensureReviewModelSetup(
   // them below, Reset deletes the file so models follow the session again
   // and fix answers fall back to safe defaults.
   let configUpdate = false;
-  if (forceReprompt && ctx.hasUI && settingsStatus.status === "ok" && existing) {
-    // Always offer the gate when a file exists: env-pinned tiers need no
-    // tier prompt, but fix Update/Reset must stay available.
-    {
+  if (forceReprompt && ctx.hasUI) {
+    if (settingsStatus.status === "ok" && existing) {
+      // Always offer the gate when a file exists: env-pinned tiers need no
+      // tier prompt, but fix Update/Reset must stay available.
       const summarize = (tier: ReviewAgentTier): string =>
         `${tier} ${existing[tier]?.model ?? "inherit"} / ${existing[tier]?.thinking ?? "follow-session"}`;
       const fixDefaults = resolveReviewFixDefaults(env, existing, tracking);
@@ -375,6 +375,11 @@ export async function ensureReviewModelSetup(
         }
         return "reset";
       }
+      configUpdate = true;
+    } else {
+      // Missing or unreadable file under --config: prompt unpinned fix
+      // defaults too so users do not need a second --config run (or get
+      // locked out when model tiers are env-pinned).
       configUpdate = true;
     }
   }

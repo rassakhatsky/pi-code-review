@@ -3331,7 +3331,7 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      const answers: Array<string | undefined> = ["inherit", "Follow session (/thinking)"];
+      const answers: Array<string | undefined> = ["inherit", "Follow session (/thinking)", "Findings only", "Leave fixes unstaged", "Off"];
       context.ui.select = async () => answers.shift();
       context.ui.confirm = async () => true;
       const command = harness.commands.get("code-review");
@@ -3424,10 +3424,18 @@ describe("code review extension foreground lifecycle", () => {
     }
   });
 
-  test("--config with env-pinned tiers skips prompts and never starts a review", async () => {
+  test("--config with env-pinned tiers and fix keys skips prompts and never starts a review", async () => {
     const { repoRoot } = createReviewRepository();
     const saved = saveReviewEnv();
     process.env.PI_REVIEW_MODEL = "env/model";
+    const savedFix = {
+      PI_REVIEW_FIX_SCOPE: process.env.PI_REVIEW_FIX_SCOPE,
+      PI_REVIEW_FIX_LANDING: process.env.PI_REVIEW_FIX_LANDING,
+      PI_REVIEW_FIX_AUTO: process.env.PI_REVIEW_FIX_AUTO,
+    };
+    process.env.PI_REVIEW_FIX_SCOPE = "findings";
+    process.env.PI_REVIEW_FIX_LANDING = "unstaged";
+    process.env.PI_REVIEW_FIX_AUTO = "0";
     try {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
@@ -3445,6 +3453,10 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.notifications.some(({ message }) => message.includes("Env overrides file for:"))).toBe(true);
       expect(harness.notifications.some(({ message }) => message.includes("made no changes"))).toBe(true);
     } finally {
+      for (const [key, value] of Object.entries(savedFix)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
       restoreReviewEnv(saved);
     }
   });
@@ -3642,7 +3654,12 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      context.ui.select = async () => "inherit";
+      context.ui.select = async (title: string) => {
+        if (title === "Review fix scope") return "Findings only";
+        if (title === "Review fix landing") return "Leave fixes unstaged";
+        if (title === "Review auto-fix after review") return "Off";
+        return "inherit";
+      };
       context.ui.confirm = async () => false;
       await harness.commands.get("code-review")!.handler("--config", context);
       expect(harness.sentMessages).toHaveLength(0);
