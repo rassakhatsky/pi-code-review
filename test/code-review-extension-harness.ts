@@ -39,6 +39,7 @@ export type ExtensionHarnessOptions = {
   mode?: "text" | "tui";
   dropSendUserMessage?: boolean;
   fireAndForgetSendUserMessage?: boolean;
+  voidReturnSendUserMessage?: boolean;
   suppressInputHook?: boolean;
   delayInputHookMs?: number;
   resolveDispatchWithoutBefore?: boolean;
@@ -117,6 +118,7 @@ export function createExtensionHarness(
       if (options.failSendUserMessage) throw new Error("Prompt dispatch unavailable");
       if (options.rejectSendUserMessage) return Promise.reject(new Error(options.rejectSendUserMessage));
       sentMessages.push(message);
+      if (options.voidReturnSendUserMessage) return;
       const observeInput = () => {
         if (!options.suppressInputHook) {
           void lifecycle.get("input")?.({ type: "input", text: message, source: "extension" });

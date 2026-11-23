@@ -1546,10 +1546,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   // Settlement auto-fix, extracted from the agent_settled handler. Returns
-  // whether the fix prompt was actually dispatched: runReviewFixMode
-  // returns false on every quiet early return, void dispatch, or immediate
-  // rejection, so the loop chain rule arms awaiting-fix only for a fix turn
-  // that can settle.
+  // whether the fix prompt was dispatched: runReviewFixMode returns false on
+  // quiet early returns, synchronous throws, or immediate rejections, so the
+  // loop chain rule arms awaiting-fix only when a fix turn was sent.
   const maybeRunAutoFixAfterReview = async (
     ctx: ExtensionContext,
     completedState: ReviewTodoState | undefined,

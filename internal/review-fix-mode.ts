@@ -466,15 +466,15 @@ export async function runReviewFixMode(
       ? "Review the result with plain `git diff` (unstaged leftovers) and `git log` (fix commits) before finishing."
       : "Review the unstaged result with plain `git diff` before finishing.",
   ].join("\n");
-  // True only when the fix prompt reached Pi without an immediate failure:
-  // a void return (no turn starts) or an already-rejected dispatch reads as
-  // false, so loop callers arm re-review only for a fix turn that can settle.
+  // True once pi.sendUserMessage returns without throwing or rejecting
+  // immediately: Pi's ExtensionAPI wrapper returns void (undefined) on real
+  // dispatches, so void must count as dispatched for --loop to proceed.
   let fixDispatched = false;
   try {
     // SAFETY: the cast only probes for a thenable (`typeof dispatch?.then`) and never assumes one; a void return stays undefined.
     const dispatch = pi.sendUserMessage(fixMessage) as unknown as Promise<void> | undefined;
+    fixDispatched = true;
     if (typeof dispatch?.then === "function") {
-      fixDispatched = true;
       dispatch.catch((error) => {
         // A rejected dispatch starts no fix turn, so no settlement clears
         // the block; release it here instead of leaking it into later turns.

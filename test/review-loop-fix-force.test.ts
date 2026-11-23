@@ -256,12 +256,11 @@ describe("loop forced auto-fix and landing", () => {
     expect(harness.sentMessages.length).toBe(sentBeforeRereview);
   });
 
-  test("void fire-and-forget fix dispatch disarms instead of arming a stale re-review", async () => {
+  test("void-returning Pi sendUserMessage keeps --loop armed for re-review", async () => {
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const { runGit } = await import("./code-review-extension-harness.ts");
     const { repoRoot } = createReviewRepository();
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
-    // Only the fix dispatch goes void: the review turn itself must dispatch fine.
     const harnessOptions: ExtensionHarnessOptions = {};
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1), ["bash"], harnessOptions);
     const context = createReviewContext(repoRoot, harness);
@@ -270,7 +269,8 @@ describe("loop forced auto-fix and landing", () => {
     await completeEveryTodo(harness, context);
     const activeState = harness.appendedStates.at(-1);
     if (!activeState) throw new Error("No active checklist was persisted.");
-    harnessOptions.fireAndForgetSendUserMessage = true;
+    // Real Pi ExtensionAPI.sendUserMessage returns undefined (void) on dispatch.
+    harnessOptions.voidReturnSendUserMessage = true;
     const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT_ONE]);
     (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
       getBranch: () => [
@@ -281,14 +281,45 @@ describe("loop forced auto-fix and landing", () => {
     const sentBefore = harness.sentMessages.length;
     await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_ONE }] }, settleContext);
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
-    // No fix prompt went out, and the loop disarmed loudly instead of
-    // waiting on a fix turn that never starts. A void dispatch is not a
-    // rejection, so only the chain-rule notice fires.
+    expect(harness.sentMessages.slice(sentBefore).some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
+    expect(harness.notifications.some((n) => n.message.includes("Auto-fix did not dispatch; --loop stopped."))).toBe(false);
+    // Advancing HEAD after the fix turn must trigger the round-2 re-review.
+    writeFileSync(join(repoRoot, "fix.txt"), "fix\n");
+    runGit(repoRoot, "add", "fix.txt");
+    runGit(repoRoot, "commit", "-m", "fix");
+    const beforeRereview = harness.sentMessages.length;
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
+    expect(harness.sentMessages.length).toBe(beforeRereview + 1);
+    expect(harness.sentMessages.at(-1)).toContain("Re-review");
+  });
+
+  test("throwing fix dispatch disarms instead of arming a stale re-review", async () => {
+    const { createReviewTodoState } = await import("../internal/review-todos.ts");
+    const { runGit } = await import("./code-review-extension-harness.ts");
+    const { repoRoot } = createReviewRepository();
+    const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+    const harnessOptions: ExtensionHarnessOptions = {};
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1), ["bash"], harnessOptions);
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    const activeState = harness.appendedStates.at(-1);
+    if (!activeState) throw new Error("No active checklist was persisted.");
+    harnessOptions.failSendUserMessage = true;
+    const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT_ONE]);
+    (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
+      getBranch: () => [
+        { type: "message", message: { role: "assistant", content: REPORT_ONE } },
+        { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
+      ],
+    };
+    const sentBefore = harness.sentMessages.length;
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_ONE }] }, settleContext);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
     expect(harness.sentMessages.slice(sentBefore).some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(false);
-    expect(harness.notifications.some((n) => n.message.includes("Review fix dispatch failed"))).toBe(false);
+    expect(harness.notifications.some((n) => n.message.includes("Unable to start review fixes"))).toBe(true);
     expect(harness.notifications.some((n) => n.message.includes("Auto-fix did not dispatch; --loop stopped."))).toBe(true);
-    // Advancing HEAD afterwards must not trigger a stale re-review: the
-    // loop was disarmed, not left armed in awaiting-fix.
     writeFileSync(join(repoRoot, "unrelated.txt"), "unrelated\n");
     runGit(repoRoot, "add", "unrelated.txt");
     runGit(repoRoot, "commit", "-m", "unrelated");
