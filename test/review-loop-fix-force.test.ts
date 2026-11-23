@@ -248,12 +248,19 @@ describe("loop forced auto-fix and landing", () => {
     const sentBeforeRereview = harness.sentMessages.length;
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
     expect(harness.sentMessages.length).toBe(sentBeforeRereview);
+    // The mid-window disarm must happen before beginReviewTodo activates the
+    // checklist or review tools, so nothing stays wedged in progress.
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false });
+    expect(harness.activeTools()).toEqual(["bash"]);
     // The loop stays disarmed afterwards: another HEAD advance still settles quietly.
     writeFileSync(join(repoRoot, "fix2.txt"), "fix\n");
     runGit(repoRoot, "add", "fix2.txt");
     runGit(repoRoot, "commit", "-m", "fix2");
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
     expect(harness.sentMessages.length).toBe(sentBeforeRereview);
+    // And a fresh /code-review is not blocked by a leaked active checklist.
+    await startReviewTurn(harness, "code-review", "--quick", settleContext);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true, mode: "single", agent: "code-reviewer" });
   });
 
   test("void-returning Pi sendUserMessage keeps --loop armed for re-review", async () => {

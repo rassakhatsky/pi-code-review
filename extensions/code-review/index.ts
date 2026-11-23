@@ -1435,10 +1435,12 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     try {
       if (!loopRepoRoot) loopRepoRoot = await resolveRepoRootAsync(ctx.cwd);
     } catch (error) {
+      if (lifecycle.reviewLoopState !== loopAtEntry) return;
       disarmReviewLoop(lifecycle);
       ctx.ui.notify(`Unable to resolve repository for loop re-review (${error instanceof Error ? error.message : String(error)}); --loop stopped.`, "warning");
       return;
     }
+    if (lifecycle.reviewLoopState !== loopAtEntry) return;
     if (!loopRepoRoot) {
       disarmReviewLoop(lifecycle);
       ctx.ui.notify("Unable to resolve repository for loop re-review; --loop stopped.", "warning");
@@ -1453,6 +1455,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       currentHead = undefined;
       loopHeadError = error instanceof Error ? error.message : String(error);
     }
+    if (lifecycle.reviewLoopState !== loopAtEntry) return;
     if (!currentHead) {
       disarmReviewLoop(lifecycle);
       ctx.ui.notify(`Could not verify HEAD for loop re-review${loopHeadError ? ` (${loopHeadError})` : ""}; --loop stopped.`, "warning");
@@ -1495,8 +1498,23 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     try {
       loopPrepared = await prepareReview(ctx, loopMode, loopAgent, false, loopPr, undefined);
     } catch (error) {
+      if (lifecycle.reviewLoopState !== loopAtEntry) return;
       disarmReviewLoop(lifecycle);
       ctx.ui.notify(`Unable to prepare loop re-review: ${error instanceof Error ? error.message : String(error)}`, "error");
+      return;
+    }
+    // A disarm during the awaits above (navigation, shutdown, restore, or
+    // terminal failure) must stick before beginReviewTodo persists an active
+    // checklist and activates review tools, otherwise the session stays wedged.
+    if (lifecycle.reviewLoopState !== loopAtEntry) {
+      if (loopPrepared.kind === "review") removeFinishedReviewAgentDirectory(loopPrepared.state);
+      if (!lifecycle.reviewTodoState?.active && !lifecycle.reviewTurnActive && !lifecycle.pendingReviewPrompt) {
+        lifecycle.activeReviewScope = undefined;
+        lifecycle.reviewNitsEnabled = false;
+        lifecycle.reviewDeepEnabled = false;
+        lifecycle.reviewReviewerEnabled = false;
+        lifecycle.reviewNoAutoFix = false;
+      }
       return;
     }
     if (loopPrepared.kind === "skip") {
@@ -1525,10 +1543,6 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       inputObserved: false,
       candidateInvalidated: false,
     };
-    // A disarm during the awaits above (navigation, shutdown, restore, or
-    // terminal failure) must stick: re-arming here would resurrect a stale
-    // loop and dispatch an unexpected review prompt.
-    if (lifecycle.reviewLoopState !== loopAtEntry) return;
     lifecycle.reviewLoopState = { remaining: loopAtEntry.remaining - 1, maxRounds: loopAtEntry.maxRounds, phase: "review" };
     try {
       // SAFETY: the cast only probes for a thenable and never assumes one; a void return stays undefined.
