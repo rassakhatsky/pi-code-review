@@ -334,4 +334,40 @@ describe("loop forced auto-fix and landing", () => {
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
     expect(harness.sentMessages.length).toBe(settledCount);
   });
+
+  test("loop with zero Findings and findings-optional stops clean without dispatching optional fixes", async () => {
+    const { createReviewTodoState } = await import("../internal/review-todos.ts");
+    const { repoRoot } = createReviewRepository();
+    const REPORT_ZERO_OPT = "## Findings\nNo issues found.\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+    const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
+    const context = createReviewContext(repoRoot, harness);
+    process.env.PI_REVIEW_FIX_SCOPE = "findings-optional";
+    try {
+      await startReviewTurn(harness, "code-review", "--loop", context);
+      await emitSuccessfulReviewerFanout(harness, context);
+      await completeEveryTodo(harness, context);
+    } finally {
+      delete process.env.PI_REVIEW_FIX_SCOPE;
+    }
+    const activeState = harness.appendedStates.at(-1);
+    if (!activeState) throw new Error("No active checklist was persisted.");
+    const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT_ZERO_OPT]);
+    (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
+      getBranch: () => [
+        { type: "message", message: { role: "assistant", content: REPORT_ZERO_OPT } },
+        { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
+      ],
+    };
+    const sentBefore = harness.sentMessages.length;
+    process.env.PI_REVIEW_FIX_SCOPE = "findings-optional";
+    try {
+      await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_ZERO_OPT }] }, settleContext);
+      await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
+    } finally {
+      delete process.env.PI_REVIEW_FIX_SCOPE;
+    }
+    expect(harness.sentMessages.slice(sentBefore).some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(false);
+    expect(harness.notifications.some((n) => n.message.includes("--loop finished with no findings"))).toBe(true);
+  });
 });

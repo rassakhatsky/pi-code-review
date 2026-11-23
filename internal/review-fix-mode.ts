@@ -224,7 +224,7 @@ export async function runReviewFixMode(
     ctx.ui.notify("No completed review to fix; run /code-review first.", "warning");
     return false;
   }
-  if (completed.outcome !== "complete" && isTruncationIncompleteReview(completed)) {
+  if (isTruncationIncompleteReview(completed)) {
     ctx.ui.notify("Last review has incomplete diff coverage (truncated review_diff tail was never fetched); rerun /code-review with full coverage before --fix.", "warning");
     return false;
   }

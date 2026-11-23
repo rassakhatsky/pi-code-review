@@ -1646,31 +1646,39 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     return autoFixDispatched;
   };
 
-  // Loop chain rule for a review-settled turn, extracted from the
-  // agent_settled handler alongside the auto-fix gating above.
-  const applyLoopChainRule = (ctx: ExtensionContext, loopAtEntry: ReviewLoopState | undefined, autoFixDispatched: boolean): void => {
-    if (loopAtEntry?.phase !== "review") return;
-    const loopCompleted = lifecycle.reviewTodoState;
+  // Loop stop check before dispatching auto-fix so a clean or truncated
+  // review never dispatches an unreviewed optional-fix turn before stopping.
+  const canContinueLoopToAutoFix = (ctx: ExtensionContext, loopCompleted: ReviewTodoState | undefined): boolean => {
     if (!loopCompleted || loopCompleted.active || loopCompleted.outcome !== "complete") {
       disarmReviewLoop(lifecycle);
       ctx.ui.notify("Review ended with incomplete coverage; --loop stopped.", "warning");
-    } else if (isTruncationIncompleteReview(loopCompleted)) {
+      return false;
+    }
+    if (isTruncationIncompleteReview(loopCompleted)) {
       disarmReviewLoop(lifecycle);
       ctx.ui.notify("Review has incomplete diff coverage; --loop stopped.", "warning");
+      return false;
+    }
+    const loopFindings = loopCompleted.findingsCount ?? reviewFindingsCount(loopCompleted);
+    if (loopFindings === 0) {
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Review clean; --loop finished with no findings.", "info");
+      return false;
+    }
+    return true;
+  };
+
+  // Loop chain rule after auto-fix attempts for a review-settled turn.
+  const applyLoopChainRule = (ctx: ExtensionContext, loopAtEntry: ReviewLoopState | undefined, autoFixDispatched: boolean): void => {
+    if (loopAtEntry?.phase !== "review") return;
+    if (autoFixDispatched && lifecycle.reviewLoopState) {
+      lifecycle.reviewLoopState = { ...lifecycle.reviewLoopState, phase: "awaiting-fix" };
     } else {
-      const loopFindings = loopCompleted.findingsCount ?? reviewFindingsCount(loopCompleted);
-      if (loopFindings === 0) {
-        disarmReviewLoop(lifecycle);
-        ctx.ui.notify("Review clean; --loop finished with no findings.", "info");
-      } else if (autoFixDispatched && lifecycle.reviewLoopState) {
-        lifecycle.reviewLoopState = { ...lifecycle.reviewLoopState, phase: "awaiting-fix" };
-      } else {
-        // The fix turn never started (refused, cancelled, or resolve
-        // failure), so no fix settlement will arrive: stop loudly
-        // instead of leaving a stale armed loop.
-        disarmReviewLoop(lifecycle);
-        ctx.ui.notify("Auto-fix did not dispatch; --loop stopped.", "warning");
-      }
+      // The fix turn never started (refused, cancelled, or resolve
+      // failure), so no fix settlement will arrive: stop loudly
+      // instead of leaving a stale armed loop.
+      disarmReviewLoop(lifecycle);
+      ctx.ui.notify("Auto-fix did not dispatch; --loop stopped.", "warning");
     }
   };
 
@@ -1753,6 +1761,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       // Snapshot at settlement entry: review-settled turns run the forced
       // loop auto-fix, fix-settled turns (reviewTurnActive false) re-review.
       const isLoopAutoFix = loopAtEntry?.phase === "review";
+      if (isLoopAutoFix && !canContinueLoopToAutoFix(ctx, completedState)) {
+        return;
+      }
       const effectiveSkipAutoFix = isLoopAutoFix ? false : skipAutoFix;
       const autoFixDispatched = await maybeRunAutoFixAfterReview(ctx, completedState, isLoopAutoFix, effectiveSkipAutoFix);
       applyLoopChainRule(ctx, loopAtEntry, autoFixDispatched);

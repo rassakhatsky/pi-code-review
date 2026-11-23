@@ -309,6 +309,7 @@ describe("loop chain rule", () => {
     }
     await finishWithReport(harness, context, REPORT_ONE);
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+    expect(harness.sentMessages.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(false);
     expect(harness.notifications.some((n) => n.message.includes("incomplete diff coverage") && n.message.includes("--loop stopped"))).toBe(true);
     const sentAfterReview = harness.sentMessages.length;
     writeFileSync(join(repoRoot, "fix.txt"), "fix\n");
