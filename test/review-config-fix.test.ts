@@ -363,4 +363,32 @@ describe("config fix display and gate", () => {
       rmSync(repoRoot, { recursive: true, force: true });
     }
   });
+
+  test("--config Update on invalid-fix-only file with all keys env-pinned does not write unreadable {}", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    const savedModelEnv = process.env.PI_REVIEW_MODEL;
+    process.env.PI_REVIEW_MODEL = "acme/strong";
+    process.env.PI_REVIEW_FIX_SCOPE = "findings";
+    process.env.PI_REVIEW_FIX_LANDING = "unstaged";
+    process.env.PI_REVIEW_FIX_AUTO = "0";
+    try {
+      mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+      const raw = JSON.stringify({ fix: { landing: "bogus" } });
+      const path = join(repoRoot, ".pi", "code-review-settings.json");
+      writeFileSync(path, raw);
+      const ctx = makeCtx({
+        select: async (title) => {
+          if (title.startsWith("Review setup - current:")) return "Update values";
+          throw new Error(`unexpected prompt: ${title}`);
+        },
+        confirm: async () => true,
+      });
+      expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("no-change");
+      expect(readFileSync(path, "utf8")).toBe(raw);
+    } finally {
+      if (savedModelEnv === undefined) delete process.env.PI_REVIEW_MODEL;
+      else process.env.PI_REVIEW_MODEL = savedModelEnv;
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
 });
