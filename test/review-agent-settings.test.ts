@@ -10,12 +10,17 @@ import {
   getReviewSettingsTrackingAsync,
   hasReviewEnvOverrides,
   isTrustedReviewModel,
+  normalizeReviewFixLanding,
+  normalizeReviewFixSettings,
   readReviewSettingsFile,
+  readReviewSettingsFileWithStatus,
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
+  resolveReviewFixSettings,
   reviewSettingsSource,
   reviewSettingsTrackingForTest,
   reviewTierCoveredByEnv,
+  reviewTrackedFixWarning,
   reviewTrackedModelWarning,
   writeReviewSettingsFile,
   REVIEW_SETTINGS_RELATIVE_PATH,
@@ -416,5 +421,118 @@ describe("review agent settings", () => {
     expect(reviewSettingsSource({}, { light: { thinking: "low" } }, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toBe("repo");
     expect(reviewSettingsSource({}, undefined, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toBe("session");
     expect(reviewSettingsSource({}, {}, reviewSettingsTrackingForTest({ tracked: true, uncertain: false }))).toBe("session");
+  });
+});
+
+describe("review fix settings", () => {
+  test("normalizes fix landing values", () => {
+    expect(normalizeReviewFixLanding("unstaged")).toBe("unstaged");
+    expect(normalizeReviewFixLanding("per-fix-commit")).toBe("per-fix-commit");
+    expect(normalizeReviewFixLanding("  unstaged  ")).toBe("unstaged");
+    expect(normalizeReviewFixLanding("bogus")).toBeUndefined();
+    expect(normalizeReviewFixLanding("")).toBeUndefined();
+    expect(normalizeReviewFixLanding(undefined)).toBeUndefined();
+    expect(normalizeReviewFixLanding(42)).toBeUndefined();
+  });
+
+  test("normalizes fix settings and drops malformed values", () => {
+    expect(normalizeReviewFixSettings(undefined)).toBeUndefined();
+    expect(normalizeReviewFixSettings(null)).toBeUndefined();
+    expect(normalizeReviewFixSettings([])).toBeUndefined();
+    expect(normalizeReviewFixSettings("fix")).toBeUndefined();
+    expect(normalizeReviewFixSettings({
+      includeOptional: true,
+      landing: "per-fix-commit",
+      autoFix: false,
+    })).toEqual({
+      includeOptional: true,
+      landing: "per-fix-commit",
+      autoFix: false,
+    });
+    expect(normalizeReviewFixSettings({
+      includeOptional: "yes",
+      landing: "bogus",
+      autoFix: 1,
+    })).toEqual({});
+    expect(normalizeReviewFixSettings({
+      includeOptional: true,
+      landing: "  unstaged  ",
+    })).toEqual({ includeOptional: true, landing: "unstaged" });
+  });
+
+  test("round-trips fix keys alongside reviewer and light tiers", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-fix-settings-"));
+    writeReviewSettingsFile(repoRoot, {
+      reviewer: { model: "strong/model", thinking: "xhigh" },
+      light: { thinking: "low" },
+      fix: { includeOptional: true, landing: "per-fix-commit", autoFix: true },
+    });
+    expect(readReviewSettingsFile(repoRoot)).toEqual({
+      reviewer: { model: "strong/model", thinking: "xhigh" },
+      light: { thinking: "low" },
+      fix: { includeOptional: true, landing: "per-fix-commit", autoFix: true },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("existing reviewer and light files load unchanged without fix keys", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-fix-settings-"));
+    writeReviewSettingsFile(repoRoot, { reviewer: { model: "m" } });
+    const file = readReviewSettingsFile(repoRoot);
+    expect(file).toEqual({ reviewer: { model: "m" } });
+    expect(file?.fix).toBeUndefined();
+    expect(readReviewSettingsFileWithStatus(repoRoot).status).toBe("ok");
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("drops malformed fix values on read while keeping valid tiers", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-fix-settings-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({
+        reviewer: { model: "m" },
+        fix: { includeOptional: "yes", landing: "bogus", autoFix: 1 },
+      }),
+    );
+    expect(readReviewSettingsFile(repoRoot)).toEqual({
+      reviewer: { model: "m" },
+      fix: {},
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("reads a fix-only file as ok", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-fix-settings-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ fix: { landing: "unstaged" } }),
+    );
+    expect(readReviewSettingsFileWithStatus(repoRoot)).toMatchObject({
+      status: "ok",
+      file: { fix: { landing: "unstaged" } },
+    });
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("ignores tracked fix defaults with a warning", () => {
+    const trusted = reviewSettingsTrackingForTest({ tracked: false, uncertain: false });
+    const tracked = reviewSettingsTrackingForTest({ tracked: true, uncertain: false });
+    const uncertain = reviewSettingsTrackingForTest({ tracked: true, uncertain: true, reason: "boom" });
+    const file = { fix: { includeOptional: true, landing: "per-fix-commit" as const } };
+    expect(resolveReviewFixSettings(file, trusted)).toEqual({
+      includeOptional: true,
+      landing: "per-fix-commit",
+    });
+    expect(resolveReviewFixSettings(file, tracked)).toBeUndefined();
+    expect(resolveReviewFixSettings(file, uncertain)).toBeUndefined();
+    expect(resolveReviewFixSettings({ fix: {} }, trusted)).toBeUndefined();
+    expect(resolveReviewFixSettings(undefined, trusted)).toBeUndefined();
+    expect(reviewTrackedFixWarning(trusted, file)).toBeUndefined();
+    expect(reviewTrackedFixWarning(tracked, undefined)).toBeUndefined();
+    expect(reviewTrackedFixWarning(tracked, { fix: {} })).toBeUndefined();
+    expect(reviewTrackedFixWarning(tracked, file)).toContain("tracked in git");
+    expect(reviewTrackedFixWarning(uncertain, file)).toContain("Could not verify whether");
   });
 });

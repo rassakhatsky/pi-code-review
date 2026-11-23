@@ -21,6 +21,12 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS, REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS, sweepReviewAgentTempFiles, writeReviewAgentAssetIfChanged } from "../extensions/code-review/index.ts";
 import { createReviewTodoState, finalizeReviewTodoState, REVIEW_TODO_ENTRY, REVIEW_TODO_STATUS_KEY, type ReviewTodoState } from "../internal/review-todos.ts";
 import {
+  REVIEW_LOOP_MAX_ROUNDS,
+  createReviewLifecycleState,
+  disarmReviewLoop,
+  startReviewLoop,
+} from "../internal/review-lifecycle-state.ts";
+import {
   createExtensionHarness,
   testRoot,
   scope,
@@ -1003,6 +1009,37 @@ describe("code review extension foreground lifecycle", () => {
       toolName: "bash",
       input: { command: "git commit -m fix" },
     }, context)).toBeUndefined();
+  });
+
+  test("fix CLI overrides win once over file without prompting and leave file unchanged", async () => {
+    const { repoRoot } = createReviewRepository();
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ fix: { includeOptional: true, landing: "per-fix-commit", autoFix: false } }),
+    );
+    const before = readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8");
+    const completed = completedScopeState(repoRoot, 1);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n",
+    ]);
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    const selects: string[] = [];
+    (context.ui as unknown as { select: (label: string, choices: string[]) => Promise<string | undefined> }).select = async (label: string) => {
+      selects.push(label);
+      return undefined;
+    };
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--fix --findings-only --leave-unstaged", context);
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("suggestion blocks and the concrete fix directions under Findings");
+    expect(harness.sentMessages[0]).toContain("Keep fixes unstaged");
+    expect(selects).toEqual([]);
+    expect(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8")).toBe(before);
   });
 
   test("lists the active checklist without persisting an unchanged snapshot", async () => {
@@ -3294,7 +3331,7 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      const answers: Array<string | undefined> = ["inherit", "Follow session (/thinking)"];
+      const answers: Array<string | undefined> = ["inherit", "Follow session (/thinking)", "Findings only", "Leave fixes unstaged", "Off"];
       context.ui.select = async () => answers.shift();
       context.ui.confirm = async () => true;
       const command = harness.commands.get("code-review");
@@ -3387,10 +3424,18 @@ describe("code review extension foreground lifecycle", () => {
     }
   });
 
-  test("--config with env-pinned tiers skips prompts and never starts a review", async () => {
+  test("--config with env-pinned tiers and fix keys skips prompts and never starts a review", async () => {
     const { repoRoot } = createReviewRepository();
     const saved = saveReviewEnv();
     process.env.PI_REVIEW_MODEL = "env/model";
+    const savedFix = {
+      PI_REVIEW_FIX_SCOPE: process.env.PI_REVIEW_FIX_SCOPE,
+      PI_REVIEW_FIX_LANDING: process.env.PI_REVIEW_FIX_LANDING,
+      PI_REVIEW_FIX_AUTO: process.env.PI_REVIEW_FIX_AUTO,
+    };
+    process.env.PI_REVIEW_FIX_SCOPE = "findings";
+    process.env.PI_REVIEW_FIX_LANDING = "unstaged";
+    process.env.PI_REVIEW_FIX_AUTO = "0";
     try {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
@@ -3408,6 +3453,10 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.notifications.some(({ message }) => message.includes("Env overrides file for:"))).toBe(true);
       expect(harness.notifications.some(({ message }) => message.includes("made no changes"))).toBe(true);
     } finally {
+      for (const [key, value] of Object.entries(savedFix)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
       restoreReviewEnv(saved);
     }
   });
@@ -3462,7 +3511,7 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      const answers: Array<string | undefined> = ["Update values", "inherit", "Follow session (/thinking)"];
+      const answers: Array<string | undefined> = ["Update values", "inherit", "Follow session (/thinking)", "Findings only", "Leave fixes unstaged", "Off"];
       context.ui.select = async () => answers.shift();
       context.ui.confirm = async () => true;
       await harness.commands.get("code-review")!.handler("--config", context);
@@ -3472,6 +3521,7 @@ describe("code review extension foreground lifecycle", () => {
       expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
         reviewer: {},
         light: {},
+        fix: { includeOptional: false, landing: "unstaged", autoFix: false },
       });
     } finally {
       restoreReviewEnv(saved);
@@ -3604,7 +3654,12 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      context.ui.select = async () => "inherit";
+      context.ui.select = async (title: string) => {
+        if (title === "Review fix scope") return "Findings only";
+        if (title === "Review fix landing") return "Leave fixes unstaged";
+        if (title === "Review auto-fix after review") return "Off";
+        return "inherit";
+      };
       context.ui.confirm = async () => false;
       await harness.commands.get("code-review")!.handler("--config", context);
       expect(harness.sentMessages).toHaveLength(0);
@@ -3673,5 +3728,74 @@ describe("code review extension foreground lifecycle", () => {
     if (!command) throw new Error("code-review-feedback was not registered.");
     await command.handler("code-reviewer fixed", context);
     expect(harness.notifications.some(({ message }) => message.includes("Unable to update git exclude"))).toBe(true);
+  });
+});
+
+describe("review loop state", () => {
+  test("defaults to undefined with a fixed 3-round budget", () => {
+    expect(REVIEW_LOOP_MAX_ROUNDS).toBe(3);
+    const state = createReviewLifecycleState();
+    expect(state.reviewLoopState).toBeUndefined();
+  });
+
+  test("starts a loop with remaining, maxRounds, and review phase", () => {
+    const state = createReviewLifecycleState();
+    startReviewLoop(state);
+    expect(state.reviewLoopState).toEqual({ remaining: 3, maxRounds: 3, phase: "review" });
+  });
+
+  test("disarm clears an active loop and is a no-op when idle", () => {
+    const state = createReviewLifecycleState();
+    disarmReviewLoop(state);
+    expect(state.reviewLoopState).toBeUndefined();
+    startReviewLoop(state);
+    disarmReviewLoop(state);
+    expect(state.reviewLoopState).toBeUndefined();
+  });
+
+  test("--loop dispatches a review turn without an error notice", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.notifications.some(({ level }) => level === "error")).toBe(false);
+    await finishReviewTurn(harness, context);
+  });
+
+  test("--loop on an empty diff notifies instead of dispatching", async () => {
+    const { repoRoot } = createReviewRepository();
+    runGit(repoRoot, "switch", "main");
+    writeFileSync(join(repoRoot, "empty-probe.txt"), "probe\n");
+    runGit(repoRoot, "add", "empty-probe.txt");
+    runGit(repoRoot, "commit", "-m", "empty probe");
+    runGit(repoRoot, "switch", "-c", "review-empty");
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    const command = harness.commands.get("code-review");
+    if (!command) throw new Error("code-review was not registered.");
+    await command.handler("--loop", context);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.some(({ message }) => message.includes("empty"))).toBe(true);
+    expect(harness.notifications.some(({ message }) => message.includes("--loop forces auto-fix"))).toBe(false);
+  });
+
+  test("shutdown after a --loop start settles without an active checklist", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    await harness.lifecycle.get("session_shutdown")?.({ type: "session_shutdown" }, context);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(harness.activeTools()).toEqual(["bash"]);
+  });
+
+  test("navigation interrupt after a --loop start settles without an active checklist", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    await harness.lifecycle.get("session_before_tree")?.({ type: "session_before_tree" }, context);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
   });
 });

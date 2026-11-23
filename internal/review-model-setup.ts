@@ -1,7 +1,9 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import {
+  collectInvalidReviewFixEnvWarnings,
   deleteReviewSettingsFile,
+  findInvalidReviewFileFix,
   findInvalidReviewFileModel,
   findInvalidReviewFileThinking,
   getReviewSettingsTrackingAsync,
@@ -10,13 +12,18 @@ import {
   readReviewSettingsFile,
   readReviewSettingsFileWithStatus,
   resolveReviewAgentSettings,
+  resolveReviewFixDefaults,
+  reviewFixEnvCoverage,
+  reviewFixSource,
   reviewSettingsSource,
   reviewTierCoveredByEnv,
+  reviewTrackedFixWarning,
   reviewTrackedModelWarning,
   writeReviewSettingsFile,
   REVIEW_SETTINGS_RELATIVE_PATH,
   REVIEW_THINKING_LEVELS,
   type ReviewAgentTier,
+  type ReviewFixLanding,
   type ReviewSettingsFile,
   type ReviewThinkingLevel,
 } from "./review-agent-settings.js";
@@ -27,6 +34,10 @@ const FOLLOW_SESSION_THINKING_LABEL = "Follow session (/thinking)";
 export const REVIEW_MODEL_INHERIT_ID = "inherit";
 
 export const REVIEW_SETUP_GATE_CHOICES = ["Keep current", "Update values", "Reset to inherit (delete file)"] as const;
+
+export const REVIEW_FIX_SCOPE_OPTIONS = ["Findings only", "Findings + optional"] as const;
+export const REVIEW_FIX_LANDING_OPTIONS = ["Leave fixes unstaged", "Commit each fix as you go"] as const;
+export const REVIEW_FIX_AUTO_OPTIONS = ["Off", "On"] as const;
 
 export type ReviewSetupGateChoice = (typeof REVIEW_SETUP_GATE_CHOICES)[number];
 
@@ -221,6 +232,61 @@ async function promptForReviewThinking(
   return normalizeReviewThinking(picked) ?? "follow";
 }
 
+function formatReviewFixScopeValue(includeOptional: boolean): string {
+  return includeOptional ? "findings+optional" : "findings";
+}
+
+export function formatReviewFixSummary(
+  includeOptional: boolean,
+  landing: ReviewFixLanding,
+  autoFix: boolean,
+): string {
+  return `${formatReviewFixScopeValue(includeOptional)} / ${landing} / auto-fix ${autoFix ? "on" : "off"}`;
+}
+
+async function promptForReviewFixScope(
+  ctx: ExtensionContext,
+  currentIncludeOptional: boolean,
+): Promise<boolean | undefined> {
+  const ordered =
+    currentIncludeOptional
+      ? [REVIEW_FIX_SCOPE_OPTIONS[1], REVIEW_FIX_SCOPE_OPTIONS[0]]
+      : [REVIEW_FIX_SCOPE_OPTIONS[0], REVIEW_FIX_SCOPE_OPTIONS[1]];
+  const picked = await ctx.ui.select("Review fix scope", [...ordered]);
+  if (picked === undefined) return undefined;
+  if (picked === REVIEW_FIX_SCOPE_OPTIONS[1]) return true;
+  if (picked === REVIEW_FIX_SCOPE_OPTIONS[0]) return false;
+  return undefined;
+}
+
+async function promptForReviewFixLanding(
+  ctx: ExtensionContext,
+  currentLanding: ReviewFixLanding,
+): Promise<ReviewFixLanding | undefined> {
+  const unstagedLabel = REVIEW_FIX_LANDING_OPTIONS[0];
+  const commitLabel = REVIEW_FIX_LANDING_OPTIONS[1];
+  const ordered = currentLanding === "per-fix-commit" ? [commitLabel, unstagedLabel] : [unstagedLabel, commitLabel];
+  const picked = await ctx.ui.select("Review fix landing", [...ordered]);
+  if (picked === undefined) return undefined;
+  if (picked === commitLabel) return "per-fix-commit";
+  if (picked === unstagedLabel) return "unstaged";
+  return undefined;
+}
+
+async function promptForReviewFixAuto(
+  ctx: ExtensionContext,
+  currentAutoFix: boolean,
+): Promise<boolean | undefined> {
+  const onLabel = REVIEW_FIX_AUTO_OPTIONS[1];
+  const offLabel = REVIEW_FIX_AUTO_OPTIONS[0];
+  const ordered = currentAutoFix ? [onLabel, offLabel] : [offLabel, onLabel];
+  const picked = await ctx.ui.select("Review auto-fix after review", [...ordered]);
+  if (picked === undefined) return undefined;
+  if (picked === onLabel) return true;
+  if (picked === offLabel) return false;
+  return undefined;
+}
+
 export async function ensureReviewModelSetup(
   ctx: ExtensionContext,
   repoRoot: string,
@@ -251,23 +317,45 @@ export async function ensureReviewModelSetup(
       "warning",
     );
   }
+  const invalidFix = findInvalidReviewFileFix(repoRoot);
+  if (invalidFix.length > 0) {
+    ctx.ui.notify(
+      `Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`,
+      "warning",
+    );
+  }
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);
   const trustedModel = isTrustedReviewModel(tracking);
   const trackingWarning = reviewTrackedModelWarning(tracking, existing);
   if (trackingWarning && ctx.hasUI) {
     ctx.ui.notify(trackingWarning, "warning");
   }
+  const fixTrackingWarning = reviewTrackedFixWarning(tracking, existing);
+  if (fixTrackingWarning) {
+    ctx.ui.notify(fixTrackingWarning, "warning");
+  }
+  for (const warning of collectInvalidReviewFixEnvWarnings(env)) {
+    ctx.ui.notify(warning, "warning");
+  }
   // --config with a readable file offers Keep / Update / Reset first so a
   // re-run never clobbers a good config and reset (delete file) restores
-  // session-follow without hand-deleting. Missing keys already resolve to
+  // session-follow without hand-deleting. Model missing keys already resolve to
   // the session via resolveReviewAgentSettings, so reset just deletes.
-  if (forceReprompt && ctx.hasUI && settingsStatus.status === "ok" && existing) {
-    if (tiers.some((tier) => !reviewTierCoveredByEnv(env, tier))) {
+  // Fix keys share the same gate: Keep preserves them, Update re-prompts
+  // them below, Reset deletes the file so models follow the session again
+  // and fix answers fall back to safe defaults.
+  let configUpdate = false;
+  if (forceReprompt && ctx.hasUI) {
+    if (settingsStatus.status === "ok" && existing) {
+      // Always offer the gate when a file exists: env-pinned tiers need no
+      // tier prompt, but fix Update/Reset must stay available.
       const summarize = (tier: ReviewAgentTier): string =>
         `${tier} ${existing[tier]?.model ?? "inherit"} / ${existing[tier]?.thinking ?? "follow-session"}`;
+      const fixDefaults = resolveReviewFixDefaults(env, existing, tracking);
+      const fixSummary = `fix ${formatReviewFixSummary(fixDefaults.includeOptional, fixDefaults.landing, fixDefaults.autoFix)}`;
       const [KEEP_CURRENT, UPDATE_VALUES, RESET_TO_INHERIT] = REVIEW_SETUP_GATE_CHOICES;
       const choice = await ctx.ui.select(
-        `Review setup - current: ${tiers.map(summarize).join(", ")} (missing keys follow the session)`,
+        `Review setup - current: ${tiers.map(summarize).join(", ")}, ${fixSummary} (model keys follow the session; fix keys follow safe defaults)`,
         [...REVIEW_SETUP_GATE_CHOICES],
       );
       if (choice === undefined) return "no-change";
@@ -287,6 +375,12 @@ export async function ensureReviewModelSetup(
         }
         return "reset";
       }
+      configUpdate = true;
+    } else {
+      // Missing or unreadable file under --config: prompt unpinned fix
+      // defaults too so users do not need a second --config run (or get
+      // locked out when model tiers are env-pinned).
+      configUpdate = true;
     }
   }
   // A tier with an unrecognized saved thinking or model level counts as missing so
@@ -403,12 +497,15 @@ export async function ensureReviewModelSetup(
       missing.push(...inheritUnsupported.filter((t) => !missing.includes(t)));
     }
   }
-  if (missing.length === 0) return "no-change";
+  if (missing.length === 0 && !configUpdate) return "no-change";
   if (!ctx.hasUI) return "no-change";
-  notifyReviewCatalogueWarnings(ctx, getCatalogue());
+  if (missing.length > 0) notifyReviewCatalogueWarnings(ctx, getCatalogue());
   const file: ReviewSettingsFile = {};
   if (existing?.reviewer !== undefined) file.reviewer = existing.reviewer;
   if (existing?.light !== undefined) file.light = existing.light;
+  // Fix keys ride along untouched: tier prompts never drop them, and only
+  // the --config Update fix prompts below overwrite them.
+  if (existing?.fix !== undefined) file.fix = { ...existing.fix };
   // Setup prompts for model (from the same catalogue `/models` shows) and
   // thinking level per tier and saves both to the local-only repo file.
   // Env still wins at resolve time, which is how CI pins models headlessly.
@@ -479,6 +576,31 @@ export async function ensureReviewModelSetup(
     const { ids, byId } = getCatalogue();
     if (!(await askTier(missing[0], ids, byId))) return "no-change";
   }
+  // --config Update also refreshes fix defaults; unpinned tiers still re-prompt first:
+  // only non-env fix keys prompt, and cancelling keeps the whole file.
+  if (configUpdate) {
+    const coverage = reviewFixEnvCoverage(env);
+    const currentFix = resolveReviewFixDefaults(env, file, tracking);
+    if (!coverage.scope) {
+      const scope = await promptForReviewFixScope(ctx, currentFix.includeOptional);
+      if (scope === undefined) return "no-change";
+      file.fix = { ...file.fix, includeOptional: scope };
+    }
+    const scopedFix = resolveReviewFixDefaults(env, file, tracking);
+    if (!coverage.landing) {
+      const landing = await promptForReviewFixLanding(ctx, scopedFix.landing);
+      if (landing === undefined) return "no-change";
+      file.fix = { ...file.fix, landing };
+    }
+    const landedFix = resolveReviewFixDefaults(env, file, tracking);
+    if (!coverage.auto) {
+      const autoFix = await promptForReviewFixAuto(ctx, landedFix.autoFix);
+      if (autoFix === undefined) return "no-change";
+      file.fix = { ...file.fix, autoFix };
+    }
+    if (file.fix && Object.keys(file.fix).length === 0) delete file.fix;
+  }
+  if (Object.keys(file).length === 0 || JSON.stringify(file) === JSON.stringify(existing ?? {})) return "no-change";
   try {
     writeReviewSettingsFile(repoRoot, file);
   } catch (error) {
@@ -507,21 +629,42 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, tracking);
   const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, tracking);
   const where = source === "env" ? "environment" : source === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
+  const fixDefaults = resolveReviewFixDefaults(process.env, file, tracking);
+  const fixSource = reviewFixSource(process.env, file, tracking);
+  const fixWhere =
+    fixSource === "environment" ? "environment" : fixSource === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : fixSource === "mixed" ? "mixed sources (see pins below)" : "safe defaults";
   const lines = [
     `Review models (${where}): reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}.`,
     `File: ${REVIEW_SETTINGS_RELATIVE_PATH} (${status.status}${status.status === "ok" ? `, reviewer ${file?.reviewer?.model ?? "inherit"} / ${file?.reviewer?.thinking ?? "follow-session"}, light ${file?.light?.model ?? "inherit"} / ${file?.light?.thinking ?? "follow-session"}` : ""}).`,
+    `Fix defaults (${fixWhere}): scope ${fixDefaults.includeOptional ? "findings+optional" : "findings"}, landing ${fixDefaults.landing}, auto-fix ${fixDefaults.autoFix ? "on" : "off"}.`,
   ];
   const trackingWarning = reviewTrackedModelWarning(tracking, file);
   if (trackingWarning) lines.push(trackingWarning);
+  const fixTrackingWarning = reviewTrackedFixWarning(tracking, file);
+  if (fixTrackingWarning) lines.push(fixTrackingWarning);
+  const invalidFix = findInvalidReviewFileFix(repoRoot);
+  if (invalidFix.length > 0) lines.push(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`);
+  for (const warning of collectInvalidReviewFixEnvWarnings(process.env)) {
+    lines.push(warning);
+  }
   const envPinned: string[] = [];
   if (reviewTierCoveredByEnv(process.env, "reviewer")) envPinned.push("reviewer");
   if (reviewTierCoveredByEnv(process.env, "light")) envPinned.push("light");
   if (envPinned.length > 0) {
     lines.push(`Env overrides file for: ${envPinned.join(", ")}. Unset PI_REVIEW_* to let the file apply.`);
   }
-  // shortcut: env wins over the file, file wins over the session. The file
+  const fixCoverage = reviewFixEnvCoverage(process.env);
+  const fixPinned: string[] = [];
+  if (fixCoverage.scope) fixPinned.push("scope");
+  if (fixCoverage.landing) fixPinned.push("landing");
+  if (fixCoverage.auto) fixPinned.push("auto-fix");
+  if (fixPinned.length > 0) {
+    lines.push(`Fix env overrides file for: ${fixPinned.join(", ")}. Unset PI_REVIEW_FIX_* to let the file apply.`);
+  }
+  // shortcut: env wins over the file, file wins over the session for models
+  // and safe defaults for fix. The file
   // is intended to stay local-only (kept out of git); do not commit it.
-  lines.push("Precedence: PI_REVIEW_* env, then the repo file, then the session.");
+  lines.push("Precedence: PI_REVIEW_* env and PI_REVIEW_FIX_* env, then the repo file, then the session for models and safe defaults for fix.");
   return lines.join("\n");
 }
 

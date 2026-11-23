@@ -39,6 +39,7 @@ export type ExtensionHarnessOptions = {
   mode?: "text" | "tui";
   dropSendUserMessage?: boolean;
   fireAndForgetSendUserMessage?: boolean;
+  voidReturnSendUserMessage?: boolean;
   suppressInputHook?: boolean;
   delayInputHookMs?: number;
   resolveDispatchWithoutBefore?: boolean;
@@ -117,6 +118,7 @@ export function createExtensionHarness(
       if (options.failSendUserMessage) throw new Error("Prompt dispatch unavailable");
       if (options.rejectSendUserMessage) return Promise.reject(new Error(options.rejectSendUserMessage));
       sentMessages.push(message);
+      if (options.voidReturnSendUserMessage) return;
       const observeInput = () => {
         if (!options.suppressInputHook) {
           void lifecycle.get("input")?.({ type: "input", text: message, source: "extension" });
@@ -317,6 +319,7 @@ export function createReviewContext(
   state?: ReviewTodoState,
   isIdle: () => boolean = () => true,
   assistantMessages: string[] = [],
+  branchExtras: unknown[] = [],
 ): ExtensionContext {
   return {
     mode: harness.mode,
@@ -329,9 +332,10 @@ export function createReviewContext(
       getBranch: () => state
         ? [
           ...assistantMessages.map((text) => ({ type: "message", message: { role: "assistant", content: text } })),
+          ...branchExtras,
           { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
         ]
-        : [],
+        : [...branchExtras],
       getEntries: () => harness.appendedEntries.map(({ entry, data }) => ({
         type: "custom",
         customType: entry,

@@ -32,9 +32,19 @@ export type ReviewTierFileSettings = {
   thinking?: ReviewThinkingLevel;
 };
 
+export const REVIEW_FIX_LANDINGS = ["unstaged", "per-fix-commit"] as const;
+export type ReviewFixLanding = (typeof REVIEW_FIX_LANDINGS)[number];
+
+export type ReviewFixSettings = {
+  includeOptional?: boolean;
+  landing?: ReviewFixLanding;
+  autoFix?: boolean;
+};
+
 export type ReviewSettingsFile = {
   reviewer?: ReviewTierFileSettings;
   light?: ReviewTierFileSettings;
+  fix?: ReviewFixSettings;
 };
 
 export type ReviewSettingsSource = "env" | "repo" | "session";
@@ -110,6 +120,27 @@ function normalizeFileTierSettings(value: unknown): ReviewTierFileSettings | und
   return settings;
 }
 
+export function normalizeReviewFixLanding(value: unknown): ReviewFixLanding | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return (REVIEW_FIX_LANDINGS as readonly string[]).includes(trimmed)
+    ? trimmed as ReviewFixLanding
+    : undefined;
+}
+
+export function normalizeReviewFixSettings(value: unknown): ReviewFixSettings | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const settings: ReviewFixSettings = {};
+  if (typeof record.includeOptional === "boolean") settings.includeOptional = record.includeOptional;
+  const landing = normalizeReviewFixLanding(record.landing);
+  if (landing) settings.landing = landing;
+  if (typeof record.autoFix === "boolean") settings.autoFix = record.autoFix;
+  // Empty fix normalizes to {} but resolves as absent (safe defaults);
+  // unlike tiers it does not suppress prompts, only keeps status ok.
+  return settings;
+}
+
 export function readReviewSettingsFile(repoRoot: string): ReviewSettingsFile | undefined {
   return readReviewSettingsFileWithStatus(repoRoot).file;
 }
@@ -150,6 +181,137 @@ export function reviewTrackedModelWarning(
     return "Review settings file is tracked in git; its saved model pin is ignored. Untrack it to use a local model pin.";
   }
   return undefined;
+}
+
+export function reviewTrackedFixWarning(
+  tracking: ReviewSettingsTracking,
+  file: ReviewSettingsFile | undefined,
+): string | undefined {
+  if (!file?.fix || Object.keys(file.fix).length === 0) return undefined;
+  if (tracking.uncertain) {
+    const detail = tracking.reason ? ` (${tracking.reason})` : "";
+    return `Could not verify whether ${REVIEW_SETTINGS_RELATIVE_PATH} is tracked in git; ignoring any saved fix defaults.${detail}`;
+  }
+  if (tracking.tracked) {
+    return "Review settings file is tracked in git; its saved fix defaults are ignored. Untrack it to use local fix defaults.";
+  }
+  return undefined;
+}
+
+export function resolveReviewFixSettings(
+  file: ReviewSettingsFile | undefined,
+  tracking: ReviewSettingsTracking,
+): ReviewFixSettings | undefined {
+  if (!isTrustedReviewModel(tracking)) return undefined;
+  if (!file?.fix) return undefined;
+  const normalized = normalizeReviewFixSettings(file.fix);
+  if (!normalized || Object.keys(normalized).length === 0) return undefined;
+  return normalized;
+}
+
+export const REVIEW_FIX_SCOPE_ENV = "PI_REVIEW_FIX_SCOPE";
+export const REVIEW_FIX_LANDING_ENV = "PI_REVIEW_FIX_LANDING";
+export const REVIEW_FIX_AUTO_ENV = "PI_REVIEW_FIX_AUTO";
+
+export function normalizeReviewFixScopeEnv(value: string | undefined): boolean | undefined {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (normalized === "findings") return false;
+  if (normalized === "findings-optional") return true;
+  return undefined;
+}
+
+export function normalizeReviewFixLandingEnv(value: string | undefined): ReviewFixLanding | undefined {
+  return normalizeReviewFixLanding(value?.trim().toLowerCase());
+}
+
+export function normalizeReviewFixAutoEnv(value: string | undefined): boolean | undefined {
+  const normalized = value?.trim();
+  if (normalized === "1") return true;
+  if (normalized === "0") return false;
+  return undefined;
+}
+
+export function collectInvalidReviewFixEnvWarnings(
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  const warnings: string[] = [];
+  const rawScope = env[REVIEW_FIX_SCOPE_ENV];
+  if (rawScope?.trim() && normalizeReviewFixScopeEnv(rawScope) === undefined) {
+    warnings.push(`Ignoring invalid ${REVIEW_FIX_SCOPE_ENV}="${rawScope.trim()}" (expected "findings" or "findings-optional").`);
+  }
+  const rawLanding = env[REVIEW_FIX_LANDING_ENV];
+  if (rawLanding?.trim() && normalizeReviewFixLandingEnv(rawLanding) === undefined) {
+    warnings.push(`Ignoring invalid ${REVIEW_FIX_LANDING_ENV}="${rawLanding.trim()}" (expected "unstaged" or "per-fix-commit").`);
+  }
+  const rawAuto = env[REVIEW_FIX_AUTO_ENV];
+  if (rawAuto?.trim() && normalizeReviewFixAutoEnv(rawAuto) === undefined) {
+    warnings.push(`Ignoring invalid ${REVIEW_FIX_AUTO_ENV}="${rawAuto.trim()}" (expected "0" or "1").`);
+  }
+  return warnings;
+}
+
+export type ReviewFixDefaults = {
+  includeOptional: boolean;
+  landing: ReviewFixLanding;
+  scopeConfigured: boolean;
+  landingConfigured: boolean;
+  autoFix: boolean;
+};
+
+export function resolveReviewFixDefaults(
+  env: Readonly<Record<string, string | undefined>>,
+  file: ReviewSettingsFile | undefined,
+  tracking: ReviewSettingsTracking,
+): ReviewFixDefaults {
+  const envScope = normalizeReviewFixScopeEnv(env[REVIEW_FIX_SCOPE_ENV]);
+  const envLanding = normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]);
+  const envAuto = normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]);
+  const fileFix = resolveReviewFixSettings(file, tracking);
+  const includeOptional = envScope ?? fileFix?.includeOptional ?? false;
+  const landing = envLanding ?? fileFix?.landing ?? "unstaged";
+  const autoFix = envAuto ?? fileFix?.autoFix ?? false;
+  return {
+    includeOptional,
+    landing,
+    scopeConfigured: envScope !== undefined || fileFix?.includeOptional !== undefined,
+    landingConfigured: envLanding !== undefined || fileFix?.landing !== undefined,
+    autoFix,
+  };
+}
+
+// Per-key provenance for the three fix answers. A single label cannot
+// represent env-pinned scope with file-backed landing, so mixed origins
+// report as "mixed" instead of claiming one source for all three.
+export type ReviewFixSource = "environment" | "repo" | "session" | "mixed";
+
+export function reviewFixSource(
+  env: Readonly<Record<string, string | undefined>>,
+  file: ReviewSettingsFile | undefined,
+  tracking: ReviewSettingsTracking,
+): ReviewFixSource {
+  const fileFix = resolveReviewFixSettings(file, tracking);
+  const sources = [
+    normalizeReviewFixScopeEnv(env[REVIEW_FIX_SCOPE_ENV]) !== undefined ? "environment" : fileFix?.includeOptional !== undefined ? "repo" : "session",
+    normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]) !== undefined ? "environment" : fileFix?.landing !== undefined ? "repo" : "session",
+    normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]) !== undefined ? "environment" : fileFix?.autoFix !== undefined ? "repo" : "session",
+  ] as const;
+  if (sources.every((source) => source === "environment")) return "environment";
+  if (sources.every((source) => source === "repo")) return "repo";
+  if (sources.every((source) => source === "session")) return "session";
+  return "mixed";
+}
+
+export function reviewFixEnvCoverage(env: Readonly<Record<string, string | undefined>>): {
+  scope: boolean;
+  landing: boolean;
+  auto: boolean;
+} {
+  return {
+    scope: normalizeReviewFixScopeEnv(env[REVIEW_FIX_SCOPE_ENV]) !== undefined,
+    landing: normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]) !== undefined,
+    auto: normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]) !== undefined,
+  };
 }
 
 export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<ReviewSettingsTracking> {
@@ -194,9 +356,11 @@ export function readReviewSettingsFileWithStatus(repoRoot: string): {
   const file: ReviewSettingsFile = {};
   const reviewer = normalizeFileTierSettings(record.reviewer);
   const light = normalizeFileTierSettings(record.light);
+  const fix = normalizeReviewFixSettings(record.fix);
   if (reviewer) file.reviewer = reviewer;
   if (light) file.light = light;
-  if (file.reviewer === undefined && file.light === undefined) return { status: "unreadable", raw };
+  if (fix) file.fix = fix;
+  if (file.reviewer === undefined && file.light === undefined && file.fix === undefined) return { status: "unreadable", raw };
   return { status: "ok", file, raw };
 }
 
@@ -239,6 +403,40 @@ export function findInvalidReviewFileModel(repoRoot: string): string[] {
 /** Tier names whose saved thinking value is a non-empty string no level normalizes. */
 export function findInvalidReviewFileThinking(repoRoot: string): string[] {
   return findInvalidReviewFileField(repoRoot, "thinking", (value) => normalizeReviewThinking(value) !== undefined);
+}
+
+/** Fix field names whose saved value no fix normalizer accepts. */
+export function findInvalidReviewFixFields(fixValue: unknown): string[] {
+  if (fixValue === undefined) return [];
+  if (typeof fixValue !== "object" || fixValue === null || Array.isArray(fixValue)) return ["fix"];
+  const record = fixValue as Record<string, unknown>;
+  const invalid: string[] = [];
+  if ("includeOptional" in record && typeof record.includeOptional !== "boolean") invalid.push("includeOptional");
+  if ("autoFix" in record && typeof record.autoFix !== "boolean") invalid.push("autoFix");
+  if ("landing" in record && normalizeReviewFixLanding(record.landing) === undefined) invalid.push("landing");
+  for (const key of Object.keys(record)) {
+    if (key !== "includeOptional" && key !== "autoFix" && key !== "landing") invalid.push(key);
+  }
+  return invalid;
+}
+
+/** Fix field names with malformed saved values in the repo file. */
+export function findInvalidReviewFileFix(repoRoot: string): string[] {
+  const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch {
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (typeof parsed !== "object" || parsed === null) return [];
+  return findInvalidReviewFixFields((parsed as Record<string, unknown>).fix);
 }
 
 export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettingsFile): void {

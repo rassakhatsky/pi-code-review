@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseReviewCommandArgs, REVIEW_COMMAND_OPTIONS } from "../internal/review-command-args.ts";
+import { formatReviewCommandOptions, parseReviewCommandArgs, REVIEW_COMMAND_OPTIONS } from "../internal/review-command-args.ts";
 
 describe("review command args", () => {
   test("parses the full review and single-lens forms", () => {
@@ -85,6 +85,10 @@ describe("review command args", () => {
       deepReview: false,
       fixReview: false,
       configReview: true,
+      loopReview: false,
+      fixScope: undefined,
+      fixLanding: undefined,
+      noAutoFix: false,
       prNumber: undefined,
       mode: "full",
       agent: undefined,
@@ -96,6 +100,39 @@ describe("review command args", () => {
       expect(parsed.kind).toBe("error");
       if (parsed.kind === "error") expect(parsed.message).toContain("--config");
     }
+  });
+
+  test("parses --loop alone and with compatible intent flags", () => {
+    expect(parseReviewCommandArgs("--loop")).toEqual(
+      expect.objectContaining({ kind: "run", loopReview: true }),
+    );
+    for (const args of ["--loop --quick", "--loop --deep", "--loop --full", "--loop --nits", "--loop --pr 123", "--loop --only code-reviewer", "--loop --reviewer --quick", "--loop --reviewer --nits"]) {
+      expect(parseReviewCommandArgs(args)).toEqual(
+        expect.objectContaining({ kind: "run", loopReview: true }),
+      );
+    }
+    expect(parseReviewCommandArgs("")).toEqual(expect.objectContaining({ kind: "run", loopReview: false }));
+  });
+
+  test("rejects --loop with --fix, --config, --no-auto-fix, and bare --reviewer", () => {
+    for (const args of ["--loop --fix", "--loop --config", "--loop --no-auto-fix", "--loop --reviewer"]) {
+      const parsed = parseReviewCommandArgs(args);
+      expect(parsed.kind).toBe("error");
+      if (parsed.kind === "error") expect(parsed.message).toContain("--loop");
+    }
+    for (const args of ["--loop --commit", "--loop --leave-unstaged", "--loop --findings-only", "--loop --include-optional"]) {
+      const parsed = parseReviewCommandArgs(args);
+      expect(parsed.kind).toBe("error");
+      if (parsed.kind === "error") expect(parsed.message).toContain("--fix");
+    }
+    const fixError = parseReviewCommandArgs("--loop --fix");
+    if (fixError.kind === "error") expect(fixError.message).toContain("--fix");
+    const configError = parseReviewCommandArgs("--loop --config");
+    if (configError.kind === "error") expect(configError.message).toContain("--config");
+    const noAutoFixError = parseReviewCommandArgs("--loop --no-auto-fix");
+    if (noAutoFixError.kind === "error") expect(noAutoFixError.message).toContain("--no-auto-fix");
+    const reviewerError = parseReviewCommandArgs("--loop --reviewer");
+    if (reviewerError.kind === "error") expect(reviewerError.message).toContain("--reviewer");
   });
 
   test("answers --help without running", () => {
@@ -111,9 +148,19 @@ describe("review command args", () => {
     for (const { flag } of REVIEW_COMMAND_OPTIONS) {
       // The unknown-flag error names every flag the parser accepts.
       expect(error.message).toContain(flag);
-      // And every tabled flag parses: --only/--pr need their values.
-      const probe = flag === "--only <agent>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag;
+      // And every tabled flag parses: --only/--pr need their values,
+      // fix-scoped overrides need --fix (except --no-auto-fix).
+      const probe = flag === "--only <agent>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag === "--findings-only" || flag === "--include-optional" || flag === "--commit" || flag === "--leave-unstaged" ? `--fix ${flag}` : flag;
       expect(parseReviewCommandArgs(probe).kind).not.toBe("error");
+    }
+  });
+
+  test("formats help options with spacing between every flag and its description", () => {
+    const lines = formatReviewCommandOptions();
+    expect(lines).toHaveLength(REVIEW_COMMAND_OPTIONS.length);
+    for (const [index, { flag, help }] of REVIEW_COMMAND_OPTIONS.entries()) {
+      expect(lines[index]).toMatch(new RegExp(`^  ${flag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}  +`));
+      expect(lines[index]).toContain(help);
     }
   });
 });
