@@ -388,4 +388,44 @@ describe("loop chain rule", () => {
     expect(harness.sentMessages.length).toBe(sentBeforeFinalFix);
     expect(harness.notifications.some((n) => n.message.includes("budget exhausted"))).toBe(true);
   });
+
+  test("HEAD advanced under --loop --pr dispatches an incremental re-review and preserves prNumber", async () => {
+    const { chmodSync, mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { repoRoot } = createReviewRepository();
+    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    const binDir = mkdtempSync(join(tmpdir(), "pi-loop-pr-gh-"));
+    const ghPath = join(binDir, "gh");
+    writeFileSync(
+      ghPath,
+      "#!/bin/sh\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"view\" ]; then echo '{\"title\":\"T\",\"body\":\"B\",\"baseRefName\":\"main\"}'; exit 0; fi\nexit 1\n",
+    );
+    chmodSync(ghPath, 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${previousPath ?? ""}`;
+    try {
+      const { createReviewTodoState } = await import("../internal/review-todos.ts");
+      const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
+      const context = createReviewContext(repoRoot, harness);
+      await startReviewTurn(harness, "code-review", "--loop --pr 123", context);
+      await emitSuccessfulReviewerFanout(harness, context);
+      await completeEveryTodo(harness, context);
+      await finishWithReport(harness, context, REPORT_ONE);
+      const sentAfterReview = harness.sentMessages.length;
+      writeFileSync(join(repoRoot, "fix.txt"), "fix\n");
+      runGit(repoRoot, "add", "fix.txt");
+      runGit(repoRoot, "commit", "-m", "fix");
+      await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+      expect(harness.sentMessages.length).toBe(sentAfterReview + 1);
+      const rereview = harness.sentMessages.at(-1) ?? "";
+      expect(rereview).toContain("Re-review");
+      expect(rereview).toContain("#123");
+      expect(harness.appendedStates.at(-1)?.reviewIntent).toMatchObject({ prNumber: 123 });
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      rmSync(binDir, { recursive: true, force: true });
+    }
+  });
 });

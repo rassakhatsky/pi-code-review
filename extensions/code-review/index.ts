@@ -504,12 +504,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       ? lifecycle.reviewTodoState
       : undefined;
 
-    if (mode === "full" && !fullReview && prNumber === undefined && previousCompleted?.scope) {
+    if (mode === "full" && !fullReview && previousCompleted?.scope) {
       const previousScope = previousCompleted.scope;
-      const currentIntent = { nits: lifecycle.reviewNitsEnabled, deep: lifecycle.reviewDeepEnabled, reviewer: lifecycle.reviewReviewerEnabled };
+      const currentIntent = {
+        nits: lifecycle.reviewNitsEnabled,
+        deep: lifecycle.reviewDeepEnabled,
+        reviewer: lifecycle.reviewReviewerEnabled,
+        ...(prNumber !== undefined ? { prNumber } : {}),
+      };
       // A prior run under different intent flags never satisfies a plain re-review.
       const intentMatches = reviewIntentMatches(previousCompleted.reviewIntent, currentIntent);
-      if (intentMatches && reviewScopeIdentity(previousScope) === reviewScopeIdentity(scope)) {
+      if (prNumber === undefined && intentMatches && reviewScopeIdentity(previousScope) === reviewScopeIdentity(scope)) {
         const findingsCount = previousCompleted.findingsCount;
         // The skip return bypasses the prompt's stale-baseline warning, so
         // carry it here instead of reporting a clean skip on a stale base.
