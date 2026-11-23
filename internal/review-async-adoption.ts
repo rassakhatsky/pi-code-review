@@ -27,9 +27,10 @@ export type AsyncWorkflowCompletion = {
   children: AsyncWorkflowChildCompletion[];
 };
 
-function notifiedChildRuns(entry: unknown): AsyncWorkflowChildCompletion[] | undefined {
-  if (!isRecord(entry) || entry.type !== "custom_message" || entry.customType !== "subagent-notify") return undefined;
-  if (!isRecord(entry.details) || !Array.isArray(entry.details.runs)) return undefined;
+function notifiedChildRunGroups(entry: unknown): AsyncWorkflowChildCompletion[][] {
+  if (!isRecord(entry) || entry.type !== "custom_message" || entry.customType !== "subagent-notify") return [];
+  if (!isRecord(entry.details) || !Array.isArray(entry.details.runs)) return [];
+  const groups: AsyncWorkflowChildCompletion[][] = [];
   for (const run of entry.details.runs) {
     if (!isRecord(run) || !Array.isArray(run.childRuns)) continue;
     const children: AsyncWorkflowChildCompletion[] = [];
@@ -42,9 +43,9 @@ function notifiedChildRuns(entry: unknown): AsyncWorkflowChildCompletion[] | und
         ...(typeof child.outputArtifactPath === "string" ? { outputArtifactPath: child.outputArtifactPath } : {}),
       });
     }
-    if (children.length > 0) return children;
+    if (children.length > 0) groups.push(children);
   }
-  return undefined;
+  return groups;
 }
 
 // Latest branch receipt whose children cover every expected reviewer at a
@@ -58,12 +59,13 @@ export function findAsyncWorkflowCompletion(
   const expectedKeys = Object.keys(runtimeAgents);
   if (expectedKeys.length === 0) return undefined;
   for (let index = branch.length - 1; index >= 0; index -= 1) {
-    const children = notifiedChildRuns(branch[index]);
-    if (!children) continue;
-    const byKey = new Map(children.map((child) => [child.key, child]));
-    if (!expectedKeys.every((key) => byKey.get(key)?.agent === runtimeAgents[key])) continue;
-    if (!expectedKeys.every((key) => isAsyncTerminalStatus(byKey.get(key)!.status))) continue;
-    return { children: expectedKeys.map((key) => byKey.get(key)!) };
+    const groups = notifiedChildRunGroups(branch[index]);
+    for (let groupIndex = groups.length - 1; groupIndex >= 0; groupIndex -= 1) {
+      const byKey = new Map(groups[groupIndex]!.map((child) => [child.key, child]));
+      if (!expectedKeys.every((key) => byKey.get(key)?.agent === runtimeAgents[key])) continue;
+      if (!expectedKeys.every((key) => isAsyncTerminalStatus(byKey.get(key)!.status))) continue;
+      return { children: expectedKeys.map((key) => byKey.get(key)!) };
+    }
   }
   return undefined;
 }

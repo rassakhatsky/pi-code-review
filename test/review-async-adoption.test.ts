@@ -75,6 +75,32 @@ describe("review async adoption", () => {
     // Incomplete coverage never binds: one reviewer still running.
     const partial = backgroundNotify(keys.slice(1).map((key) => ({ key, agent: RUNTIME_AGENTS[key]!, status: "completed" })));
     expect(findAsyncWorkflowCompletion([partial], RUNTIME_AGENTS)).toBeUndefined();
+    // Batched subagent-notify carrying multiple runs still matches later runs.
+    const batched = {
+      type: "custom_message",
+      customType: "subagent-notify",
+      content: "Batched background tasks",
+      details: {
+        runs: [
+          {
+            agent: "workflow",
+            status: "completed",
+            childRuns: keys.map((key) => ({ workflowKey: key, agent: `other-${key}`, status: "completed" })),
+          },
+          {
+            agent: "workflow",
+            status: "completed",
+            childRuns: keys.map((key) => ({
+              workflowKey: key,
+              agent: RUNTIME_AGENTS[key]!,
+              status: "completed",
+              outputArtifactPath: `/out/${key}.md`,
+            })),
+          },
+        ],
+      },
+    };
+    expect(findAsyncWorkflowCompletion([batched], RUNTIME_AGENTS)?.children).toHaveLength(keys.length);
   });
 
   test("binds failed and error receipts instead of dropping them", () => {
