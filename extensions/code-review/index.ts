@@ -1040,6 +1040,16 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   // result keeps the existing retry and fail-closed paths untouched.
   const pollAsyncFanout = (ctx: ExtensionContext): AsyncFanoutPollAction => {
     const state = lifecycle.reviewTodoState;
+    if (lifecycle.reviewTurnActive && lifecycle.reviewAsyncAwaitingReport) {
+      const startedAt = state?.startedAt ?? Date.now();
+      if (Date.now() - startedAt > asyncFanoutWaitMs()) {
+        const invalidAsyncEnv = collectInvalidAsyncEnvWarnings(process.env);
+        lifecycle.reviewToolFailureDiagnostic =
+          `Background reviewer fan-out was adopted, but no review report was published within ${Math.max(1, Math.round(asyncFanoutWaitMs() / 60000))} minutes; rerun the review.${invalidAsyncEnv.length > 0 ? ` ${invalidAsyncEnv.join(" ")}` : ""}`;
+        return "proceed";
+      }
+      return "waiting";
+    }
     if (!lifecycle.reviewTurnActive || lifecycle.reviewValidatedForegroundFanout) return "proceed";
     if (
       lifecycle.reviewFailedSubagentResults.length > 0
@@ -1386,6 +1396,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
   pi.on("agent_end", async (event, ctx) => {
     if (!lifecycle.reviewTurnActive) return;
+    lifecycle.reviewAsyncAwaitingReport = false;
 
     const messages: unknown[] = Array.isArray(event.messages) ? [...event.messages] : [];
     const lastAssistantMessage = [...messages].reverse().find((message) => isRecord(message) && message.role === "assistant");
@@ -1705,6 +1716,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         // adopted-but-reportless turn still fails closed on the budget.
         const text = assistantMessageText(lastAssistantMessage);
         if (!text || !findPublishedReviewFindingsHeader(text)) {
+          lifecycle.reviewAsyncAwaitingReport = true;
           lifecycle.reviewAgentEndFailed = true;
           reviewDispatch.scheduleReviewAgentEndSettlement(ctx);
           return;

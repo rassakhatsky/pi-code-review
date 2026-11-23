@@ -285,6 +285,91 @@ describe("review async adoption", () => {
     expect(harness.activeTools()).not.toContain("review_todo");
   });
 
+  test("normal-path adopted reportless turn stays open for the report turn instead of failing at 0ms", async () => {
+    const savedScale = process.env.PI_CODE_REVIEW_TIMEOUT_SCALE;
+    try {
+      process.env.PI_CODE_REVIEW_TIMEOUT_SCALE = "0.1";
+      delete process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS;
+      const REPORT = "## Findings\n1. issue (blocking): adopted\n";
+      const { repoRoot } = createReviewRepository();
+      const harness = createExtensionHarness(pendingState());
+      const context = createReviewContext(repoRoot, harness);
+      await startReviewTurn(harness, "code-review", "", context);
+      const todo = harness.tools.get("review_todo");
+      if (!todo) throw new Error("review_todo was not registered.");
+      await todo.execute("tool-call", { action: "start", id: REVIEW_AGENT_NAMES[0] }, undefined, undefined, context);
+
+      const input = reviewWorkflowInput(context);
+      const runtimeAgents = input.args.runtimeAgents as Record<string, string>;
+      const dir = mkdtempSync(join(testRoot, "async-adopt-reportless-"));
+      const children = Object.entries(runtimeAgents).map(([key, agent]) => {
+        const path = join(dir, `${key}.md`);
+        writeFileSync(path, `${key} findings`);
+        return { key, agent, status: "completed", outputArtifactPath: path };
+      });
+      const notifyCtx = createReviewContext(repoRoot, harness, undefined, () => true, [], [backgroundNotify(children)]);
+
+      await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: "Waiting for background reviewers." }] }, notifyCtx);
+      await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, notifyCtx);
+      // Let the initial 0ms timer check run: it must wait, not fail closed.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      expect(harness.notifications.some((n) => n.message.includes("Adopted the background reviewer fan-out"))).toBe(true);
+      expect(harness.notifications.some((n) => n.message.includes("Review turn failed"))).toBe(false);
+      expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+
+      // Follow-up report turn completes the review cleanly.
+      for (const item of harness.appendedStates.at(-1)!.items) {
+        if (item.id !== "report" && item.status !== "completed") {
+          await todo.execute("tool-call", { action: "complete", id: item.id }, undefined, undefined, notifyCtx);
+        }
+      }
+      await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT }] }, notifyCtx);
+      await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, notifyCtx);
+      expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete", findingsCount: 1 });
+    } finally {
+      if (savedScale === undefined) delete process.env.PI_CODE_REVIEW_TIMEOUT_SCALE;
+      else process.env.PI_CODE_REVIEW_TIMEOUT_SCALE = savedScale;
+    }
+  });
+
+  test("normal-path adopted reportless turn fails closed once the budget expires", async () => {
+    const savedScale = process.env.PI_CODE_REVIEW_TIMEOUT_SCALE;
+    try {
+      process.env.PI_CODE_REVIEW_TIMEOUT_SCALE = "0.1";
+      delete process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS;
+      const { repoRoot } = createReviewRepository();
+      const harness = createExtensionHarness(pendingState());
+      const context = createReviewContext(repoRoot, harness);
+      await startReviewTurn(harness, "code-review", "", context);
+      const todo = harness.tools.get("review_todo");
+      if (!todo) throw new Error("review_todo was not registered.");
+      await todo.execute("tool-call", { action: "start", id: REVIEW_AGENT_NAMES[0] }, undefined, undefined, context);
+
+      const input = reviewWorkflowInput(context);
+      const runtimeAgents = input.args.runtimeAgents as Record<string, string>;
+      const dir = mkdtempSync(join(testRoot, "async-adopt-reportless-timeout-"));
+      const children = Object.entries(runtimeAgents).map(([key, agent]) => {
+        const path = join(dir, `${key}.md`);
+        writeFileSync(path, `${key} findings`);
+        return { key, agent, status: "completed", outputArtifactPath: path };
+      });
+      const notifyCtx = createReviewContext(repoRoot, harness, undefined, () => true, [], [backgroundNotify(children)]);
+
+      await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: "Waiting for background reviewers." }] }, notifyCtx);
+      await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, notifyCtx);
+      expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+
+      process.env.PI_CODE_REVIEW_ASYNC_FANOUT_WAIT_MS = "0";
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(harness.notifications.some((n) => n.message.includes("no review report was published"))).toBe(true);
+      expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    } finally {
+      if (savedScale === undefined) delete process.env.PI_CODE_REVIEW_TIMEOUT_SCALE;
+      else process.env.PI_CODE_REVIEW_TIMEOUT_SCALE = savedScale;
+    }
+  });
+
   test("waiting fan-out keeps the turn open without a timeout note", async () => {
     // Default budget with a freshly started fan-out and no completion yet:
     // settlement must wait for the report turn, not fail closed.

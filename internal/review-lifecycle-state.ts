@@ -55,6 +55,7 @@ export type ReviewLifecycleState = {
   reviewFailedSubagentResults: ReviewSubagentResult[];
   reviewConcurrentSubagentDiagnostic: string | undefined;
   reviewValidatedForegroundFanout: boolean;
+  reviewAsyncAwaitingReport: boolean;
   reviewWorkflowRetryCount: number;
   reviewWorkflowRetryEligible: boolean;
   pendingReviewTodoPersistence: PendingReviewTodoPersistence | undefined;
@@ -90,6 +91,7 @@ export function createReviewLifecycleState(): ReviewLifecycleState {
     reviewFailedSubagentResults: [],
     reviewConcurrentSubagentDiagnostic: undefined,
     reviewValidatedForegroundFanout: false,
+    reviewAsyncAwaitingReport: false,
     reviewWorkflowRetryCount: 0,
     reviewWorkflowRetryEligible: false,
     pendingReviewTodoPersistence: undefined,
@@ -129,5 +131,6 @@ export function clearReviewTurnDiagnostics(state: ReviewLifecycleState): void {
   state.reviewSubagentResultDiagnostic = undefined;
   state.reviewConcurrentSubagentDiagnostic = undefined;
   state.reviewValidatedForegroundFanout = false;
+  state.reviewAsyncAwaitingReport = false;
   state.reviewWorkflowRetryEligible = false;
 }
