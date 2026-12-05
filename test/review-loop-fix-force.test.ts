@@ -100,7 +100,7 @@ describe("loop forced auto-fix and landing", () => {
     expect(harness.sentMessages.length).toBe(settledCount);
   });
 
-  test("loop pins landing so an unconfigured fix landing never prompts, even with UI", async () => {
+  test("loop pins landing and selection so no prompt appears, even with UI", async () => {
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const { repoRoot } = createReviewRepository();
     const REPORT_UNIFIED = "## Findings\n1. issue (blocking): fix the leak\n\n2. suggestion (non-blocking): polish\n";
@@ -119,6 +119,11 @@ describe("loop forced auto-fix and landing", () => {
     (settleContext.ui as unknown as { select: () => Promise<never> }).select = async () => {
       throw new Error("loop must not prompt for fix landing");
     };
+    let customCalls = 0;
+    (settleContext.ui as unknown as { custom: () => Promise<never> }).custom = async () => {
+      customCalls += 1;
+      throw new Error("loop must not prompt for finding selection");
+    };
     (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
       getBranch: () => [
         { type: "message", message: { role: "assistant", content: REPORT_UNIFIED } },
@@ -131,6 +136,7 @@ describe("loop forced auto-fix and landing", () => {
     const dispatched = harness.sentMessages.slice(sentBefore);
     expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
     expect(dispatched.some((m) => m.includes("2. suggestion (non-blocking): polish"))).toBe(true);
+    expect(customCalls).toBe(0);
   });
 
   test("loop applies nitpick-only Findings instead of stopping clean", async () => {
