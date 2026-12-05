@@ -222,12 +222,12 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).toContain("Commit each Finding as you fix it");
     expect(harness.sentMessages[0]).toContain("before starting the next one");
-    expect(harness.sentMessages[0]).toContain("Use the finding's subject");
-    expect(harness.sentMessages[0]).toContain("Commit only that finding's hunks when they are separable");
+    expect(harness.sentMessages[0]).toContain("Use the Finding's subject");
+    expect(harness.sentMessages[0]).toContain("Commit only that Finding's hunks when they are separable");
     expect(harness.sentMessages[0]).toContain("share one hunk");
-    expect(harness.sentMessages[0]).toContain("Leave non-Finding edits");
+    expect(harness.sentMessages[0]).toContain("Leave unrelated edits unstaged");
     expect(harness.sentMessages[0]).toContain("Report each commit SHA and message");
-    expect(harness.sentMessages[0]).toContain("never fold or drop a finding silently");
+    expect(harness.sentMessages[0]).toContain("never fold or drop a Finding silently");
     expect(harness.sentMessages[0]).toContain("Re-run the targeted checks after each per-Finding commit");
     expect(harness.sentMessages[0]).not.toContain("Keep fixes unstaged");
   });
@@ -327,15 +327,14 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.at(-1)?.message).toContain("finding entries");
   });
 
-  test("/code-review --fix keeps Optional entries when truncating", async () => {
+  test("/code-review --fix keeps non-blocking Findings entries when truncating", async () => {
     const { repoRoot } = createReviewRepository();
     branchScopeFiles(repoRoot);
     const completed = completedScopeState(repoRoot, 10);
     let findings = "";
     for (let i = 1; i <= 10; i++) findings += `${i}. issue (blocking): fix leak ${i} in a.txt ${"x".repeat(300)}\n`;
-    let optional = "";
-    for (let i = 1; i <= 20; i++) optional += `suggestion (non-blocking): optional polish ${i} ${"y".repeat(300)}\n`;
-    const longReport = `## Findings\n${findings}\n## Optional feedback\n${optional}`;
+    for (let i = 11; i <= 30; i++) findings += `${i}. suggestion (non-blocking): polish ${i} ${"y".repeat(300)}\n`;
+    const longReport = `## Findings\n${findings}`;
     expect(Array.from(longReport).length).toBeGreaterThan(8000);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
@@ -345,7 +344,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).toContain("fix leak 1");
-    expect(harness.sentMessages[0]).toContain("optional polish 1");
+    expect(harness.sentMessages[0]).toContain("polish 11");
     expect(harness.sentMessages[0]).toContain("left unapplied");
     expect(harness.sentMessages[0]).toContain("entries omitted");
   });
@@ -507,228 +506,6 @@ describe("code review extension foreground lifecycle", () => {
     });
   });
 
-  test("/code-review --fix offers Optional feedback when Findings is zero", async () => {
-    const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 0);
-    const report = "## Findings\n\n`No issues found. Checked for bugs and AGENTS.md compliance.`\n\n## Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test\n\n2. suggestion (non-blocking): match the choice exactly";
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    const titles: string[] = [];
-    context.ui.select = async (title: string, options: string[]) => {
-      titles.push(title);
-      if (title.startsWith("No Findings")) return "Apply suggestions";
-      return options[0];
-    };
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(titles[0]).toContain("No Findings");
-    expect(titles[0]).toContain("2 suggestions");
-    expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("suggestion blocks under Optional feedback");
-    expect(harness.sentMessages[0]).toContain("restore the boundary test");
-  });
-
-  test("/code-review --fix recognizes a decorated Optional feedback heading", async () => {
-    const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 0);
-    const report = "## Findings\n\n`No issues found.`\n\n## Optional feedback (2 suggestions)\n\n1. suggestion (non-blocking): restore the boundary test\n\n2. suggestion (non-blocking): match the choice exactly";
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    context.ui.select = async (title: string, options: string[]) => title.startsWith("No Findings") ? "Apply suggestions" : options[0];
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("suggestion blocks under Optional feedback");
-    expect(harness.sentMessages[0]).toContain("restore the boundary test");
-  });
-
-  test("/code-review --fix applies Optional feedback under a numbered heading", async () => {
-    const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 0);
-    const report = "## Findings\n\n`No issues found.`\n\n## 3. Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test\n\n2. suggestion (non-blocking): match the choice exactly";
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    const titles: string[] = [];
-    context.ui.select = async (title: string, options: string[]) => {
-      titles.push(title);
-      if (title.startsWith("No Findings")) return "Apply suggestions";
-      return options[0];
-    };
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(titles[0]).toContain("No Findings");
-    expect(titles[0]).toContain("2 suggestions");
-    expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("suggestion blocks under Optional feedback");
-    expect(harness.sentMessages[0]).toContain("restore the boundary test");
-  });
-
-  test("/code-review --fix distinguishes present Optional feedback with no actionable entries", async () => {
-    const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 0);
-    const report = "## Findings\n\n`No issues found.`\n\n## Optional feedback\n\nNo actionable suggestions.";
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    let asked = false;
-    context.ui.select = async () => {
-      asked = true;
-      return "Apply suggestions";
-    };
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(asked).toBe(false);
-    expect(harness.sentMessages).toHaveLength(0);
-    expect(harness.notifications.at(-1)?.message).toContain("Optional feedback is present");
-    expect(harness.notifications.at(-1)?.message).toContain("no actionable suggestions");
-  });
-
-  test("/code-review --fix reports present-but-unparsable Optional feedback", async () => {
-    const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 0);
-    const report = "## Findings\n\n`No issues found.`\n\n## Optional feedback\n\nA suggestion was discussed here";
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    let asked = false;
-    context.ui.select = async () => {
-      asked = true;
-      return "Apply suggestions";
-    };
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(asked).toBe(false);
-    expect(harness.sentMessages).toHaveLength(0);
-    expect(harness.notifications.at(-1)?.message).toContain("could not be parsed");
-  });
-
-  test("/code-review --fix does not offer notes as actionable Optional suggestions", async () => {
-    const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 0);
-    const report = "## Findings\n\n`No issues found.`\n\n## Optional feedback\n\n1. note (non-blocking): context that needs no action";
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    let asked = false;
-    context.ui.select = async () => {
-      asked = true;
-      return "Apply suggestions";
-    };
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(asked).toBe(false);
-    expect(harness.sentMessages).toHaveLength(0);
-    expect(harness.notifications.at(-1)?.message).toContain("no actionable suggestions");
-  });
-
-  test("/code-review --fix commits Optional suggestions per suggestion", async () => {
-    const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 0);
-    const report = "## Findings\n\n`No issues found. Checked for bugs and AGENTS.md compliance.`\n\n## Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test\n\n2. suggestion (non-blocking): match the choice exactly";
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    const titles: string[] = [];
-    context.ui.select = async (title: string, _options: string[]) => {
-      titles.push(title);
-      if (title.startsWith("No Findings")) return "Apply suggestions";
-      return "Commit each fix as you go (one commit per fix)";
-    };
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(titles[0]).toContain("No Findings");
-    expect(titles[1]).toContain("How should review fixes land?");
-    expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("suggestion blocks under Optional feedback");
-    expect(harness.sentMessages[0]).toContain("Commit each suggestion");
-    expect(harness.sentMessages[0]).toContain("per-suggestion commit");
-    expect(harness.sentMessages[0]).toContain("never fold or drop a suggestion");
-    expect(harness.sentMessages[0]).toContain("Re-run the targeted checks after each per-suggestion commit");
-    expect(harness.sentMessages[0]).toContain("restore the boundary test");
-    expect(harness.sentMessages[0]).not.toContain("Keep fixes unstaged");
-  });
-
-  test("/code-review --fix stops when the Optional offer is declined", async () => {
-    const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 0);
-    const report = "## Findings\n\n`No issues found.`\n\n## Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test";
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    context.ui.select = async () => "Stop";
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(harness.sentMessages).toHaveLength(0);
-  });
-
-  test("/code-review --fix headless with zero Findings but Optional suggestions reruns with UI", async () => {
-    const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 0);
-    const report = "## Findings\n\n`No issues found.`\n\n## Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test\n\n2. suggestion (non-blocking): match the choice exactly";
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(harness.sentMessages).toHaveLength(0);
-    expect(harness.notifications.at(-1)?.message).toContain("Rerun with UI");
-  });
-
-  test("/code-review --fix keeps blocking zero Findings without suggestions", async () => {
-    const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 0);
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [
-      "## Findings\n\n`No issues found.`",
-    ]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    let asked = false;
-    context.ui.select = async () => {
-      asked = true;
-      return "Apply suggestions";
-    };
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(asked).toBe(false);
-    expect(harness.sentMessages).toHaveLength(0);
-    expect(harness.notifications.at(-1)).toEqual({
-      message: "Last review reported no findings to fix.",
-      level: "info",
-    });
-  });
-
   test("/code-review --fix warns without a completed review", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
@@ -755,88 +532,62 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.at(-1)?.message).toContain("--fix cannot be combined");
   });
 
-  test("/code-review --fix asks what fixes should cover when Findings and Optional coexist", async () => {
+  test("/code-review --fix applies every Findings entry including non-blocking suggestions", async () => {
     const { repoRoot } = createReviewRepository();
     branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 1);
+    const completed = completedScopeState(repoRoot, 2);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
-      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt\n\n## Optional feedback\n\n1. suggestion (non-blocking): rename for clarity",
+      "**Findings** (2)\n1. issue (blocking): close the file handle in a.txt\n2. suggestion (non-blocking): rename for clarity",
     ]);
     (context as unknown as { hasUI: boolean }).hasUI = true;
     const titles: string[] = [];
     context.ui.select = async (title: string, options: string[]) => {
       titles.push(title);
-      if (title.startsWith("What should review fixes cover?")) return options[1];
       return options[0];
     };
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
     await runFixCommand(harness, context);
 
-    expect(titles[0]).toContain("What should review fixes cover?");
-    expect(titles[1]).toContain("How should review fixes land?");
+    expect(titles[0]).toContain("How should review fixes land?");
     expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("Findings and the suggestion blocks under Optional feedback");
+    expect(harness.sentMessages[0]).toContain("every entry under Findings");
     expect(harness.sentMessages[0]).toContain("close the file handle in a.txt");
     expect(harness.sentMessages[0]).toContain("rename for clarity");
   });
 
-  test("/code-review --fix commits Findings + optional per item", async () => {
+  test("/code-review --fix commits each Finding per item", async () => {
     const { repoRoot } = createReviewRepository();
     branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 1);
+    const completed = completedScopeState(repoRoot, 2);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
-      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt\n\n## Optional feedback\n\n1. suggestion (non-blocking): rename for clarity",
+      "**Findings** (2)\n1. issue (blocking): close the file handle in a.txt\n2. nitpick (non-blocking): rename for clarity",
     ]);
     (context as unknown as { hasUI: boolean }).hasUI = true;
-    context.ui.select = async (title: string, options: string[]) => {
-      if (title.startsWith("What should review fixes cover?")) return options[1];
-      return "Commit each fix as you go (one commit per fix)";
-    };
+    context.ui.select = async () => "Commit each fix as you go (one commit per fix)";
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
     await runFixCommand(harness, context);
 
     expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("Findings and the suggestion blocks under Optional feedback");
-    expect(harness.sentMessages[0]).toContain("Commit each Finding or suggestion as you fix it");
-    expect(harness.sentMessages[0]).toContain("Re-run the targeted checks after each per-item commit");
+    expect(harness.sentMessages[0]).toContain("Commit each Finding as you fix it");
+    expect(harness.sentMessages[0]).toContain("per-Finding commit");
+    expect(harness.sentMessages[0]).toContain("never fold or drop a Finding");
+    expect(harness.sentMessages[0]).toContain("Re-run the targeted checks after each per-Finding commit");
     expect(harness.sentMessages[0]).toContain("close the file handle in a.txt");
     expect(harness.sentMessages[0]).toContain("rename for clarity");
     expect(harness.sentMessages[0]).not.toContain("Keep fixes unstaged");
   });
 
-  test("/code-review --fix scope menu can keep Findings only", async () => {
+  test("/code-review --fix cancel at the landing menu dispatches nothing", async () => {
     const { repoRoot } = createReviewRepository();
     branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 1);
+    const completed = completedScopeState(repoRoot, 2);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
-      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt\n\n## Optional feedback\n\n1. suggestion (non-blocking): rename for clarity",
-    ]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    context.ui.select = async (title: string, options: string[]) => {
-      if (title.startsWith("What should review fixes cover?")) return options[0];
-      return options[0];
-    };
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("suggestion blocks and the concrete fix directions under Findings");
-    expect(harness.sentMessages[0]).toContain("Keep fixes unstaged");
-  });
-
-  test("/code-review --fix scope menu cancel dispatches nothing", async () => {
-    const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 1);
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [
-      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt\n\n## Optional feedback\n\n1. suggestion (non-blocking): rename for clarity",
+      "**Findings** (2)\n1. issue (blocking): close the file handle in a.txt\n2. suggestion (non-blocking): rename for clarity",
     ]);
     (context as unknown as { hasUI: boolean }).hasUI = true;
     context.ui.select = async () => undefined;
@@ -847,97 +598,22 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages).toHaveLength(0);
   });
 
-  test("/code-review --fix cancel at the landing menu after accepting scope dispatches nothing", async () => {
-    for (const report of [
-      "## Findings\n\n`No issues found.`\n\n## Optional feedback\n\n1. suggestion (non-blocking): restore the boundary test",
-      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt\n\n## Optional feedback\n\n1. suggestion (non-blocking): rename for clarity",
-    ]) {
-      const { repoRoot } = createReviewRepository();
-      const completed = completedScopeState(repoRoot, report.startsWith("## Findings\n\n`No") ? 0 : 1);
-      const harness = createExtensionHarness(completed);
-      const context = createReviewContext(repoRoot, harness, completed, undefined, [report]);
-      (context as unknown as { hasUI: boolean }).hasUI = true;
-      context.ui.select = async (title: string, options: string[]) => {
-        if (title.startsWith("No Findings")) return "Apply suggestions";
-        if (title.startsWith("What should review fixes cover?")) return options[1];
-        return undefined;
-      };
-      await harness.lifecycle.get("session_start")?.(undefined, context);
-
-      const command = harness.commands.get("code-review");
-      if (!command) throw new Error("code-review was not registered.");
-      await command.handler("--fix", context);
-
-      expect(harness.sentMessages).toHaveLength(0);
-    }
-  });
-
-  test("/code-review --fix headless with Findings and Optional stays Findings only", async () => {
+  test("/code-review --fix headless applies non-blocking Findings without prompting", async () => {
     const { repoRoot } = createReviewRepository();
     branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 1);
+    const completed = completedScopeState(repoRoot, 2);
     const harness = createExtensionHarness(completed);
     const context = createReviewContext(repoRoot, harness, completed, undefined, [
-      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt\n\n## Optional feedback\n\n1. suggestion (non-blocking): rename for clarity",
+      "**Findings** (2)\n1. issue (blocking): close the file handle in a.txt\n2. suggestion (non-blocking): rename for clarity",
     ]);
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
     await runFixCommand(harness, context);
 
     expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("suggestion blocks and the concrete fix directions under Findings");
-    expect(harness.notifications.some((notification) => notification.message.includes("optional suggestions skipped"))).toBe(true);
-  });
-
-  test("/code-review --fix warns and stays Findings only when Optional is unparsable with Findings", async () => {
-    const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 1);
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [
-      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt\n\n## Optional feedback\n\nA suggestion was discussed here",
-    ]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    let asked = false;
-    context.ui.select = async (title: string) => {
-      asked = title.startsWith("What should review fixes cover?");
-      return "Leave fixes unstaged";
-    };
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(asked).toBe(false);
-    expect(harness.notifications.some((notification) => notification.message.includes("could not be parsed"))).toBe(true);
-    expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("suggestion blocks and the concrete fix directions under Findings");
-  });
-
-  test("/code-review --fix skips scope menu when Optional is empty with Findings", async () => {
-    const { repoRoot } = createReviewRepository();
-    branchScopeFiles(repoRoot);
-    const completed = completedScopeState(repoRoot, 1);
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [
-      "**Findings** (1 blocking)\n1. issue (blocking): close the file handle in a.txt\n\n## Optional feedback\n\nNo actionable suggestions.",
-    ]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    let scopeAsked = false;
-    context.ui.select = async () => {
-      return "Leave fixes unstaged";
-    };
-    const origSelect = context.ui.select.bind(context.ui);
-    context.ui.select = async (title: string, options?: string[]) => {
-      if (title.startsWith("What should review fixes cover?")) scopeAsked = true;
-      return origSelect(title, options as string[]);
-    };
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(scopeAsked).toBe(false);
-    expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("suggestion blocks and the concrete fix directions under Findings");
+    expect(harness.sentMessages[0]).toContain("every entry under Findings");
+    expect(harness.sentMessages[0]).toContain("rename for clarity");
+    expect(harness.notifications.some((notification) => notification.message.includes("optional suggestions skipped"))).toBe(false);
   });
 
 });

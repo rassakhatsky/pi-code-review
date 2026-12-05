@@ -6,7 +6,6 @@ import { join } from "node:path";
 import {
   normalizeReviewFixAutoEnv,
   normalizeReviewFixLandingEnv,
-  normalizeReviewFixScopeEnv,
   resolveReviewFixDefaults,
   reviewSettingsTrackingForTest,
   writeReviewSettingsFile,
@@ -82,87 +81,78 @@ describe("resolveReviewFixDefaults precedence", () => {
   const trusted = reviewSettingsTrackingForTest({ tracked: false, uncertain: false });
   const tracked = reviewSettingsTrackingForTest({ tracked: true, uncertain: false });
 
-  test("defaults to findings-only unstaged no auto-fix", () => {
+  test("defaults to unstaged no auto-fix", () => {
     expect(resolveReviewFixDefaults({}, undefined, trusted)).toEqual({
-      includeOptional: false,
       landing: "unstaged",
-      scopeConfigured: false,
       landingConfigured: false,
       autoFix: false,
     });
   });
 
-  test("file supplies scope and landing", () => {
-    const file = { fix: { includeOptional: true, landing: "per-fix-commit" as const } };
+  test("file supplies landing", () => {
+    const file = { fix: { landing: "per-fix-commit" as const } };
     expect(resolveReviewFixDefaults({}, file, trusted)).toMatchObject({
-      includeOptional: true,
       landing: "per-fix-commit",
-      scopeConfigured: true,
       landingConfigured: true,
     });
   });
 
   test("env wins over file", () => {
-    const file = { fix: { includeOptional: true, landing: "per-fix-commit" as const } };
-    const env = { PI_REVIEW_FIX_SCOPE: "findings", PI_REVIEW_FIX_LANDING: "unstaged" };
+    const file = { fix: { landing: "per-fix-commit" as const } };
+    const env = { PI_REVIEW_FIX_LANDING: "unstaged" };
     expect(resolveReviewFixDefaults(env, file, trusted)).toMatchObject({
-      includeOptional: false,
       landing: "unstaged",
-      scopeConfigured: true,
       landingConfigured: true,
     });
   });
 
   test("invalid env ignored, file applies", () => {
-    expect(normalizeReviewFixScopeEnv("bogus")).toBeUndefined();
     expect(normalizeReviewFixLandingEnv("bogus")).toBeUndefined();
     expect(normalizeReviewFixAutoEnv("yes")).toBeUndefined();
-    expect(normalizeReviewFixScopeEnv("  FINDINGS-OPTIONAL  ")).toBe(true);
     expect(normalizeReviewFixLandingEnv("  per-fix-commit  ")).toBe("per-fix-commit");
     expect(normalizeReviewFixAutoEnv("1")).toBe(true);
     expect(normalizeReviewFixAutoEnv("0")).toBe(false);
-    const file = { fix: { includeOptional: true } };
-    const env = { PI_REVIEW_FIX_SCOPE: "bogus" };
+    const file = { fix: { landing: "per-fix-commit" as const } };
+    const env = { PI_REVIEW_FIX_LANDING: "bogus" };
     expect(resolveReviewFixDefaults(env, file, trusted)).toMatchObject({
-      includeOptional: true,
-      scopeConfigured: true,
+      landing: "per-fix-commit",
+      landingConfigured: true,
     });
   });
 
   test("tracked file ignored", () => {
-    const file = { fix: { includeOptional: true, landing: "per-fix-commit" as const } };
+    const file = { fix: { landing: "per-fix-commit" as const } };
     expect(resolveReviewFixDefaults({}, file, tracked)).toMatchObject({
-      includeOptional: false,
       landing: "unstaged",
-      scopeConfigured: false,
       landingConfigured: false,
     });
   });
 });
 
 describe("fix-mode skips configured prompts", () => {
-  test("skips scope prompt when file configures findings-only", async () => {
+  test("applies every Findings entry without a scope prompt", async () => {
     const { root, git } = initRepo();
     try {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
-      const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
+      const report = "## Findings\n1. suggestion (non-blocking): polish the helper\n\n2. nitpick (non-blocking): tighten the name\n";
+      const state = { ...completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] }), findingsCount: 2 };
       const { pi, ctx, sent, selects } = harness({
         hasUI: true,
-        selectImpl: async (label) => (label.includes("land") ? "Leave fixes unstaged" : "Findings only"),
+        selectImpl: async (label) => (label.includes("land") ? "Leave fixes unstaged" : undefined),
       });
       ctx.cwd = root;
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        fileResolution: { kind: "snapshot", file: { fix: { includeOptional: false } } },
+        fileResolution: { kind: "snapshot", file: { fix: { landing: "unstaged" } } },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
       });
       expect(sent).toHaveLength(1);
-      expect(sent[0]).not.toContain("suggestion blocks under Optional");
+      expect(sent[0]).toContain("every entry under Findings");
+      expect(sent[0]).toContain("1. suggestion (non-blocking): polish the helper");
       expect(selects.some((label) => label.includes("What should review fixes cover"))).toBe(false);
-      expect(selects.some((label) => label.includes("land"))).toBe(true);
+      expect(selects).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -193,24 +183,24 @@ describe("fix-mode skips configured prompts", () => {
     }
   });
 
-  test("zero findings with configured includeOptional applies without prompting", async () => {
+  test("zero findings stops without dispatching fixes", async () => {
     const { root, git } = initRepo();
     try {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\nNo issues found.\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const report = "## Findings\nNo issues found.\n";
       const state = { ...completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] }), findingsCount: 0 };
-      const { pi, ctx, sent, selects } = harness({ hasUI: true });
+      const { pi, ctx, notifications, sent, selects } = harness({ hasUI: true });
       ctx.cwd = root;
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
-        env: { PI_REVIEW_FIX_SCOPE: "findings-optional", PI_REVIEW_FIX_LANDING: "unstaged" },
+        env: {},
         fileResolution: { kind: "disk" },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
       });
-      expect(sent).toHaveLength(1);
-      expect(sent[0]).toContain("suggestion blocks under Optional feedback");
+      expect(sent).toHaveLength(0);
       expect(selects).toEqual([]);
+      expect(notifications.some((n) => n.message.includes("reported no findings to fix"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -239,14 +229,14 @@ describe("fix-mode skips configured prompts", () => {
     }
   });
 
-  test("headless without config keeps unstaged and skip notice", async () => {
+  test("headless without config keeps unstaged", async () => {
     const { root, git } = initRepo();
     try {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
       const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
-      const { pi, ctx, notifications, sent } = harness({ hasUI: false });
+      const { pi, ctx, sent } = harness({ hasUI: false });
       ctx.cwd = root;
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
@@ -256,7 +246,6 @@ describe("fix-mode skips configured prompts", () => {
       });
       expect(sent).toHaveLength(1);
       expect(sent[0]).toContain("Keep fixes unstaged");
-      expect(notifications.some((n) => n.message.includes("optional suggestions skipped"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -268,15 +257,15 @@ describe("fix-mode skips configured prompts", () => {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
       expect((await ensureGitExcludeAsync(root)).ok).toBe(true);
-      writeReviewSettingsFile(root, { fix: { includeOptional: true, landing: "per-fix-commit" } });
-      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      writeReviewSettingsFile(root, { fix: { landing: "per-fix-commit" } });
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
       const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
       const { pi, ctx, sent, selects } = harness({ hasUI: true });
       ctx.cwd = root;
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state);
       expect(sent).toHaveLength(1);
-      expect(sent[0]).toContain("Findings and the suggestion blocks under Optional feedback");
+      expect(sent[0]).toContain("Commit each Finding as you fix it");
       expect(selects).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -290,7 +279,7 @@ describe("fix-mode skips configured prompts", () => {
       writeFileSync(join(root, ".pi", "code-review-settings.json"), "{not json");
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
       const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
       const { pi, ctx, notifications, sent } = harness({ hasUI: false });
       ctx.cwd = root;
@@ -366,7 +355,7 @@ describe("fix-mode skips configured prompts", () => {
     try {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
       const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
       const { pi, ctx, notifications, sent, selects } = harness({ hasUI: false });
       ctx.cwd = root;
@@ -374,7 +363,7 @@ describe("fix-mode skips configured prompts", () => {
       const calls: boolean[] = [];
       await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => { calls.push(unstaged); }, {
         env: {},
-        fileResolution: { kind: "snapshot", file: { fix: { includeOptional: true, landing: "per-fix-commit" as const } } },
+        fileResolution: { kind: "snapshot", file: { fix: { landing: "per-fix-commit" as const } } },
         tracking: reviewSettingsTrackingForTest({ tracked: true, uncertain: false }),
       });
       expect(sent).toHaveLength(1);
@@ -382,7 +371,6 @@ describe("fix-mode skips configured prompts", () => {
       expect(calls).toEqual([true]);
       expect(selects).toEqual([]);
       expect(notifications.some((n) => n.message.includes("tracked in git"))).toBe(true);
-      expect(notifications.some((n) => n.message.includes("optional suggestions skipped"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -395,18 +383,18 @@ describe("fix-mode skips configured prompts", () => {
       writeFileSync(join(root, ".pi", "code-review-settings.json"), "{not json");
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
       const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
       const { pi, ctx, notifications, sent, selects } = harness({ hasUI: false });
       ctx.cwd = root;
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        fileResolution: { kind: "snapshot", file: { fix: { includeOptional: true, landing: "unstaged" as const } } },
+        fileResolution: { kind: "snapshot", file: { fix: { landing: "unstaged" as const } } },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
       });
       expect(sent).toHaveLength(1);
-      expect(sent[0]).toContain("Optional feedback");
+      expect(sent[0]).toContain("every entry under Findings");
       expect(selects).toEqual([]);
       expect(notifications.some((n) => n.message.includes("unreadable"))).toBe(false);
     } finally {
@@ -419,7 +407,7 @@ describe("fix-mode skips configured prompts", () => {
     try {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
       const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
       const { pi, ctx, notifications, sent } = harness({ hasUI: false });
       ctx.cwd = root;
@@ -434,7 +422,6 @@ describe("fix-mode skips configured prompts", () => {
       // Raw disk problems warn once at settlement; the trusted snapshot
       // itself stays quiet and falls back to safe defaults.
       expect(notifications.filter((n) => n.message.includes("unrecognized fix defaults"))).toHaveLength(0);
-      expect(notifications.some((n) => n.message.includes("optional suggestions skipped"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -445,19 +432,19 @@ describe("fix-mode skips configured prompts", () => {
     try {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
       const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
       const { pi, ctx, notifications, sent, selects } = harness({ hasUI: false });
       ctx.cwd = root;
       withReport(ctx, state, report);
       const calls: boolean[] = [];
       await runReviewFixMode(pi as never, ctx as never, state, (unstaged) => { calls.push(unstaged); }, {
-        env: { PI_REVIEW_FIX_SCOPE: "findings-optional", PI_REVIEW_FIX_LANDING: "per-fix-commit", PI_REVIEW_FIX_AUTO: "1" },
+        env: { PI_REVIEW_FIX_LANDING: "per-fix-commit", PI_REVIEW_FIX_AUTO: "1" },
         fileResolution: { kind: "absent" },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
       });
       expect(sent).toHaveLength(1);
-      expect(sent[0]).toContain("Optional feedback");
+      expect(sent[0]).toContain("every entry under Findings");
       expect(calls).toEqual([false]);
       expect(selects).toEqual([]);
       expect(notifications.some((n) => n.message.includes("unreadable"))).toBe(false);
@@ -473,7 +460,7 @@ describe("fix-mode skips configured prompts", () => {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
       expect((await ensureGitExcludeAsync(root)).ok).toBe(true);
-      writeReviewSettingsFile(root, { fix: { includeOptional: false, landing: "per-fix-commit" } });
+      writeReviewSettingsFile(root, { fix: { landing: "per-fix-commit" } });
       writeFileSync(join(root, "unrelated.txt"), "unrelated\n");
       const report = "## Findings\n1. issue (blocking): fix the leak\n";
       const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });

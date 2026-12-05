@@ -129,7 +129,6 @@ export async function runReviewReviewerMode(
   let reviewerOmissionNote: string | undefined;
   if (Array.from(lastReport).length > MAX_REVIEWER_REPORT_CHARS) {
     const truncated = buildTruncatedFixReport(lastReport, {
-      includeOptional: false,
       omittedTrailer: "no comments generated for omitted entries",
     });
     reviewerReport = truncated.text;
@@ -159,8 +158,8 @@ export async function runReviewReviewerMode(
     "Last published review report (authoritative; generate comments only from its Findings):",
     reviewerReport,
     ...(reviewerOmissionNote ? [reviewerOmissionNote] : []),
-    "Emit only a `## Comments for the author` section for each Finding that is an `issue` or `todo` comment (blocking and non-blocking; never suggestions, nitpicks, or notes), preserving the report ordering (blocking first), in this exact shape:",
-    "`#### path/file.ext:Lstart` on its own line, then one plain sentence of what is wrong, then a blank line, then `Check: <one concrete step the author can run or look at>`, then a `Fix:` line only when the fix is self-contained (at most 5 lines, fully resolves the issue) and near-certain. Keep each comment at most three lines (four with `Fix:`). No Conventional Comments labels, categories, confidence, praise, greetings, or hedging. Do not re-review the diff and do not emit new Findings or Optional feedback sections.",
+    "Emit only a `## Comments for the author` section for every entry under Findings (blocking and non-blocking `issue`, `todo`, `suggestion`, and `nitpick` comments), preserving the report ordering (blocking first), in this exact shape:",
+    "`#### path/file.ext:Lstart` on its own line, then one plain sentence of what is wrong, then a blank line, then `Check: <one concrete step the author can run or look at>`, then a `Fix:` line only when the fix is self-contained (at most 5 lines, fully resolves the issue) and near-certain. Keep each comment at most three lines (four with `Fix:`). No Conventional Comments labels, categories, confidence, praise, greetings, or hedging. Do not re-review the diff and do not emit a new Findings section.",
   ].join("\n");
   try {
     // SAFETY: the cast only probes for a thenable (`typeof dispatch?.then`) and never assumes one; a void return stays undefined.

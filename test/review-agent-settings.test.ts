@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   currentReviewThinking,
   findInvalidReviewFileThinking,
+  findInvalidReviewFileFix,
   getReviewSettingsTrackingAsync,
   hasReviewEnvOverrides,
   isTrustedReviewModel,
@@ -441,11 +442,9 @@ describe("review fix settings", () => {
     expect(normalizeReviewFixSettings([])).toBeUndefined();
     expect(normalizeReviewFixSettings("fix")).toBeUndefined();
     expect(normalizeReviewFixSettings({
-      includeOptional: true,
       landing: "per-fix-commit",
       autoFix: false,
     })).toEqual({
-      includeOptional: true,
       landing: "per-fix-commit",
       autoFix: false,
     });
@@ -455,9 +454,10 @@ describe("review fix settings", () => {
       autoFix: 1,
     })).toEqual({});
     expect(normalizeReviewFixSettings({
-      includeOptional: true,
       landing: "  unstaged  ",
-    })).toEqual({ includeOptional: true, landing: "unstaged" });
+    })).toEqual({ landing: "unstaged" });
+    // The removed scope key is not a fix setting anymore.
+    expect(normalizeReviewFixSettings({ includeOptional: true })).toEqual({});
   });
 
   test("round-trips fix keys alongside reviewer and light tiers", () => {
@@ -465,12 +465,12 @@ describe("review fix settings", () => {
     writeReviewSettingsFile(repoRoot, {
       reviewer: { model: "strong/model", thinking: "xhigh" },
       light: { thinking: "low" },
-      fix: { includeOptional: true, landing: "per-fix-commit", autoFix: true },
+      fix: { landing: "per-fix-commit", autoFix: true },
     });
     expect(readReviewSettingsFile(repoRoot)).toEqual({
       reviewer: { model: "strong/model", thinking: "xhigh" },
       light: { thinking: "low" },
-      fix: { includeOptional: true, landing: "per-fix-commit", autoFix: true },
+      fix: { landing: "per-fix-commit", autoFix: true },
     });
     rmSync(repoRoot, { recursive: true, force: true });
   });
@@ -502,8 +502,7 @@ describe("review fix settings", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
-  test("reads a fix-only file as ok", () => {
-    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-fix-settings-"));
+  test("reads a fix-only file as ok", () => {    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-fix-settings-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
     writeFileSync(
       join(repoRoot, ".pi", "code-review-settings.json"),
@@ -516,13 +515,23 @@ describe("review fix settings", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("flags a legacy includeOptional key as unrecognized", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-fix-settings-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ fix: { landing: "unstaged", includeOptional: true } }),
+    );
+    expect(findInvalidReviewFileFix(repoRoot)).toEqual(["includeOptional"]);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("ignores tracked fix defaults with a warning", () => {
     const trusted = reviewSettingsTrackingForTest({ tracked: false, uncertain: false });
     const tracked = reviewSettingsTrackingForTest({ tracked: true, uncertain: false });
     const uncertain = reviewSettingsTrackingForTest({ tracked: true, uncertain: true, reason: "boom" });
-    const file = { fix: { includeOptional: true, landing: "per-fix-commit" as const } };
+    const file = { fix: { landing: "per-fix-commit" as const } };
     expect(resolveReviewFixSettings(file, trusted)).toEqual({
-      includeOptional: true,
       landing: "per-fix-commit",
     });
     expect(resolveReviewFixSettings(file, tracked)).toBeUndefined();

@@ -18,7 +18,7 @@ import {
 
 const REPORT = "## Findings\n1. issue (blocking): fix the leak\n";
 
-async function runSettlement(repoRoot: string, settingsFix: { includeOptional: boolean; landing: ReviewFixLanding; autoFix: boolean }, args: string, report?: string) {
+async function runSettlement(repoRoot: string, settingsFix: { landing: ReviewFixLanding; autoFix: boolean }, args: string, report?: string) {
   writeReviewSettingsFile(repoRoot, { fix: settingsFix });
   const { createReviewTodoState, finalizeReviewTodoState } = await import("../internal/review-todos.ts");
   const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
@@ -49,21 +49,21 @@ async function runSettlement(repoRoot: string, settingsFix: { includeOptional: b
 describe("auto-fix settlement dispatch", () => {
   test("completed review with autoFix dispatches fix", async () => {
     const { repoRoot } = createReviewRepository();
-    const { harness, sentBefore } = await runSettlement(repoRoot, { includeOptional: false, landing: "unstaged", autoFix: true }, "", REPORT);
+    const { harness, sentBefore } = await runSettlement(repoRoot, { landing: "unstaged", autoFix: true }, "", REPORT);
     const dispatched = harness.sentMessages.slice(sentBefore);
     expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
   });
 
   test("--no-auto-fix skips settlement fix", async () => {
     const { repoRoot } = createReviewRepository();
-    const { harness, sentBefore } = await runSettlement(repoRoot, { includeOptional: false, landing: "unstaged", autoFix: true }, "--no-auto-fix", REPORT);
+    const { harness, sentBefore } = await runSettlement(repoRoot, { landing: "unstaged", autoFix: true }, "--no-auto-fix", REPORT);
     const dispatched = harness.sentMessages.slice(sentBefore);
     expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(false);
   });
 
   test("autoFix off never dispatches on settlement", async () => {
     const { repoRoot } = createReviewRepository();
-    const { harness, sentBefore } = await runSettlement(repoRoot, { includeOptional: false, landing: "unstaged", autoFix: false }, "", REPORT);
+    const { harness, sentBefore } = await runSettlement(repoRoot, { landing: "unstaged", autoFix: false }, "", REPORT);
     const dispatched = harness.sentMessages.slice(sentBefore);
     expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(false);
   });
@@ -98,7 +98,7 @@ describe("auto-fix settlement dispatch", () => {
 
   test("one-shot --no-auto-fix skips once and the next review auto-fixes", async () => {
     const { repoRoot } = createReviewRepository();
-    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: true } });
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
@@ -129,7 +129,7 @@ describe("auto-fix settlement dispatch", () => {
 
   test("settlement gate-false warns on unreadable file and invalid env without dispatch", async () => {
     const { repoRoot } = createReviewRepository();
-    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: false } });
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: false } });
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
@@ -141,8 +141,8 @@ describe("auto-fix settlement dispatch", () => {
     if (!activeState) throw new Error("No active checklist was persisted.");
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
     writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "{not json");
-    const prevScope = process.env.PI_REVIEW_FIX_SCOPE;
-    process.env.PI_REVIEW_FIX_SCOPE = "bogus";
+    const prevLanding = process.env.PI_REVIEW_FIX_LANDING;
+    process.env.PI_REVIEW_FIX_LANDING = "bogus";
     try {
       const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT]);
       (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
@@ -157,17 +157,17 @@ describe("auto-fix settlement dispatch", () => {
       const dispatched = harness.sentMessages.slice(sentBefore);
       expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(false);
       expect(harness.notifications.some((n) => n.message.includes("unreadable"))).toBe(true);
-      expect(harness.notifications.some((n) => n.message.includes('Ignoring invalid PI_REVIEW_FIX_SCOPE'))).toBe(true);
+      expect(harness.notifications.some((n) => n.message.includes('Ignoring invalid PI_REVIEW_FIX_LANDING'))).toBe(true);
     } finally {
-      if (prevScope === undefined) delete process.env.PI_REVIEW_FIX_SCOPE;
-      else process.env.PI_REVIEW_FIX_SCOPE = prevScope;
+      if (prevLanding === undefined) delete process.env.PI_REVIEW_FIX_LANDING;
+      else process.env.PI_REVIEW_FIX_LANDING = prevLanding;
     }
   });
 
   test("settlement warns raw-disk fix defaults once on gate-true dispatch", async () => {
     const { repoRoot } = createReviewRepository();
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
-    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify({ fix: { includeOptional: false, landing: "bogus", autoFix: true } }));
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify({ fix: { landing: "bogus", autoFix: true } }));
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
@@ -199,7 +199,7 @@ describe("auto-fix settlement dispatch", () => {
     // the commit-block callback settlement cannot observe from the harness.
     for (const [landing, text] of [["per-fix-commit", "Commit each Finding"], ["unstaged", "Keep fixes unstaged"]] as const) {
       const { repoRoot } = createReviewRepository();
-      const { harness, sentBefore } = await runSettlement(repoRoot, { includeOptional: false, landing, autoFix: true }, "", REPORT);
+      const { harness, sentBefore } = await runSettlement(repoRoot, { landing, autoFix: true }, "", REPORT);
       const dispatched = harness.sentMessages.slice(sentBefore);
       expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
       expect(dispatched.some((m) => m.includes(text))).toBe(true);
@@ -226,7 +226,7 @@ describe("loop chain rule", () => {
 
   test("zero findings disarms without re-review", async () => {
     const { repoRoot } = createReviewRepository();
-    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: true } });
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
@@ -247,7 +247,7 @@ describe("loop chain rule", () => {
 
   test("incomplete coverage disarms with a message", async () => {
     const { repoRoot } = createReviewRepository();
-    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: true } });
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
@@ -264,7 +264,7 @@ describe("loop chain rule", () => {
 
   test("HEAD advanced dispatches a re-review and preserves intent", async () => {
     const { repoRoot } = createReviewRepository();
-    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: true } });
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
@@ -289,7 +289,7 @@ describe("loop chain rule", () => {
   test("truncated complete coverage disarms without arming a re-review", async () => {
     const { REVIEW_DIFF_TRUNCATED_SIGNAL } = await import("../internal/review-git-scope-guard.ts");
     const { repoRoot } = createReviewRepository();
-    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: true } });
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
@@ -321,7 +321,7 @@ describe("loop chain rule", () => {
 
   test("HEAD advanced dispatches a re-review and preserves deep and reviewer intent", async () => {
     const { repoRoot } = createReviewRepository();
-    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: true } });
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
@@ -342,7 +342,7 @@ describe("loop chain rule", () => {
 
   test("HEAD stuck disarms with fixes-not-applied", async () => {
     const { repoRoot } = createReviewRepository();
-    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: true } });
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
@@ -359,7 +359,7 @@ describe("loop chain rule", () => {
 
   test("budget exhausted stops after 3 rounds", async () => {
     const { repoRoot } = createReviewRepository();
-    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: true } });
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
@@ -393,7 +393,7 @@ describe("loop chain rule", () => {
     const { chmodSync, mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { repoRoot } = createReviewRepository();
-    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: true } });
     const binDir = mkdtempSync(join(tmpdir(), "pi-loop-pr-gh-"));
     const ghPath = join(binDir, "gh");
     writeFileSync(

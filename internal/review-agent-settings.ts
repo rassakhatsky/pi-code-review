@@ -36,7 +36,6 @@ export const REVIEW_FIX_LANDINGS = ["unstaged", "per-fix-commit"] as const;
 export type ReviewFixLanding = (typeof REVIEW_FIX_LANDINGS)[number];
 
 export type ReviewFixSettings = {
-  includeOptional?: boolean;
   landing?: ReviewFixLanding;
   autoFix?: boolean;
 };
@@ -132,7 +131,6 @@ export function normalizeReviewFixSettings(value: unknown): ReviewFixSettings | 
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   const settings: ReviewFixSettings = {};
-  if (typeof record.includeOptional === "boolean") settings.includeOptional = record.includeOptional;
   const landing = normalizeReviewFixLanding(record.landing);
   if (landing) settings.landing = landing;
   if (typeof record.autoFix === "boolean") settings.autoFix = record.autoFix;
@@ -209,17 +207,8 @@ export function resolveReviewFixSettings(
   return normalized;
 }
 
-export const REVIEW_FIX_SCOPE_ENV = "PI_REVIEW_FIX_SCOPE";
 export const REVIEW_FIX_LANDING_ENV = "PI_REVIEW_FIX_LANDING";
 export const REVIEW_FIX_AUTO_ENV = "PI_REVIEW_FIX_AUTO";
-
-export function normalizeReviewFixScopeEnv(value: string | undefined): boolean | undefined {
-  const normalized = value?.trim().toLowerCase();
-  if (!normalized) return undefined;
-  if (normalized === "findings") return false;
-  if (normalized === "findings-optional") return true;
-  return undefined;
-}
 
 export function normalizeReviewFixLandingEnv(value: string | undefined): ReviewFixLanding | undefined {
   return normalizeReviewFixLanding(value?.trim().toLowerCase());
@@ -236,10 +225,6 @@ export function collectInvalidReviewFixEnvWarnings(
   env: Readonly<Record<string, string | undefined>>,
 ): string[] {
   const warnings: string[] = [];
-  const rawScope = env[REVIEW_FIX_SCOPE_ENV];
-  if (rawScope?.trim() && normalizeReviewFixScopeEnv(rawScope) === undefined) {
-    warnings.push(`Ignoring invalid ${REVIEW_FIX_SCOPE_ENV}="${rawScope.trim()}" (expected "findings" or "findings-optional").`);
-  }
   const rawLanding = env[REVIEW_FIX_LANDING_ENV];
   if (rawLanding?.trim() && normalizeReviewFixLandingEnv(rawLanding) === undefined) {
     warnings.push(`Ignoring invalid ${REVIEW_FIX_LANDING_ENV}="${rawLanding.trim()}" (expected "unstaged" or "per-fix-commit").`);
@@ -252,9 +237,7 @@ export function collectInvalidReviewFixEnvWarnings(
 }
 
 export type ReviewFixDefaults = {
-  includeOptional: boolean;
   landing: ReviewFixLanding;
-  scopeConfigured: boolean;
   landingConfigured: boolean;
   autoFix: boolean;
 };
@@ -264,25 +247,21 @@ export function resolveReviewFixDefaults(
   file: ReviewSettingsFile | undefined,
   tracking: ReviewSettingsTracking,
 ): ReviewFixDefaults {
-  const envScope = normalizeReviewFixScopeEnv(env[REVIEW_FIX_SCOPE_ENV]);
   const envLanding = normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]);
   const envAuto = normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]);
   const fileFix = resolveReviewFixSettings(file, tracking);
-  const includeOptional = envScope ?? fileFix?.includeOptional ?? false;
   const landing = envLanding ?? fileFix?.landing ?? "unstaged";
   const autoFix = envAuto ?? fileFix?.autoFix ?? false;
   return {
-    includeOptional,
     landing,
-    scopeConfigured: envScope !== undefined || fileFix?.includeOptional !== undefined,
     landingConfigured: envLanding !== undefined || fileFix?.landing !== undefined,
     autoFix,
   };
 }
 
-// Per-key provenance for the three fix answers. A single label cannot
-// represent env-pinned scope with file-backed landing, so mixed origins
-// report as "mixed" instead of claiming one source for all three.
+// Per-key provenance for the two fix answers. A single label cannot
+// represent env-pinned landing with a file-backed auto-fix, so mixed origins
+// report as "mixed" instead of claiming one source for both.
 export type ReviewFixSource = "environment" | "repo" | "session" | "mixed";
 
 export function reviewFixSource(
@@ -292,7 +271,6 @@ export function reviewFixSource(
 ): ReviewFixSource {
   const fileFix = resolveReviewFixSettings(file, tracking);
   const sources = [
-    normalizeReviewFixScopeEnv(env[REVIEW_FIX_SCOPE_ENV]) !== undefined ? "environment" : fileFix?.includeOptional !== undefined ? "repo" : "session",
     normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]) !== undefined ? "environment" : fileFix?.landing !== undefined ? "repo" : "session",
     normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]) !== undefined ? "environment" : fileFix?.autoFix !== undefined ? "repo" : "session",
   ] as const;
@@ -303,12 +281,10 @@ export function reviewFixSource(
 }
 
 export function reviewFixEnvCoverage(env: Readonly<Record<string, string | undefined>>): {
-  scope: boolean;
   landing: boolean;
   auto: boolean;
 } {
   return {
-    scope: normalizeReviewFixScopeEnv(env[REVIEW_FIX_SCOPE_ENV]) !== undefined,
     landing: normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]) !== undefined,
     auto: normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]) !== undefined,
   };
@@ -411,11 +387,10 @@ export function findInvalidReviewFixFields(fixValue: unknown): string[] {
   if (typeof fixValue !== "object" || fixValue === null || Array.isArray(fixValue)) return ["fix"];
   const record = fixValue as Record<string, unknown>;
   const invalid: string[] = [];
-  if ("includeOptional" in record && typeof record.includeOptional !== "boolean") invalid.push("includeOptional");
   if ("autoFix" in record && typeof record.autoFix !== "boolean") invalid.push("autoFix");
   if ("landing" in record && normalizeReviewFixLanding(record.landing) === undefined) invalid.push("landing");
   for (const key of Object.keys(record)) {
-    if (key !== "includeOptional" && key !== "autoFix" && key !== "landing") invalid.push(key);
+    if (key !== "autoFix" && key !== "landing") invalid.push(key);
   }
   return invalid;
 }

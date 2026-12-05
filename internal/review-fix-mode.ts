@@ -18,11 +18,9 @@ import { REVIEW_DIFF_TRUNCATED_SIGNAL } from "./review-git-scope-guard.js";
 import { isRecord, REVIEW_TODO_ENTRY, type ReviewTodoState } from "./review-todos.js";
 import { sanitizeReviewPathForPrompt, truncateTextByCodePoints } from "./review-text.js";
 import {
-  describePublishedReviewOptional,
-  extractPublishedReviewSections,
+  extractPublishedReviewFindingsSection,
   findPublishedReviewFindingsHeader,
   PUBLISHED_FINDINGS_ENTRY_PATTERN,
-  PUBLISHED_OPTIONAL_ENTRY_PATTERN,
   publishedReviewFindingsCount,
   splitReviewEntryBlocks,
 } from "./review-report-parse.js";
@@ -97,18 +95,15 @@ async function readWorkingTreeStatus(repoRoot: string, trackedOnly = false): Pro
 // Length-capped fix prompt that keeps whole finding entries instead of a
 // halved middle: capped-out entries are counted, so the fixer reports them
 // as unapplied rather than silently dropping a blocking fix.
-export function buildTruncatedFixReport(report: string, options?: { includeOptional?: boolean; omittedTrailer?: string }): { text: string; keptEntries: number; omittedEntries: number; unparsed: boolean } {
+export function buildTruncatedFixReport(report: string, options?: { omittedTrailer?: string }): { text: string; keptEntries: number; omittedEntries: number; unparsed: boolean } {
   // Bound the overview scan: headings live at the head, so the first 64k
   // chars are plenty and the lazy regex never scans a huge tail.
   const overview = extractFixReportOverview(report.slice(0, 64 * 1024));
   const overviewText = overview ? `Code overview (from full report):\n${overview}\n\n` : "";
-  const { findings, optional } = extractPublishedReviewSections(report);
-  const includeOptional = options?.includeOptional ?? true;
+  const findings = extractPublishedReviewFindingsSection(report);
   const omittedTrailer = options?.omittedTrailer ?? "report each as left unapplied with its subject";
-  const blocks = [
-    ...(findings === undefined ? [] : splitReviewEntryBlocks(findings, PUBLISHED_FINDINGS_ENTRY_PATTERN)),
-    ...(includeOptional && optional !== undefined ? splitReviewEntryBlocks(optional, PUBLISHED_OPTIONAL_ENTRY_PATTERN) : []),
-  ].map((block) => block.trim()).filter((block) => block.length > 0);
+  const blocks = (findings === undefined ? [] : splitReviewEntryBlocks(findings, PUBLISHED_FINDINGS_ENTRY_PATTERN))
+    .map((block) => block.trim()).filter((block) => block.length > 0);
   const totalChars = Array.from(report).length;
   if (blocks.length === 0) {
     const chars = Array.from(report);
@@ -179,7 +174,6 @@ export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): str
 }
 
 export type ReviewFixCliOverrides = {
-  includeOptional?: boolean;
   landing?: ReviewFixLanding;
 };
 
@@ -273,8 +267,8 @@ export async function runReviewFixMode(
   const textFindingsCount = publishedReviewFindingsCount(lastReport);
   if (textFindingsCount === undefined && completed.findingsCount !== undefined && findPublishedReviewFindingsHeader(lastReport) !== null) {
     // A Findings header with an unparsable count leaves a claimed checklist
-    // count unconfirmed: it may be lying, so stop instead of letting it pick
-    // the fix/optional branch. A fully unknown count still proceeds below.
+    // count unconfirmed: it may be lying, so stop instead of trusting it.
+    // A fully unknown count still proceeds below.
     ctx.ui.notify("Review report Findings count could not be parsed; rerun /code-review before --fix.", "warning");
     return false;
   }
@@ -285,9 +279,9 @@ export async function runReviewFixMode(
     );
   }
   const effectiveFindingsCount = textFindingsCount ?? completed.findingsCount;
-  // Effective scope/landing is CLI once, then env, then repo file, then
-  // safe defaults (findings-only, unstaged). Configured answers skip
-  // their prompts; unconfigured paths keep the ask/stop behavior.
+  // Effective landing is CLI once, then env, then repo file, then the
+  // safe default (unstaged). Configured answers skip their prompts;
+  // unconfigured paths keep the ask/stop behavior.
   const fixEnv = fixOverrides?.env ?? process.env;
   const fileResolution = fixOverrides?.fileResolution;
   let fixFile: ReviewSettingsFile | undefined;
@@ -320,74 +314,11 @@ export async function runReviewFixMode(
   if (fixTrackingWarning) ctx.ui.notify(fixTrackingWarning, "warning");
   const fixDefaults = resolveReviewFixDefaults(fixEnv, fixFile, fixTracking);
   const fixCli = fixOverrides?.cli;
-  const effectiveIncludeDefault = fixCli?.includeOptional ?? fixDefaults.includeOptional;
-  const effectiveScopeConfigured = fixCli?.includeOptional !== undefined || fixDefaults.scopeConfigured;
   const effectiveLanding = fixCli?.landing ?? fixDefaults.landing;
   const effectiveLandingConfigured = fixCli?.landing !== undefined || fixDefaults.landingConfigured;
-  let fixOptionalOnly = false;
-  let fixIncludeOptional = false;
   if (effectiveFindingsCount === 0) {
-    const optional = describePublishedReviewOptional(lastReport);
-    // Absent Optional section means no suggestions (workflow omits empty section).
-    if (optional.kind === "absent") {
-      ctx.ui.notify("Last review reported no findings to fix.", "info");
-      return false;
-    }
-    if (optional.kind === "unparsable") {
-      ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
-      return false;
-    }
-    if (optional.kind === "empty") {
-      ctx.ui.notify("Optional feedback is present but has no actionable suggestions to apply; apply any remaining items manually.", "info");
-      return false;
-    }
-    // Non-UI cannot ask, so stop with an actionable message unless the
-    // stored scope already answers (a configured scope applies without UI
-    // either way: true includes the suggestions, false skips them).
-    if (effectiveScopeConfigured) {
-      if (!effectiveIncludeDefault) {
-        const skipped = optional.kind === "count" ? ` ${optional.count} optional suggestions skipped due to Findings-only scope.` : "";
-        ctx.ui.notify(`Last review reported no findings to fix.${skipped}`, "info");
-        return false;
-      }
-      fixOptionalOnly = true;
-    } else {
-      if (!ctx.hasUI) {
-        ctx.ui.notify(`Last review reported no Findings, but ${optional.count} suggestions in Optional feedback. Rerun with UI to apply them.`, "info");
-        return false;
-      }
-      const optionalChoice = await ctx.ui.select(`No Findings, ${optional.count} suggestions in Optional feedback. Apply them?`, [
-        "Apply suggestions",
-        "Stop",
-      ]);
-      if (optionalChoice !== "Apply suggestions") return false;
-      fixOptionalOnly = true;
-    }
-  } else {
-    // Findings and actionable Optional feedback coexist: let the user pick the fix scope, like the commit landing menu below.
-    const optional = describePublishedReviewOptional(lastReport);
-    if (optional.kind === "unparsable") {
-      ctx.ui.notify("Optional feedback is present but could not be parsed; apply any suggestions manually.", "info");
-    }
-    if (optional.kind === "count" && optional.count > 0) {
-      if (effectiveScopeConfigured) {
-        fixIncludeOptional = effectiveIncludeDefault;
-        if (!effectiveIncludeDefault) {
-          ctx.ui.notify(`${optional.count} optional suggestions skipped due to Findings-only scope.`, "info");
-        }
-      } else if (!ctx.hasUI) {
-        ctx.ui.notify(`${optional.count} optional suggestions skipped; rerun with UI for Findings + optional.`, "info");
-      } else {
-      const findingsOnlyOption = "Findings only";
-      const findingsAndOptionalOption = `Findings + optional (${optional.count} suggestions)`;
-      const scopeChoice = await ctx.ui.select("What should review fixes cover?", [
-        findingsOnlyOption,
-        findingsAndOptionalOption,
-      ]);
-      if (scopeChoice === undefined) return false;
-      fixIncludeOptional = scopeChoice === findingsAndOptionalOption;
-      }
-    }
+    ctx.ui.notify("Last review reported no findings to fix.", "info");
+    return false;
   }
   // A long report is entry-capped, never middle-halved: capped-out entries
   // are counted so the fixer reports them as unapplied, not fixed.
@@ -443,11 +374,7 @@ export async function runReviewFixMode(
     }
   }
   const fixCommitInstruction = fixCommitPerFinding
-    ? fixOptionalOnly
-      ? "Commit each suggestion as you fix it: immediately after a suggestion's fix is in place, create one commit for it before starting the next one. Use the suggestion's subject (text after the leading `<label> (non-blocking):` prefix, dropping any list marker or bold wrapping) as the commit message. Commit only that suggestion's hunks when they are separable; when two suggestions share one hunk, fix and commit them together and say so. Leave non-suggestion edits unstaged. Report each commit SHA and message, and every suggestion left uncommitted with the reason; never fold or drop a suggestion silently. Re-run the targeted checks after each per-suggestion commit so every commit is verified on its own, not just the combined tree."
-      : fixIncludeOptional
-        ? "Commit each Finding or suggestion as you fix it: immediately after a Finding's or suggestion's fix is in place, create one commit for it before starting the next one. Use the item's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings plus `suggestion` and `nitpick` entries alike, dropping any list marker or bold wrapping) as the commit message. Commit only that item's hunks when they are separable; when two items share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave unrelated edits unstaged. Report each commit SHA and message, and every finding or suggestion left uncommitted with the reason; never fold or drop an item silently. Re-run the targeted checks after each per-item commit so every commit is verified on its own, not just the combined tree."
-        : "Commit each Finding as you fix it: immediately after a finding's fix is in place, create one commit for it before starting the next one. Use the finding's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings alike, dropping any list marker or bold wrapping) as the commit message. Commit only that finding's hunks when they are separable; when two findings share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave non-Finding edits (Optional-feedback suggestions) unstaged. Report each commit SHA and message, and every finding left uncommitted with the reason; never fold or drop a finding silently. Re-run the targeted checks after each per-Finding commit so every commit is verified on its own, not just the combined tree."
+    ? "Commit each Finding as you fix it: immediately after a Finding's fix is in place, create one commit for it before starting the next one. Use the Finding's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings plus `suggestion` and `nitpick` entries alike, dropping any list marker or bold wrapping) as the commit message. Commit only that Finding's hunks when they are separable; when two Findings share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave unrelated edits unstaged. Report each commit SHA and message, and every Finding left uncommitted with the reason; never fold or drop a Finding silently. Re-run the targeted checks after each per-Finding commit so every commit is verified on its own, not just the combined tree."
     : "Keep fixes unstaged; do not commit.";
   const fixMessage = [
     "[pi-code-review] Apply review fixes.",
@@ -460,7 +387,7 @@ export async function runReviewFixMode(
     fixReport,
     ...(omittedFixEntries > 0 ? [`Note: ${omittedFixEntries} report entries were omitted for length; list each as left unapplied with its subject, never as fixed.`] : []),
     ...(fixReportUnparsed ? ["Note: the omitted middle could not be parsed into entries; do not claim fixes beyond the entries shown."] : []),
-    `Apply each validated fix from the last completed review report (${fixOptionalOnly ? "suggestion blocks under Optional feedback" : fixIncludeOptional ? "Findings and the suggestion blocks under Optional feedback" : "suggestion blocks and the concrete fix directions under Findings"}) to the working tree. ${fixCommitInstruction}`,
+    `Apply each validated fix from the last completed review report (every entry under Findings: blocking issue/todo first, then non-blocking issue/todo/suggestion/nitpick) to the working tree. ${fixCommitInstruction}`,
     "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
     fixCommitPerFinding
       ? "Review the result with plain `git diff` (unstaged leftovers) and `git log` (fix commits) before finishing."
