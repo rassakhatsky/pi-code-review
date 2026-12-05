@@ -38,7 +38,7 @@
     "@types/node": "^26.6.11",
     "bun-types": "^1.4.5",
     "oxlint": "^1.94.0",
-    "oxlint-tsgolint": "^7.0.2007",
+    "oxlint-tsgolint": "^7.0.2009",
     "typebox": "*",
     "typescript": "^7.0.2"
   },
