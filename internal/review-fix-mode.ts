@@ -10,6 +10,7 @@ import {
   reviewTrackedFixWarning,
   REVIEW_SETTINGS_RELATIVE_PATH,
   type ReviewFixLanding,
+  type ReviewFixSelection,
   type ReviewSettingsFile,
   type ReviewSettingsTracking,
 } from "./review-agent-settings.js";
@@ -175,6 +176,7 @@ export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): str
 
 export type ReviewFixCliOverrides = {
   landing?: ReviewFixLanding;
+  selection?: ReviewFixSelection;
 };
 
 export type ReviewFixFileResolution =
