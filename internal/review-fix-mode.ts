@@ -25,6 +25,7 @@ import {
   publishedReviewFindingsCount,
   splitReviewEntryBlocks,
 } from "./review-report-parse.js";
+import { parseFixFindingEntries, promptReviewFixSelection } from "./review-fix-select.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -318,18 +319,40 @@ export async function runReviewFixMode(
   const fixCli = fixOverrides?.cli;
   const effectiveLanding = fixCli?.landing ?? fixDefaults.landing;
   const effectiveLandingConfigured = fixCli?.landing !== undefined || fixDefaults.landingConfigured;
+  const effectiveSelection = fixCli?.selection ?? fixDefaults.selection;
   if (effectiveFindingsCount === 0) {
     ctx.ui.notify("Last review reported no findings to fix.", "info");
     return false;
   }
+  let reportToFix = lastReport;
+  let partialSelection = false;
+  if (effectiveSelection === "select" && ctx.hasUI) {
+    const entries = parseFixFindingEntries(lastReport);
+    if (entries.length === 0) {
+      ctx.ui.notify("Could not parse individual findings for selection; applying all findings from the report.", "warning");
+    } else {
+      const selectedEntries = await promptReviewFixSelection(ctx, entries);
+      if (selectedEntries === undefined) return false;
+      if (selectedEntries.length === 0) {
+        ctx.ui.notify("No findings selected; nothing to fix.", "info");
+        return false;
+      }
+      if (selectedEntries.length < entries.length) {
+        partialSelection = true;
+        const overview = extractFixReportOverview(lastReport.slice(0, 64 * 1024));
+        const overviewSection = overview ? `## Code overview\n${overview}\n\n` : "";
+        reportToFix = `${overviewSection}## Findings (${selectedEntries.length} selected of ${entries.length})\n\n${selectedEntries.map((entry) => entry.block).join("\n\n")}`;
+      }
+    }
+  }
   // A long report is entry-capped, never middle-halved: capped-out entries
   // are counted so the fixer reports them as unapplied, not fixed.
-  const fixReportTruncated = Array.from(lastReport).length > MAX_FIX_REPORT_CHARS;
-  let fixReport = lastReport;
+  const fixReportTruncated = Array.from(reportToFix).length > MAX_FIX_REPORT_CHARS;
+  let fixReport = reportToFix;
   let omittedFixEntries = 0;
   let fixReportUnparsed = false;
   if (fixReportTruncated) {
-    const truncated = buildTruncatedFixReport(lastReport);
+    const truncated = buildTruncatedFixReport(reportToFix);
     fixReport = truncated.text;
     omittedFixEntries = truncated.omittedEntries;
     fixReportUnparsed = truncated.unparsed;
@@ -389,7 +412,9 @@ export async function runReviewFixMode(
     fixReport,
     ...(omittedFixEntries > 0 ? [`Note: ${omittedFixEntries} report entries were omitted for length; list each as left unapplied with its subject, never as fixed.`] : []),
     ...(fixReportUnparsed ? ["Note: the omitted middle could not be parsed into entries; do not claim fixes beyond the entries shown."] : []),
-    `Apply each validated fix from the last completed review report (every entry under Findings: blocking issue/todo first, then non-blocking issue/todo/suggestion/nitpick) to the working tree. ${fixCommitInstruction}`,
+    partialSelection
+      ? `Apply ONLY the selected validated findings listed above to the working tree (blocking issue/todo first, then non-blocking; skip any unselected findings from the original report). ${fixCommitInstruction}`
+      : `Apply each validated fix from the last completed review report (every entry under Findings: blocking issue/todo first, then non-blocking issue/todo/suggestion/nitpick) to the working tree. ${fixCommitInstruction}`,
     "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
     fixCommitPerFinding
       ? "Review the result with plain `git diff` (unstaged leftovers) and `git log` (fix commits) before finishing."
