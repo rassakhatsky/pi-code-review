@@ -74,29 +74,35 @@ function withReport(ctx: unknown, state: ReviewTodoState, report: string) {
 }
 
 describe("fix override flags parser", () => {
-  test("accepts --fix with one scope and one landing override", () => {
-    const parsed = parseReviewCommandArgs("--fix --include-optional --commit");
+  test("accepts --fix with a landing override", () => {
+    const parsed = parseReviewCommandArgs("--fix --commit");
     expect(parsed.kind).toBe("run");
     if (parsed.kind !== "run") throw new Error("expected run");
     expect(parsed.fixReview).toBe(true);
-    expect(parsed.fixScope).toBe("findings-optional");
     expect(parsed.fixLanding).toBe("per-fix-commit");
   });
 
-  test("accepts --fix --findings-only --leave-unstaged and --no-auto-fix", () => {
-    const parsed = parseReviewCommandArgs("--fix --findings-only --leave-unstaged --no-auto-fix");
+  test("accepts --fix --leave-unstaged and --no-auto-fix", () => {
+    const parsed = parseReviewCommandArgs("--fix --leave-unstaged --no-auto-fix");
     expect(parsed.kind).toBe("run");
     if (parsed.kind !== "run") throw new Error("expected run");
-    expect(parsed.fixScope).toBe("findings-only");
     expect(parsed.fixLanding).toBe("unstaged");
     expect(parsed.noAutoFix).toBe(true);
   });
 
-  test("rejects scope and landing overrides without --fix", () => {
-    for (const args of ["--findings-only", "--include-optional", "--commit", "--leave-unstaged"]) {
+  test("rejects landing overrides without --fix", () => {
+    for (const args of ["--commit", "--leave-unstaged"]) {
       const parsed = parseReviewCommandArgs(args);
       expect(parsed.kind).toBe("error");
       if (parsed.kind === "error") expect(parsed.message).toContain("--fix");
+    }
+  });
+
+  test("rejects removed split-scope flags as unknown", () => {
+    for (const args of ["--findings-only", "--include-optional", "--fix --findings-only", "--fix --include-optional"]) {
+      const parsed = parseReviewCommandArgs(args);
+      expect(parsed.kind).toBe("error");
+      if (parsed.kind === "error") expect(parsed.message).toContain("accepts only");
     }
   });
 
@@ -108,15 +114,13 @@ describe("fix override flags parser", () => {
     expect(parsed.fixReview).toBe(false);
   });
 
-  test("rejects mutually exclusive scope and landing pairs", () => {
-    const scope = parseReviewCommandArgs("--fix --findings-only --include-optional");
-    expect(scope.kind).toBe("error");
+  test("rejects mutually exclusive landing pairs", () => {
     const landing = parseReviewCommandArgs("--fix --commit --leave-unstaged");
     expect(landing.kind).toBe("error");
   });
 
   test("rejects new flags with --config", () => {
-    for (const args of ["--config --commit", "--config --findings-only", "--config --no-auto-fix"]) {
+    for (const args of ["--config --commit", "--config --leave-unstaged", "--config --no-auto-fix"]) {
       const parsed = parseReviewCommandArgs(args);
       expect(parsed.kind).toBe("error");
       if (parsed.kind === "error") expect(parsed.message).toContain("--config");
@@ -125,65 +129,66 @@ describe("fix override flags parser", () => {
 
   test("keeps --fix-alone rule for review flags with new flags present", () => {
     expect(parseReviewCommandArgs("--fix --commit --quick").kind).toBe("error");
-    expect(parseReviewCommandArgs("--fix --include-optional --pr 1").kind).toBe("error");
+    expect(parseReviewCommandArgs("--fix --leave-unstaged --pr 1").kind).toBe("error");
   });
 
   test("unknown-flag error and help table include the new flags", () => {
     const error = parseReviewCommandArgs("--bogus");
     if (error.kind !== "error") throw new Error("expected an error");
-    for (const flag of ["--findings-only", "--include-optional", "--commit", "--leave-unstaged", "--no-auto-fix"]) {
+    for (const flag of ["--commit", "--leave-unstaged", "--no-auto-fix"]) {
       expect(error.message).toContain(flag);
     }
     const flags: readonly string[] = REVIEW_COMMAND_OPTIONS.map(({ flag }) => flag);
-    for (const flag of ["--findings-only", "--include-optional", "--commit", "--leave-unstaged", "--no-auto-fix"]) {
+    for (const flag of ["--commit", "--leave-unstaged", "--no-auto-fix"]) {
       expect(flags).toContain(flag);
+    }
+    for (const flag of ["--findings-only", "--include-optional"]) {
+      expect(flags).not.toContain(flag);
     }
   });
 });
 
 describe("fix-mode CLI overrides win once", () => {
-  test("CLI scope true beats configured false without prompting", async () => {
+  test("suggestion-only Findings dispatch as fixes", async () => {
     const { root, git } = initRepo();
     try {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
-      const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
+      const report = "## Findings\n1. suggestion (non-blocking): polish the helper\n";
+      const state = { ...completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] }), findingsCount: 1 };
       const { pi, ctx, sent, selects } = harness({ hasUI: true });
       ctx.cwd = root;
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        fileResolution: { kind: "snapshot", file: { fix: { includeOptional: false, landing: "unstaged" } } },
+        fileResolution: { kind: "snapshot", file: { fix: { landing: "unstaged" } } },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
-        cli: { includeOptional: true },
       });
       expect(sent).toHaveLength(1);
-      expect(sent[0]).toContain("Findings and the suggestion blocks under Optional feedback");
-      expect(selects.some((label) => label.includes("What should review fixes cover"))).toBe(false);
+      expect(sent[0]).toContain("1. suggestion (non-blocking): polish the helper");
+      expect(selects).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  test("CLI scope false beats configured true", async () => {
+  test("nitpick-only Findings dispatch as fixes", async () => {
     const { root, git } = initRepo();
     try {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
-      const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
-      const { pi, ctx, sent } = harness({ hasUI: true, selectImpl: async (label) => (label.includes("land") ? "Leave fixes unstaged" : "Findings only") });
+      const report = "## Findings\n1. nitpick (non-blocking): tighten the name\n";
+      const state = { ...completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] }), findingsCount: 1 };
+      const { pi, ctx, sent } = harness({ hasUI: true });
       ctx.cwd = root;
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
-        fileResolution: { kind: "snapshot", file: { fix: { includeOptional: true } } },
+        fileResolution: { kind: "snapshot", file: { fix: { landing: "unstaged" } } },
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
-        cli: { includeOptional: false },
       });
       expect(sent).toHaveLength(1);
-      expect(sent[0]).not.toContain("Findings and the suggestion blocks under Optional feedback");
+      expect(sent[0]).toContain("1. nitpick (non-blocking): tighten the name");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -219,11 +224,11 @@ describe("fix-mode CLI overrides win once", () => {
     const { root, git } = initRepo();
     try {
       expect((await ensureGitExcludeAsync(root)).ok).toBe(true);
-      writeReviewSettingsFile(root, { fix: { includeOptional: false, landing: "unstaged" } });
+      writeReviewSettingsFile(root, { fix: { landing: "unstaged" } });
       const before = readFileSync(join(root, ".pi", "code-review-settings.json"), "utf8");
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
       const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
       const { pi, ctx, sent } = harness({ hasUI: true });
       ctx.cwd = root;
@@ -231,10 +236,10 @@ describe("fix-mode CLI overrides win once", () => {
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
         env: {},
         tracking: reviewSettingsTrackingForTest({ tracked: false, uncertain: false }),
-        cli: { includeOptional: true, landing: "per-fix-commit" },
+        cli: { landing: "per-fix-commit" },
       });
       expect(sent).toHaveLength(1);
-      expect(sent[0]).toContain("Findings and the suggestion blocks under Optional feedback");
+      expect(sent[0]).toContain("Commit each Finding as you fix it");
       expect(readFileSync(join(root, ".pi", "code-review-settings.json"), "utf8")).toBe(before);
     } finally {
       rmSync(root, { recursive: true, force: true });

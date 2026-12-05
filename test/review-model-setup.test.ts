@@ -338,7 +338,6 @@ describe("review model setup", () => {
         select: async (title: string) => {
           prompts++;
           if (title.startsWith("Review setup - current:")) return "Update values";
-          if (title === "Review fix scope") return "Findings only";
           if (title === "Review fix landing") return "Leave fixes unstaged";
           if (title === "Review auto-fix after review") return "Off";
           return title.includes("model") ? "acme/strong" : "high";
@@ -354,7 +353,7 @@ describe("review model setup", () => {
     expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
       reviewer: { model: "acme/strong", thinking: "high" },
       light: { model: "acme/strong", thinking: "high" },
-      fix: { includeOptional: false, landing: "unstaged", autoFix: false },
+      fix: { landing: "unstaged", autoFix: false },
     });
     rmSync(repoRoot, { recursive: true, force: true });
   });
@@ -761,7 +760,6 @@ describe("review model setup", () => {
   test("force re-prompt skips env-pinned tiers and env-pinned fix keys", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-model-setup-"));
     process.env.PI_REVIEW_MODEL = "env/model";
-    process.env.PI_REVIEW_FIX_SCOPE = "findings";
     process.env.PI_REVIEW_FIX_LANDING = "unstaged";
     process.env.PI_REVIEW_FIX_AUTO = "0";
     let prompts = 0;
@@ -779,7 +777,6 @@ describe("review model setup", () => {
     expect(didSave).toBe("no-change");
     expect(existsSync(join(repoRoot, ".pi", "code-review-settings.json"))).toBe(false);
     delete process.env.PI_REVIEW_MODEL;
-    delete process.env.PI_REVIEW_FIX_SCOPE;
     delete process.env.PI_REVIEW_FIX_LANDING;
     delete process.env.PI_REVIEW_FIX_AUTO;
     rmSync(repoRoot, { recursive: true, force: true });
@@ -818,7 +815,6 @@ describe("review model setup", () => {
       ui: {
         select: async (title: string) => {
           titles.push(title);
-          if (title === "Review fix scope") return "Findings only";
           if (title === "Review fix landing") return "Leave fixes unstaged";
           if (title === "Review auto-fix after review") return "Off";
           return title.includes("model") ? "inherit" : "Follow session (/thinking)";
@@ -832,13 +828,12 @@ describe("review model setup", () => {
     expect(titles).toEqual([
       "Light lenses model",
       "Light lenses thinking level",
-      "Review fix scope",
       "Review fix landing",
       "Review auto-fix after review",
     ]);
     expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
       light: {},
-      fix: { includeOptional: false, landing: "unstaged", autoFix: false },
+      fix: { landing: "unstaged", autoFix: false },
     });
     delete process.env.PI_REVIEW_MODEL_REVIEWER;
     rmSync(repoRoot, { recursive: true, force: true });

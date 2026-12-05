@@ -79,84 +79,63 @@ describe("collectInvalidReviewFixEnvWarnings", () => {
   test("empty and valid values stay silent", () => {
     expect(collectInvalidReviewFixEnvWarnings({})).toEqual([]);
     expect(collectInvalidReviewFixEnvWarnings({
-      PI_REVIEW_FIX_SCOPE: "findings",
       PI_REVIEW_FIX_LANDING: "unstaged",
       PI_REVIEW_FIX_AUTO: "1",
     })).toEqual([]);
     expect(collectInvalidReviewFixEnvWarnings({
-      PI_REVIEW_FIX_SCOPE: "  FINDINGS-OPTIONAL  ",
       PI_REVIEW_FIX_LANDING: " per-fix-commit ",
       PI_REVIEW_FIX_AUTO: " 0 ",
     })).toEqual([]);
-    expect(collectInvalidReviewFixEnvWarnings({ PI_REVIEW_FIX_SCOPE: "  " })).toEqual([]);
+    expect(collectInvalidReviewFixEnvWarnings({ PI_REVIEW_FIX_LANDING: "  " })).toEqual([]);
   });
 
   test("invalid values warn with the expected text", () => {
     const warnings = collectInvalidReviewFixEnvWarnings({
-      PI_REVIEW_FIX_SCOPE: "bogus",
       PI_REVIEW_FIX_LANDING: "commit",
       PI_REVIEW_FIX_AUTO: "yes",
     });
-    expect(warnings).toHaveLength(3);
-    expect(warnings[0]).toContain("PI_REVIEW_FIX_SCOPE");
-    expect(warnings[1]).toContain("PI_REVIEW_FIX_LANDING");
-    expect(warnings[2]).toContain("PI_REVIEW_FIX_AUTO");
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain("PI_REVIEW_FIX_LANDING");
+    expect(warnings[1]).toContain("PI_REVIEW_FIX_AUTO");
   });
 });
 
 describe("fix env precedence over file over session", () => {
-  test("env wins over file for all three keys", () => {
-    const file = { fix: { includeOptional: false, landing: "unstaged" as const, autoFix: false } };
+  test("env wins over file for both keys", () => {
+    const file = { fix: { landing: "unstaged" as const, autoFix: false } };
     const env = {
-      PI_REVIEW_FIX_SCOPE: "findings-optional",
       PI_REVIEW_FIX_LANDING: "per-fix-commit",
       PI_REVIEW_FIX_AUTO: "1",
     };
     expect(resolveReviewFixDefaults(env, file, trusted)).toMatchObject({
-      includeOptional: true,
       landing: "per-fix-commit",
       autoFix: true,
-      scopeConfigured: true,
       landingConfigured: true,
     });
   });
 
   test("invalid env falls back to file then session defaults", () => {
-    const file = { fix: { includeOptional: true, landing: "per-fix-commit" as const, autoFix: true } };
+    const file = { fix: { landing: "per-fix-commit" as const, autoFix: true } };
     const env = {
-      PI_REVIEW_FIX_SCOPE: "bogus",
       PI_REVIEW_FIX_LANDING: "bogus",
       PI_REVIEW_FIX_AUTO: "bogus",
     };
     expect(resolveReviewFixDefaults(env, file, trusted)).toMatchObject({
-      includeOptional: true,
       landing: "per-fix-commit",
       autoFix: true,
-      scopeConfigured: true,
       landingConfigured: true,
     });
     expect(resolveReviewFixDefaults(env, undefined, trusted)).toMatchObject({
-      includeOptional: false,
       landing: "unstaged",
       autoFix: false,
-      scopeConfigured: false,
       landingConfigured: false,
     });
   });
   test("mixed sources resolve per key without suppressing the file", () => {
-    const file = { fix: { includeOptional: false, landing: "per-fix-commit" as const, autoFix: true } };
-    expect(resolveReviewFixDefaults({ PI_REVIEW_FIX_SCOPE: "findings-optional" }, file, trusted)).toMatchObject({
-      includeOptional: true,
-      landing: "per-fix-commit",
+    const file = { fix: { landing: "per-fix-commit" as const, autoFix: true } };
+    expect(resolveReviewFixDefaults({ PI_REVIEW_FIX_LANDING: "unstaged" }, file, trusted)).toMatchObject({
+      landing: "unstaged",
       autoFix: true,
-      scopeConfigured: true,
-      landingConfigured: true,
-    });
-    const scopeFile = { fix: { includeOptional: true, landing: "unstaged" as const } };
-    expect(resolveReviewFixDefaults({ PI_REVIEW_FIX_LANDING: "per-fix-commit" }, scopeFile, trusted)).toMatchObject({
-      includeOptional: true,
-      landing: "per-fix-commit",
-      scopeConfigured: true,
       landingConfigured: true,
     });
   });
@@ -174,13 +153,12 @@ describe("fix headless stays prompt-free", () => {
       ctx.cwd = root;
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
-        env: { PI_REVIEW_FIX_SCOPE: "bogus", PI_REVIEW_FIX_LANDING: "bogus" },
-        fileResolution: { kind: "snapshot", file: { fix: { includeOptional: true, landing: "per-fix-commit" } } },
+        env: { PI_REVIEW_FIX_LANDING: "bogus" },
+        fileResolution: { kind: "snapshot", file: { fix: { landing: "per-fix-commit" } } },
         tracking: trusted,
       });
       expect(sent).toHaveLength(1);
       expect(selects).toEqual([]);
-      expect(notifications.some((n) => n.message.includes("PI_REVIEW_FIX_SCOPE"))).toBe(true);
       expect(notifications.some((n) => n.message.includes("PI_REVIEW_FIX_LANDING"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -192,9 +170,9 @@ describe("fix headless stays prompt-free", () => {
     try {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const report = "## Findings\n1. issue (blocking): fix the leak\n";
       const state = completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] });
-      const { pi, ctx, notifications, sent, selects } = harness({ hasUI: false });
+      const { pi, ctx, sent, selects } = harness({ hasUI: false });
       ctx.cwd = root;
       withReport(ctx, state, report);
       await runReviewFixMode(pi as never, ctx as never, state, undefined, {
@@ -205,18 +183,17 @@ describe("fix headless stays prompt-free", () => {
       expect(sent).toHaveLength(1);
       expect(sent[0]).toContain("Keep fixes unstaged");
       expect(selects).toEqual([]);
-      expect(notifications.some((n) => n.message.includes("optional suggestions skipped"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  test("headless zero-findings without scope configured notifies without selecting", async () => {
+  test("headless zero-findings notifies without selecting", async () => {
     const { root, git } = initRepo();
     try {
       const headSha = git("rev-parse", "HEAD");
       const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
-      const report = "## Findings\nNo issues found.\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+      const report = "## Findings\nNo issues found.\n";
       const state = { ...completedState({ repoRoot: root, branch: "topic", mainSha, headSha, changedFiles: ["topic.txt"] }), findingsCount: 0 };
       const { pi, ctx, notifications, sent, selects } = harness({ hasUI: false });
       ctx.cwd = root;
@@ -228,7 +205,7 @@ describe("fix headless stays prompt-free", () => {
       });
       expect(sent).toHaveLength(0);
       expect(selects).toEqual([]);
-      expect(notifications.some((n) => n.message.includes("Rerun with UI"))).toBe(true);
+      expect(notifications.some((n) => n.message.includes("reported no findings to fix"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -132,7 +132,16 @@ describe("code review workflow delegation", () => {
     expect(workflow).toContain("BEGIN NEW COMMITS DIFF");
     expect(workflow).toContain("prioritize that new-commits diff");
     expect(workflow).toContain("re-report earlier findings only if still present");
-    expect(workflow).toContain("pass `detail` as the decimal count of comments listed under **Findings**");
+    expect(workflow).toContain("pass `detail` as the decimal count of all comments listed under **Findings**");
+  });
+
+  test("keeps every actionable comment in a single Findings section", () => {
+    expect(workflow).not.toContain("Optional feedback");
+    expect(workflow).not.toContain("note (non-blocking)");
+    expect(workflow).toContain("Place every `issue`, `todo`, `suggestion`, and `nitpick` comment under **Findings**");
+    expect(workflow).toContain("For every comment listed under **Findings**");
+    expect(workflow).toContain("a plain number such as `7`");
+    expect(workflowScript).not.toContain("note for context");
   });
 
   test("specifies committable suggestion blocks for small self-contained fixes", () => {

@@ -41,7 +41,7 @@ async function runLoopSettlement(repoRoot: string) {
 describe("loop forced auto-fix and landing", () => {
   test("emits a one-time forced notice at loop start", async () => {
     const { repoRoot } = createReviewRepository();
-    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: false } });
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: false } });
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
@@ -54,7 +54,7 @@ describe("loop forced auto-fix and landing", () => {
 
   test("forces auto-fix on and per-fix-commit landing without mutating stored config", async () => {
     const { repoRoot } = createReviewRepository();
-    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: false } });
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: false } });
     const before = readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8");
     const { harness, sentBefore } = await runLoopSettlement(repoRoot);
     const dispatched = harness.sentMessages.slice(sentBefore);
@@ -100,10 +100,10 @@ describe("loop forced auto-fix and landing", () => {
     expect(harness.sentMessages.length).toBe(settledCount);
   });
 
-  test("loop pins scope so unconfigured fix scope never prompts, even with UI", async () => {
+  test("loop pins landing so an unconfigured fix landing never prompts, even with UI", async () => {
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const { repoRoot } = createReviewRepository();
-    const REPORT_BOTH = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+    const REPORT_UNIFIED = "## Findings\n1. issue (blocking): fix the leak\n\n2. suggestion (non-blocking): polish\n";
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
     const context = createReviewContext(repoRoot, harness);
@@ -112,69 +112,53 @@ describe("loop forced auto-fix and landing", () => {
     await completeEveryTodo(harness, context);
     const activeState = harness.appendedStates.at(-1);
     if (!activeState) throw new Error("No active checklist was persisted.");
-    // No fix file: scope is unconfigured. UI is available but no prompt
-    // may appear: the loop pins scope and landing for its duration.
-    const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT_BOTH]);
+    // No fix file: landing is unconfigured. UI is available but no prompt
+    // may appear: the loop pins landing for its duration.
+    const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT_UNIFIED]);
     (settleContext as unknown as { hasUI: boolean }).hasUI = true;
     (settleContext.ui as unknown as { select: () => Promise<never> }).select = async () => {
-      throw new Error("loop must not prompt for fix scope or landing");
+      throw new Error("loop must not prompt for fix landing");
     };
     (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
       getBranch: () => [
-        { type: "message", message: { role: "assistant", content: REPORT_BOTH } },
+        { type: "message", message: { role: "assistant", content: REPORT_UNIFIED } },
         { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
       ],
     };
     const sentBefore = harness.sentMessages.length;
-    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_BOTH }] }, settleContext);
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_UNIFIED }] }, settleContext);
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
-    expect(harness.sentMessages.slice(sentBefore).some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
-    expect(harness.notifications.some((n) => n.message.includes("optional suggestions skipped"))).toBe(true);
+    const dispatched = harness.sentMessages.slice(sentBefore);
+    expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
+    expect(dispatched.some((m) => m.includes("2. suggestion (non-blocking): polish"))).toBe(true);
   });
 
-  test("loop honors a configured findings-optional scope with optional suggestions", async () => {
+  test("loop applies nitpick-only Findings instead of stopping clean", async () => {
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const { repoRoot } = createReviewRepository();
-    const REPORT_BOTH = "## Findings\n1. issue (blocking): fix the leak\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+    const REPORT_NITPICK = "## Findings\n1. nitpick (non-blocking): tighten the name\n";
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
     const context = createReviewContext(repoRoot, harness);
-    process.env.PI_REVIEW_FIX_SCOPE = "findings-optional";
-    try {
-      await startReviewTurn(harness, "code-review", "--loop", context);
-      await emitSuccessfulReviewerFanout(harness, context);
-      await completeEveryTodo(harness, context);
-    } finally {
-      delete process.env.PI_REVIEW_FIX_SCOPE;
-    }
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
     const activeState = harness.appendedStates.at(-1);
     if (!activeState) throw new Error("No active checklist was persisted.");
-    // UI is available but no prompt may appear: the configured scope
-    // answers without asking, and the loop pins it for its duration.
-    const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT_BOTH]);
-    (settleContext as unknown as { hasUI: boolean }).hasUI = true;
-    (settleContext.ui as unknown as { select: () => Promise<never> }).select = async () => {
-      throw new Error("loop must not prompt for fix scope or landing");
-    };
+    const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT_NITPICK]);
     (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
       getBranch: () => [
-        { type: "message", message: { role: "assistant", content: REPORT_BOTH } },
+        { type: "message", message: { role: "assistant", content: REPORT_NITPICK } },
         { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
       ],
     };
     const sentBefore = harness.sentMessages.length;
-    process.env.PI_REVIEW_FIX_SCOPE = "findings-optional";
-    try {
-      await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_BOTH }] }, settleContext);
-      await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
-    } finally {
-      delete process.env.PI_REVIEW_FIX_SCOPE;
-    }
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_NITPICK }] }, settleContext);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
     const dispatched = harness.sentMessages.slice(sentBefore);
     expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
-    // The optional block is included, not skipped.
-    expect(dispatched.some((m) => m.includes("suggestion blocks under Optional feedback"))).toBe(true);
-    expect(harness.notifications.some((n) => n.message.includes("optional suggestions skipped"))).toBe(false);
+    expect(dispatched.some((m) => m.includes("1. nitpick (non-blocking): tighten the name"))).toBe(true);
+    expect(harness.notifications.some((n) => n.message.includes("--loop finished with no findings"))).toBe(false);
   });
 
   test("rejected loop auto-fix disarms instead of arming a stale re-review", async () => {
@@ -219,7 +203,7 @@ describe("loop forced auto-fix and landing", () => {
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const { runGit } = await import("./code-review-extension-harness.ts");
     const { repoRoot } = createReviewRepository();
-    writeReviewSettingsFile(repoRoot, { fix: { includeOptional: false, landing: "unstaged", autoFix: true } });
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: true } });
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
     const context = createReviewContext(repoRoot, harness);
@@ -335,38 +319,28 @@ describe("loop forced auto-fix and landing", () => {
     expect(harness.sentMessages.length).toBe(settledCount);
   });
 
-  test("loop with zero Findings and findings-optional stops clean without dispatching optional fixes", async () => {
+  test("loop with zero Findings stops clean without dispatching fixes", async () => {
     const { createReviewTodoState } = await import("../internal/review-todos.ts");
     const { repoRoot } = createReviewRepository();
-    const REPORT_ZERO_OPT = "## Findings\nNo issues found.\n## Optional feedback\n1. suggestion (non-blocking): polish\n";
+    const REPORT_ZERO = "## Findings\nNo issues found.\n";
     const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
     const context = createReviewContext(repoRoot, harness);
-    process.env.PI_REVIEW_FIX_SCOPE = "findings-optional";
-    try {
-      await startReviewTurn(harness, "code-review", "--loop", context);
-      await emitSuccessfulReviewerFanout(harness, context);
-      await completeEveryTodo(harness, context);
-    } finally {
-      delete process.env.PI_REVIEW_FIX_SCOPE;
-    }
+    await startReviewTurn(harness, "code-review", "--loop", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
     const activeState = harness.appendedStates.at(-1);
     if (!activeState) throw new Error("No active checklist was persisted.");
-    const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT_ZERO_OPT]);
+    const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, [REPORT_ZERO]);
     (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
       getBranch: () => [
-        { type: "message", message: { role: "assistant", content: REPORT_ZERO_OPT } },
+        { type: "message", message: { role: "assistant", content: REPORT_ZERO } },
         { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
       ],
     };
     const sentBefore = harness.sentMessages.length;
-    process.env.PI_REVIEW_FIX_SCOPE = "findings-optional";
-    try {
-      await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_ZERO_OPT }] }, settleContext);
-      await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
-    } finally {
-      delete process.env.PI_REVIEW_FIX_SCOPE;
-    }
+    await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: REPORT_ZERO }] }, settleContext);
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
     expect(harness.sentMessages.slice(sentBefore).some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(false);
     expect(harness.notifications.some((n) => n.message.includes("--loop finished with no findings"))).toBe(true);
   });

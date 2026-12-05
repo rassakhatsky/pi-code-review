@@ -85,7 +85,7 @@ const sharedContext = [
   "The following project-specific topics are explicitly out of scope for findings: literal git branch forms such as -a, -r, -D, and -m; repository-writing git config writes, unsets, and renames including --local; git stash mutations such as push and pop; ordinary shell redirections such as 2>&1 and &>file; and whether the README enumerates every workflow-level guard block. Do not report these as issues. Do not request expanding the guard to block them.",
   "Subagent findings arrive through the subagent tool result; do not inspect Pi session, artifact, output, or transcript paths.",
   "Report ALL findings with confidence >= 80. Do not collapse multiple issues into one.",
-  "For each candidate, recommend a Conventional Comments label and whether it is blocking or non-blocking. Use issue for a defect, suggestion for an improvement, nitpick for a trivial preference, todo for a small required change, and note for context that needs no action. Nitpicks and notes are always non-blocking. Never soften a real defect into a nitpick.",
+  "For each candidate, recommend a Conventional Comments label and whether it is blocking or non-blocking. Use issue for a defect, suggestion for an improvement, nitpick for a trivial preference, and todo for a small required change. Nitpicks are always non-blocking. Never soften a real defect into a nitpick.",
   "You may also return at most one unusually useful, concrete non-blocking suggestion or nitpick about changed code; omit routine style preferences.",
 ].join(String.fromCharCode(10));
 

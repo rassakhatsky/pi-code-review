@@ -25,4 +25,4 @@ Define what a review *does*. `code-review-workflow.md` is the rule set the exten
 - Only generation-mapped runtime names are launched; a stable checklist ID is never passed as an agent name.
 - Full mode uses the `"full"` sentinel pair, single-agent mode filters to exactly one mapping, and empty strings are never passed.
 - A pass that still fails after its retry is returned as an explicit failure for its checklist row, not dropped.
-- Findings survive only at confidence ≥ 80, deduplicated, split into blocking findings and at most three optional comments.
+- Findings survive only at confidence ≥ 80, deduplicated, with blocking comments ordered before at most three non-blocking comments under a single Findings section.

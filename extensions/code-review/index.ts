@@ -425,7 +425,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       .replaceAll("$REVIEWER_STATES_JSON", JSON.stringify({ failure: [...REVIEW_SUBAGENT_FAILURE_STATES], success: [...REVIEW_SUBAGENT_SUCCESS_STATES] }))
       .replaceAll("$REVIEWER_LENSES_JSON", JSON.stringify(Object.fromEntries(REVIEW_AGENT_SPECS.map((spec) => [spec.name, spec.description]))))
       .replaceAll("$NITS_MODE_DIRECTIVE", lifecycle.reviewNitsEnabled
-        ? "Nitpicks are enabled for this review (--nits): a precise, local style preference may appear as `nitpick (non-blocking)` under Optional feedback."
+        ? "Nitpicks are enabled for this review (--nits): a precise, local style preference may appear as `nitpick (non-blocking)` under Findings."
         : "Nitpicks are disabled for this review: do not emit any `nitpick (non-blocking)` comment. If a style preference is unusually useful, precise, and local, report it as `suggestion (non-blocking)` instead, or drop it.")
       .replaceAll("$DEEP_MODE_DIRECTIVE", lifecycle.reviewDeepEnabled
         ? "Deep mode is enabled for this review (--deep): for each candidate finding, run a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it."
@@ -1603,7 +1603,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     let autoFixDispatched = false;
     if (completedState && !completedState.active && completedState.outcome === "complete" && completedState.scope) {
       let autoRepoRoot: string | undefined;
-      let autoDefaults: { autoFix: boolean; includeOptional?: boolean } | undefined;
+      let autoDefaults: { autoFix: boolean } | undefined;
       let autoOverrides: ReviewFixModeOverrides | undefined;
       try {
         autoRepoRoot = completedState.scope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
@@ -1615,10 +1615,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           autoOverrides = { env: process.env, fileResolution: autoFile ? { kind: "snapshot", file: autoFile } : { kind: "absent" }, tracking: autoTracking };
           if (isLoopAutoFix) {
             autoDefaults = { ...autoDefaults, autoFix: true };
-            // Force the scope answer too (env, then file, then safe
-            // default), the same way landing is forced: an unconfigured
-            // scope would otherwise prompt with UI or diverge headless.
-            autoOverrides = { ...autoOverrides, cli: { ...autoOverrides.cli, landing: "per-fix-commit", includeOptional: autoDefaults.includeOptional } };
+            // Force the landing answer (env, then file, then safe default)
+            // the same way: an unconfigured landing would otherwise prompt
+            // with UI or diverge headless.
+            autoOverrides = { ...autoOverrides, cli: { ...autoOverrides.cli, landing: "per-fix-commit" } };
           }
           // Raw disk problems surface here on every path: gate-true
           // dispatches with a normalized snapshot that can no longer see
@@ -1662,7 +1662,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   // Loop stop check before dispatching auto-fix so a clean or truncated
-  // review never dispatches an unreviewed optional-fix turn before stopping.
+  // review never dispatches an unreviewed fix turn before stopping.
   const canContinueLoopToAutoFix = (ctx: ExtensionContext, loopCompleted: ReviewTodoState | undefined): boolean => {
     if (!loopCompleted || loopCompleted.active || loopCompleted.outcome !== "complete") {
       disarmReviewLoop(lifecycle);
@@ -1835,7 +1835,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "  /code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>",
     "",
     "Loop across sessions (bash, each run independent; auto-fix commits inside):",
-    "  export PI_REVIEW_FIX_AUTO=1 PI_REVIEW_FIX_LANDING=per-fix-commit PI_REVIEW_FIX_SCOPE=findings-optional",
+    "  export PI_REVIEW_FIX_AUTO=1 PI_REVIEW_FIX_LANDING=per-fix-commit",
     "  for i in 1 2 3 4 5; do pi --print \"/code-review\" > /tmp/review.txt",
     "    grep -q \"No issues found\" /tmp/review.txt && break",
     "    grep -qi \"incomplete\\|truncated\" /tmp/review.txt && break; done",
@@ -1855,7 +1855,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixScope, fixLanding, noAutoFix, prNumber, mode, agent } = parsed;
+        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, noAutoFix, prNumber, mode, agent } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1910,13 +1910,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         disarmReviewLoop(lifecycle);
 
         if (fixReview) {
-          // CLI overrides win once over env/file and are not persisted.
-          const cli: { includeOptional?: boolean; landing?: "unstaged" | "per-fix-commit" } = {};
-          if (fixScope !== undefined) cli.includeOptional = fixScope === "findings-optional";
-          if (fixLanding !== undefined) cli.landing = fixLanding;
+          // A CLI landing override wins once over env/file and is not persisted.
           await runReviewFixMode(pi, ctx, lifecycle.reviewTodoState, (unstaged) => {
             lifecycle.reviewFixCommitBlockActive = unstaged;
-          }, Object.keys(cli).length > 0 ? { cli } : undefined);
+          }, fixLanding !== undefined ? { cli: { landing: fixLanding } } : undefined);
           return;
         }
 

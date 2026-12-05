@@ -153,7 +153,7 @@ Validation rules:
 
 ### 7. Filter and classify feedback
 
-Keep only validated issues with confidence **80 or higher**. Optional non-blocking feedback must also be accurate, introduced by the committed diff, concrete, and actionable. Limit optional feedback to three comments so it cannot bury real issues.
+Keep only validated issues with confidence **80 or higher**. Non-blocking feedback must also be accurate, introduced by the committed diff, concrete, and actionable. Limit non-blocking comments to three comments so they cannot bury real issues.
 
 The following project-specific topics are explicitly **out of scope** for review findings: literal `git branch` forms such as `-a`, `-r`, `-D`, and `-m`; repository-writing `git config` writes, unsets, and renames (including `--local`); `git stash` mutations such as `push` and `pop`; ordinary shell redirections such as `2>&1` and `&>file`; and whether the README enumerates every workflow-level guard block. Do not report those behaviors as issues. Do not request expanding the guard to block them.
 
@@ -164,7 +164,6 @@ Use this focused Conventional Comments vocabulary:
 - `suggestion (non-blocking)`: a concrete improvement with a clear benefit, but no current defect.
 - `nitpick (non-blocking)`: a trivial preference-based request. Never use `blocking` with `nitpick`. Nitpicks are omitted by default; include them only when nitpicks mode is enabled for this review.
 - `todo (blocking)`: a small, necessary change required before acceptance.
-- `note (non-blocking)`: useful context that requires no action.
 
 Use one label and one decoration per comment. Do not use a softer label to make a blocking issue sound friendlier. The subject should state the actionable point, while the discussion explains evidence, impact, and next steps.
 
@@ -184,7 +183,7 @@ $REVIEWER_MODE_DIRECTIVE
 
 Always report the review in this structure. Keep the visible checklist and the report synchronized; do not claim a clean or complete review while a required checklist item remains pending or blocked.
 
-When completing the `report` checklist row, pass `detail` as the decimal count of comments listed under **Findings** (both blocking and non-blocking `issue`/`todo` comments; `0` when none) — a plain number such as `7` (a short `7 findings` suffix is also accepted). The extension persists that count so an unchanged re-review can report how many findings stand.
+When completing the `report` checklist row, pass `detail` as the decimal count of all comments listed under **Findings** (`issue`, `todo`, `suggestion`, and `nitpick`, blocking and non-blocking; `0` when none) — a plain number such as `7` (a short `7 findings` suffix is also accepted). The extension persists that count so an unchanged re-review can report how many findings stand.
 
 1. **Code overview**
    - short summary of what changed
@@ -197,7 +196,6 @@ When completing the `report` checklist row, pass `detail` as the decimal count o
    - targeted commands or tests actually run, plus one sentence stating what those checks would *not* catch; if none ran, say what would have been worth running
    - the final checklist state: all required items completed, or the exact blocked/incomplete items and their diagnostic details
 3. **Findings**
-4. **Optional feedback** — include only when validated non-blocking comments remain
 
 Put blocking comments before non-blocking comments. Present each comment in this shape:
 
@@ -213,17 +211,15 @@ For a self-contained fix that is at most 5 lines and fully resolves the issue on
 
 The first line must be exactly `<label> (<blocking|non-blocking>): <subject>`. Keep the subject concise and actionable. Put the local location, category, and confidence on the next line. Use the discussion for the concrete evidence, impact or reproduction, and fix direction. Do not repeat the label in the discussion.
 
-Place all `issue` and `todo` comments under **Findings**, with blocking comments first. Place `suggestion (non-blocking)`, `nitpick (non-blocking)`, and `note (non-blocking)` comments under **Optional feedback**. If there are no optional comments, omit that section.
+Place every `issue`, `todo`, `suggestion`, and `nitpick` comment under **Findings**, with blocking comments first and non-blocking comments after them. Do not open a separate optional-feedback section.
 
-If no `issue` or `todo` comments remain, still provide the **Code overview** and **Checks performed** sections with enough concrete evidence that the diff was inspected, then put exactly this sentence in **Findings**:
+If no actionable comments remain, still provide the **Code overview** and **Checks performed** sections with enough concrete evidence that the diff was inspected, then put exactly this sentence in **Findings**:
 
 `No issues found. Checked for bugs and AGENTS.md compliance.`
 
-Suggestions, nitpicks, or notes may follow in **Optional feedback**; they do not invalidate the no-issues result.
-
 ### Comments for the author (reviewer mode only)
 
-When reviewer mode is enabled, after publishing the report append a `## Comments for the author` section. For each comment listed under **Findings** (blocking and non-blocking `issue`/`todo` comments only; never suggestions, nitpicks, or notes), emit one compact comment in this exact shape, preserving the report's ordering (blocking first):
+When reviewer mode is enabled, after publishing the report append a `## Comments for the author` section. For every comment listed under **Findings** (blocking and non-blocking `issue`, `todo`, `suggestion`, and `nitpick`), emit one compact comment in this exact shape, preserving the report's ordering (blocking first):
 
 `#### path/file.ext:Lstart`
 `<what is wrong, one plain sentence>`
@@ -262,4 +258,4 @@ Do **not** flag as issues:
 - vague maintainability suggestions
 - “possible” issues without proof
 
-When nitpicks are enabled, a style preference may appear only as `nitpick (non-blocking)` when it is unusually useful, precise, local to changed code, and not something automated tooling already enforces. Never manufacture a nitpick to fill the optional section.
+When nitpicks are enabled, a style preference may appear only as `nitpick (non-blocking)` when it is unusually useful, precise, local to changed code, and not something automated tooling already enforces. Never manufacture a nitpick to fill Findings.

@@ -35,7 +35,6 @@ export const REVIEW_MODEL_INHERIT_ID = "inherit";
 
 export const REVIEW_SETUP_GATE_CHOICES = ["Keep current", "Update values", "Reset to inherit (delete file)"] as const;
 
-export const REVIEW_FIX_SCOPE_OPTIONS = ["Findings only", "Findings + optional"] as const;
 export const REVIEW_FIX_LANDING_OPTIONS = ["Leave fixes unstaged", "Commit each fix as you go"] as const;
 export const REVIEW_FIX_AUTO_OPTIONS = ["Off", "On"] as const;
 
@@ -232,31 +231,11 @@ async function promptForReviewThinking(
   return normalizeReviewThinking(picked) ?? "follow";
 }
 
-function formatReviewFixScopeValue(includeOptional: boolean): string {
-  return includeOptional ? "findings+optional" : "findings";
-}
-
 export function formatReviewFixSummary(
-  includeOptional: boolean,
   landing: ReviewFixLanding,
   autoFix: boolean,
 ): string {
-  return `${formatReviewFixScopeValue(includeOptional)} / ${landing} / auto-fix ${autoFix ? "on" : "off"}`;
-}
-
-async function promptForReviewFixScope(
-  ctx: ExtensionContext,
-  currentIncludeOptional: boolean,
-): Promise<boolean | undefined> {
-  const ordered =
-    currentIncludeOptional
-      ? [REVIEW_FIX_SCOPE_OPTIONS[1], REVIEW_FIX_SCOPE_OPTIONS[0]]
-      : [REVIEW_FIX_SCOPE_OPTIONS[0], REVIEW_FIX_SCOPE_OPTIONS[1]];
-  const picked = await ctx.ui.select("Review fix scope", [...ordered]);
-  if (picked === undefined) return undefined;
-  if (picked === REVIEW_FIX_SCOPE_OPTIONS[1]) return true;
-  if (picked === REVIEW_FIX_SCOPE_OPTIONS[0]) return false;
-  return undefined;
+  return `${landing} / auto-fix ${autoFix ? "on" : "off"}`;
 }
 
 async function promptForReviewFixLanding(
@@ -352,7 +331,7 @@ export async function ensureReviewModelSetup(
       const summarize = (tier: ReviewAgentTier): string =>
         `${tier} ${existing[tier]?.model ?? "inherit"} / ${existing[tier]?.thinking ?? "follow-session"}`;
       const fixDefaults = resolveReviewFixDefaults(env, existing, tracking);
-      const fixSummary = `fix ${formatReviewFixSummary(fixDefaults.includeOptional, fixDefaults.landing, fixDefaults.autoFix)}`;
+      const fixSummary = `fix ${formatReviewFixSummary(fixDefaults.landing, fixDefaults.autoFix)}`;
       const [KEEP_CURRENT, UPDATE_VALUES, RESET_TO_INHERIT] = REVIEW_SETUP_GATE_CHOICES;
       const choice = await ctx.ui.select(
         `Review setup - current: ${tiers.map(summarize).join(", ")}, ${fixSummary} (model keys follow the session; fix keys follow safe defaults)`,
@@ -581,14 +560,8 @@ export async function ensureReviewModelSetup(
   if (configUpdate) {
     const coverage = reviewFixEnvCoverage(env);
     const currentFix = resolveReviewFixDefaults(env, file, tracking);
-    if (!coverage.scope) {
-      const scope = await promptForReviewFixScope(ctx, currentFix.includeOptional);
-      if (scope === undefined) return "no-change";
-      file.fix = { ...file.fix, includeOptional: scope };
-    }
-    const scopedFix = resolveReviewFixDefaults(env, file, tracking);
     if (!coverage.landing) {
-      const landing = await promptForReviewFixLanding(ctx, scopedFix.landing);
+      const landing = await promptForReviewFixLanding(ctx, currentFix.landing);
       if (landing === undefined) return "no-change";
       file.fix = { ...file.fix, landing };
     }
@@ -636,7 +609,7 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   const lines = [
     `Review models (${where}): reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}.`,
     `File: ${REVIEW_SETTINGS_RELATIVE_PATH} (${status.status}${status.status === "ok" ? `, reviewer ${file?.reviewer?.model ?? "inherit"} / ${file?.reviewer?.thinking ?? "follow-session"}, light ${file?.light?.model ?? "inherit"} / ${file?.light?.thinking ?? "follow-session"}` : ""}).`,
-    `Fix defaults (${fixWhere}): scope ${fixDefaults.includeOptional ? "findings+optional" : "findings"}, landing ${fixDefaults.landing}, auto-fix ${fixDefaults.autoFix ? "on" : "off"}.`,
+    `Fix defaults (${fixWhere}): landing ${fixDefaults.landing}, auto-fix ${fixDefaults.autoFix ? "on" : "off"}.`,
   ];
   const trackingWarning = reviewTrackedModelWarning(tracking, file);
   if (trackingWarning) lines.push(trackingWarning);
@@ -655,7 +628,6 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   }
   const fixCoverage = reviewFixEnvCoverage(process.env);
   const fixPinned: string[] = [];
-  if (fixCoverage.scope) fixPinned.push("scope");
   if (fixCoverage.landing) fixPinned.push("landing");
   if (fixCoverage.auto) fixPinned.push("auto-fix");
   if (fixPinned.length > 0) {
