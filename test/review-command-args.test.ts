@@ -86,7 +86,6 @@ describe("review command args", () => {
       fixReview: false,
       configReview: true,
       loopReview: false,
-      fixScope: undefined,
       fixLanding: undefined,
       noAutoFix: false,
       prNumber: undefined,
@@ -120,10 +119,16 @@ describe("review command args", () => {
       expect(parsed.kind).toBe("error");
       if (parsed.kind === "error") expect(parsed.message).toContain("--loop");
     }
-    for (const args of ["--loop --commit", "--loop --leave-unstaged", "--loop --findings-only", "--loop --include-optional"]) {
+    for (const args of ["--loop --commit", "--loop --leave-unstaged"]) {
       const parsed = parseReviewCommandArgs(args);
       expect(parsed.kind).toBe("error");
       if (parsed.kind === "error") expect(parsed.message).toContain("--fix");
+    }
+    // Removed split-scope flags are unknown now, not fix-scope errors.
+    for (const args of ["--findings-only", "--include-optional", "--loop --findings-only", "--loop --include-optional"]) {
+      const parsed = parseReviewCommandArgs(args);
+      expect(parsed.kind).toBe("error");
+      if (parsed.kind === "error") expect(parsed.message).toContain("accepts only");
     }
     const fixError = parseReviewCommandArgs("--loop --fix");
     if (fixError.kind === "error") expect(fixError.message).toContain("--fix");
@@ -150,7 +155,7 @@ describe("review command args", () => {
       expect(error.message).toContain(flag);
       // And every tabled flag parses: --only/--pr need their values,
       // fix-scoped overrides need --fix (except --no-auto-fix).
-      const probe = flag === "--only <agent>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag === "--findings-only" || flag === "--include-optional" || flag === "--commit" || flag === "--leave-unstaged" ? `--fix ${flag}` : flag;
+      const probe = flag === "--only <agent>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag === "--commit" || flag === "--leave-unstaged" ? `--fix ${flag}` : flag;
       expect(parseReviewCommandArgs(probe).kind).not.toBe("error");
     }
   });

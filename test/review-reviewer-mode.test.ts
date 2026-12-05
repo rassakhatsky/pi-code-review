@@ -134,6 +134,27 @@ describe("review reviewer mode", () => {
     }
   });
 
+  test("generates comments for suggestion and nitpick Findings", async () => {
+    const { root, git } = initRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "--verify", "refs/heads/main^{commit}");
+      const report = "## Findings\n1. suggestion (non-blocking): polish the helper\n\n2. nitpick (non-blocking): tighten the name\n";
+      const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 2);
+      const { pi, ctx, notifications, sent } = harness();
+      ctx.cwd = root;
+      (ctx as unknown as { sessionManager: unknown }).sessionManager = sessionManager;
+      expect(await runReviewReviewerMode(pi as never, ctx as never, state)).toBe(true);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("every entry under Findings");
+      expect(sent[0]).toContain("1. suggestion (non-blocking): polish the helper");
+      expect(sent[0]).toContain("2. nitpick (non-blocking): tighten the name");
+      expect(notifications.some((n) => n.message.includes("nothing to comment"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("reports when comments already exist", async () => {
     const { root, git } = initRepo();
     try {
@@ -284,8 +305,7 @@ describe("review reviewer mode", () => {
       const findingBlock = (i: number) => `${i}. issue (blocking): fix leak ${i} in topic.txt ${"x".repeat(400)}\n`;
       let findings = "";
       for (let i = 1; i <= 30; i++) findings += findingBlock(i);
-      const optional = `## Optional feedback\n1. suggestion (non-blocking): optional polish ${"y".repeat(400)}\n`;
-      const report = `## Findings\n${findings}\n${optional}`;
+      const report = `## Findings\n${findings}`;
       expect(Array.from(report).length).toBeGreaterThan(8000);
       const { state, sessionManager } = stateWithReport(root, headSha, mainSha, report, 30);
       const { pi, ctx, notifications, sent } = harness();
@@ -295,7 +315,6 @@ describe("review reviewer mode", () => {
       expect(sent).toHaveLength(1);
       expect(sent[0]).not.toContain("left unapplied");
       expect(sent[0]).toContain("no comments generated for omitted entries");
-      expect(sent[0]).not.toContain("optional polish");
       expect(sent[0]).toContain("fix leak 1");
       expect(sent[0]).not.toContain("fix leak 30");
       expect(sent[0].indexOf("fix leak 1")).toBeLessThan(sent[0].indexOf("fix leak 2"));

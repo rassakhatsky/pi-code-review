@@ -917,6 +917,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(notification?.level).toBe("info");
     expect(notification?.message).toContain("/code-review [options]");
     expect(notification?.message).toContain("Staged, unstaged, and untracked files are not reviewed");
+    expect(notification?.message).toContain("/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>");
     expect(notification?.message).toContain("PI_REVIEW_FIX_AUTO");
     for (const { flag } of REVIEW_COMMAND_OPTIONS) {
       expect(notification?.message).toContain(flag);

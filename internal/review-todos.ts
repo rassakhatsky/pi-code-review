@@ -738,15 +738,11 @@ export function correctPublishedReportTodoCount(
 }
 
 export {
-  describePublishedReviewOptional,
-  extractPublishedReviewSections,
+  extractPublishedReviewFindingsSection,
   findPublishedReviewFindingsHeader,
   PUBLISHED_FINDINGS_ENTRY_PATTERN,
-  PUBLISHED_OPTIONAL_ENTRY_PATTERN,
   publishedReviewFindingsCount,
-  publishedReviewOptionalCount,
   splitReviewEntryBlocks,
-  type PublishedReviewOptionalStatus,
 } from "./review-report-parse.js";
 
 function reviewTodoIcon(status: ReviewTodoStatus): string {
