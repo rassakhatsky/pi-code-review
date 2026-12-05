@@ -53,6 +53,11 @@ bun run pack-check
 - **Docs (required per feature)**: Every user-facing feature or behavior change ships with a matching `README.md` update in the same commit. Pure refactors and fixes with no user-visible change need no docs update.
 - **README validation**: Before committing, verify new/changed flags, commands, and file paths against the implementation (`internal/review-command-args.ts`, `extensions/code-review/index.ts`). README examples must run as written.
 
+## Planning
+
+- **Multi-step flow**: Never write a plan as a single monolithic piece. Break every plan into an ordered sequence of self-contained, independently verifiable steps.
+- **Commit per step**: Each step in a plan must leave the repository green (`bun run typecheck`, `bun run lint`, and relevant tests passing) and end with its own git commit.
+
 ## Gotchas & Quirks
 
 - This is a Pi package, meaning it expects `@earendil-works/pi-coding-agent` to be available. It is listed as a peer dependency.
