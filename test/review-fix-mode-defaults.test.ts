@@ -81,12 +81,21 @@ describe("resolveReviewFixDefaults precedence", () => {
   const trusted = reviewSettingsTrackingForTest({ tracked: false, uncertain: false });
   const tracked = reviewSettingsTrackingForTest({ tracked: true, uncertain: false });
 
-  test("defaults to unstaged no auto-fix", () => {
+  test("defaults to unstaged no auto-fix with interactive selection", () => {
     expect(resolveReviewFixDefaults({}, undefined, trusted)).toEqual({
       landing: "unstaged",
       landingConfigured: false,
       autoFix: false,
+      selection: "select",
     });
+  });
+
+  test("file and env control selection default", () => {
+    const file = { fix: { selection: "all" as const } };
+    expect(resolveReviewFixDefaults({}, file, trusted).selection).toBe("all");
+    expect(resolveReviewFixDefaults({ PI_REVIEW_FIX_SELECTION: "select" }, file, trusted).selection).toBe("select");
+    expect(resolveReviewFixDefaults({ PI_REVIEW_FIX_SELECTION: "all" }, undefined, trusted).selection).toBe("all");
+    expect(resolveReviewFixDefaults({}, file, tracked).selection).toBe("select");
   });
 
   test("file supplies landing", () => {

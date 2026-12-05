@@ -340,6 +340,7 @@ describe("review model setup", () => {
           if (title.startsWith("Review setup - current:")) return "Update values";
           if (title === "Review fix landing") return "Leave fixes unstaged";
           if (title === "Review auto-fix after review") return "Off";
+          if (title === "Review --fix finding selection") return "Select findings interactively";
           return title.includes("model") ? "acme/strong" : "high";
         },
         confirm: async () => true,
@@ -353,7 +354,7 @@ describe("review model setup", () => {
     expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
       reviewer: { model: "acme/strong", thinking: "high" },
       light: { model: "acme/strong", thinking: "high" },
-      fix: { landing: "unstaged", autoFix: false },
+      fix: { landing: "unstaged", autoFix: false, selection: "select" },
     });
     rmSync(repoRoot, { recursive: true, force: true });
   });
@@ -762,6 +763,7 @@ describe("review model setup", () => {
     process.env.PI_REVIEW_MODEL = "env/model";
     process.env.PI_REVIEW_FIX_LANDING = "unstaged";
     process.env.PI_REVIEW_FIX_AUTO = "0";
+    process.env.PI_REVIEW_FIX_SELECTION = "all";
     let prompts = 0;
     const ctx = {
       hasUI: true,
@@ -779,6 +781,7 @@ describe("review model setup", () => {
     delete process.env.PI_REVIEW_MODEL;
     delete process.env.PI_REVIEW_FIX_LANDING;
     delete process.env.PI_REVIEW_FIX_AUTO;
+    delete process.env.PI_REVIEW_FIX_SELECTION;
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
@@ -817,6 +820,7 @@ describe("review model setup", () => {
           titles.push(title);
           if (title === "Review fix landing") return "Leave fixes unstaged";
           if (title === "Review auto-fix after review") return "Off";
+          if (title === "Review --fix finding selection") return "Always apply all findings";
           return title.includes("model") ? "inherit" : "Follow session (/thinking)";
         },
         confirm: async () => false,
@@ -830,10 +834,11 @@ describe("review model setup", () => {
       "Light lenses thinking level",
       "Review fix landing",
       "Review auto-fix after review",
+      "Review --fix finding selection",
     ]);
     expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
       light: {},
-      fix: { landing: "unstaged", autoFix: false },
+      fix: { landing: "unstaged", autoFix: false, selection: "all" },
     });
     delete process.env.PI_REVIEW_MODEL_REVIEWER;
     rmSync(repoRoot, { recursive: true, force: true });
