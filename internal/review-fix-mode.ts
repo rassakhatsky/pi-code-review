@@ -341,7 +341,7 @@ export async function runReviewFixMode(
         partialSelection = true;
         const overview = extractFixReportOverview(lastReport.slice(0, 64 * 1024));
         const overviewSection = overview ? `## Code overview\n${overview}\n\n` : "";
-        reportToFix = `${overviewSection}## Findings (${selectedEntries.length} selected of ${entries.length})\n\n${selectedEntries.map((entry) => entry.block).join("\n\n")}`;
+        reportToFix = `${overviewSection}## Findings (${selectedEntries.length})\n\nSelected ${selectedEntries.length} of ${entries.length} report findings.\n\n${selectedEntries.map((entry) => entry.block).join("\n\n")}`;
       }
     }
   }

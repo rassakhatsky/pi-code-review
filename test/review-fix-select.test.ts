@@ -9,6 +9,15 @@ import { runReviewFixMode } from "../internal/review-fix-mode.js";
 import { reviewSettingsTrackingForTest } from "../internal/review-agent-settings.js";
 import { REVIEW_TODO_ENTRY, type ReviewTodoState } from "../internal/review-todos.js";
 
+const LARGE_FINDING_FILLER = `  Check: ${"verify whole entries survive the cap; ".repeat(40)}`;
+const LARGE_REPORT = [
+  "## Code overview",
+  "Large report.",
+  "",
+  "## Findings (12)",
+  ...Array.from({ length: 12 }, (_, index) => `- **issue (blocking):** Finding ${index}\n  File: \`src/large.ts:${index}\`\n${LARGE_FINDING_FILLER}`),
+].join("\n");
+
 const SAMPLE_REPORT = [
   "## Code overview",
   "Adds helper functions for parsing review reports.",
@@ -180,6 +189,54 @@ describe("runReviewFixMode interactive selection", () => {
     expect(dispatched[0]).not.toContain("Guard against empty input in parser");
     expect(dispatched[0]).not.toContain("Rename `tmp` variable to `buffer`");
     expect(dispatched[0]).toContain("Apply ONLY the selected validated findings");
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("keeps entry-capped truncation when the selected subset exceeds the fix report cap", async () => {
+    const { repoRoot, headSha, mainSha } = makeGitRepo();
+    const state = makeCompletedState(repoRoot, headSha, mainSha, 12);
+    const dispatched: string[] = [];
+    const pi = { sendUserMessage: (msg: string) => { dispatched.push(msg); } } as unknown as ExtensionAPI;
+    const ctx = {
+      cwd: repoRoot,
+      hasUI: true,
+      sessionManager: {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: LARGE_REPORT } },
+          { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
+        ],
+      },
+      ui: {
+        notify: () => {},
+        select: async () => "Leave fixes unstaged",
+        custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => { handleInput(d: string): void }) => {
+          return await new Promise((resolve) => {
+            const comp = factory({ requestRender: () => {} }, {}, {}, resolve);
+            // Uncheck Finding 0; the remaining 11 blocks still exceed the 8k cap.
+            comp.handleInput(" ");
+            comp.handleInput("\r");
+          });
+        },
+      },
+    } as unknown as ExtensionContext;
+
+    const ok = await runReviewFixMode(pi, ctx, state, undefined, {
+      env: {},
+      fileResolution: { kind: "absent" },
+      tracking: trusted,
+    });
+    expect(ok).toBe(true);
+    expect(dispatched).toHaveLength(1);
+    const prompt = dispatched[0]!;
+    expect(prompt).not.toContain("could not be parsed");
+    expect(prompt).not.toContain("selected of");
+    const omitted = /\((\d+) of (\d+) entries omitted for length/.exec(prompt);
+    expect(omitted).not.toBeNull();
+    const omittedCount = Number(omitted![1]);
+    const selectedCount = Number(omitted![2]);
+    expect(selectedCount).toBe(11);
+    expect(omittedCount).toBeGreaterThan(0);
+    expect(selectedCount - omittedCount).toBeGreaterThan(0);
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
