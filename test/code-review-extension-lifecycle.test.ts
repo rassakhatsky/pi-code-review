@@ -44,6 +44,10 @@ import {
   startReviewTurn,
   completeEveryTodo,
   finishReviewTurn,
+  startLifecycleTurn,
+  reviewCommand,
+  finalizeReview,
+  subagentResult,
 } from "./code-review-extension-harness.ts";
 import type {
   ExtensionHarnessOptions,
@@ -68,9 +72,7 @@ describe("code review extension foreground lifecycle", () => {
     }
   }
   test("runs the review in the foreground and finalizes after the matching prompt turn", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     const prompt = await startReviewTurn(harness, "code-review", "", context, false);
     const beforeResult = await harness.lifecycle.get("before_agent_start")?.({ prompt, systemPrompt: "base system" }, context);
@@ -103,9 +105,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("defers review cleanup until agent_settled", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await emitSuccessfulReviewerFanout(harness, context);
@@ -187,9 +187,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("blocks the report when the final response omits the report todo update", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await emitSuccessfulReviewerFanout(harness, context);
@@ -212,9 +210,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("completes the report row from the published structured report", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await emitSuccessfulReviewerFanout(harness, context);
@@ -244,15 +240,11 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("keeps the report incomplete when a successful review omits todo updates", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await emitSuccessfulReviewerFanout(harness, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
       status: "blocked",
@@ -261,14 +253,10 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("keeps a cleanly stopped review incomplete without a validated reviewer fan-out", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "code-reviewer")?.status).toBe("pending");
     expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
@@ -278,18 +266,10 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("retries an unrecognized foreground workflow once before recording coverage", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
-    await harness.lifecycle.get("tool_result")?.({
-      type: "tool_result",
-      toolName: "subagent",
-      input: { async: false },
-      details: { mode: "agent", results: [] },
-      isError: false,
-    }, context);
+    await harness.lifecycle.get("tool_result")?.(subagentResult({ async: false }, { mode: "agent", results: [] }), context);
     await finishReviewTurn(harness, context);
 
     expect(harness.sentMessages).toHaveLength(2);
@@ -317,13 +297,7 @@ describe("code review extension foreground lifecycle", () => {
     const context = createReviewContext(repoRoot, harness);
 
     await startReviewTurn(harness, "code-review", "", context);
-    await harness.lifecycle.get("tool_result")?.({
-      type: "tool_result",
-      toolName: "subagent",
-      input: { async: false },
-      details: { mode: "agent", results: [] },
-      isError: false,
-    }, context);
+    await harness.lifecycle.get("tool_result")?.(subagentResult({ async: false }, { mode: "agent", results: [] }), context);
     await finishReviewTurn(harness, context);
 
     expect(harness.sentMessages).toHaveLength(1);
@@ -333,9 +307,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("records only aggregate coverage after the workflow retry is exhausted", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     const invalidWorkflowResult = {
@@ -353,9 +325,7 @@ describe("code review extension foreground lifecycle", () => {
     await harness.lifecycle.get("before_agent_start")?.({ prompt: retryPrompt, systemPrompt: "base system" }, context);
     await harness.lifecycle.get("tool_result")?.(invalidWorkflowResult, context);
     await completeEveryTodo(harness, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
       status: "blocked",
@@ -367,9 +337,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("preserves mapped reviewer failures when the workflow retry is malformed", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -392,16 +360,8 @@ describe("code review extension foreground lifecycle", () => {
     const retryPrompt = harness.sentMessages.at(-1);
     if (!retryPrompt) throw new Error("The reviewer workflow retry was not dispatched.");
     await harness.lifecycle.get("before_agent_start")?.({ prompt: retryPrompt, systemPrompt: "base system" }, context);
-    await harness.lifecycle.get("tool_result")?.({
-      type: "tool_result",
-      toolName: "subagent",
-      input: { async: false },
-      details: { mode: "agent", results: [] },
-      isError: false,
-    }, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    await harness.lifecycle.get("tool_result")?.(subagentResult({ async: false }, { mode: "agent", results: [] }), context);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
       status: "blocked",
@@ -516,9 +476,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("names runtime agents with their checklist slug so swaps are self-evident", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
     await startReviewTurn(harness, "code-review", "", context);
 
     const state = harness.appendedStates.at(-1);
@@ -825,8 +783,7 @@ describe("code review extension foreground lifecycle", () => {
 
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     expect(harness.sentMessages).toHaveLength(0);
@@ -841,8 +798,7 @@ describe("code review extension foreground lifecycle", () => {
 
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     expect(harness.sentMessages).toHaveLength(0);
@@ -905,9 +861,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("gates the review scope guard only during an active review", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     const toolCall = harness.lifecycle.get("tool_call");
@@ -1032,8 +986,7 @@ describe("code review extension foreground lifecycle", () => {
     };
     await harness.lifecycle.get("session_start")?.(undefined, context);
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("--fix --leave-unstaged", context);
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.sentMessages[0]).toContain("every entry under Findings");
@@ -1097,12 +1050,9 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("ignores unrelated agent_end events until the review prompt is acknowledged", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
     const prompt = harness.sentMessages.at(-1);
     if (!prompt) throw new Error("The review prompt was not dispatched.");
@@ -1116,12 +1066,9 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("does not let an unrelated prompt claim a pending review", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
     const dispatchedPrompt = harness.sentMessages.at(-1);
     if (!dispatchedPrompt) throw new Error("The review prompt was not dispatched.");
@@ -1149,12 +1096,9 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("does not let a stable marker bypass an invalidated review dispatch", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
     const dispatchedPrompt = harness.sentMessages.at(-1);
     if (!dispatchedPrompt) throw new Error("The review prompt was not dispatched.");
@@ -1188,8 +1132,7 @@ describe("code review extension foreground lifecycle", () => {
     });
     const context = createReviewContext(repoRoot, harness);
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
     const dispatchedPrompt = harness.sentMessages.at(-1);
     if (!dispatchedPrompt) throw new Error("The review prompt was not dispatched.");
@@ -1223,12 +1166,9 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("acknowledges a marker-preserving transformed prompt from the dispatched review input", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
     const dispatchedPrompt = harness.sentMessages.at(-1);
     if (!dispatchedPrompt) throw new Error("The review prompt was not dispatched.");
@@ -1321,8 +1261,7 @@ describe("code review extension foreground lifecycle", () => {
     });
     const context = createReviewContext(repoRoot, harness);
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1347,8 +1286,7 @@ describe("code review extension foreground lifecycle", () => {
     });
     const context = createReviewContext(repoRoot, harness);
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     await new Promise((resolve) => setTimeout(resolve, inputDelayMs + 50));
@@ -1368,12 +1306,9 @@ describe("code review extension foreground lifecycle", () => {
   }, 10_000);
 
   test("does not settle an acknowledged review while before_agent_start is delayed", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     await new Promise((resolve) => setTimeout(resolve, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS + 50));
@@ -1393,12 +1328,9 @@ describe("code review extension foreground lifecycle", () => {
   }, 10_000);
 
   test("settles an observed review when before_agent_start never arrives", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     await new Promise((resolve) => setTimeout(
@@ -1423,8 +1355,7 @@ describe("code review extension foreground lifecycle", () => {
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], harnessOptions);
     const context = createReviewContext(repoRoot, harness);
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1458,8 +1389,7 @@ describe("code review extension foreground lifecycle", () => {
     });
     const context = createReviewContext(repoRoot, harness);
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1474,8 +1404,7 @@ describe("code review extension foreground lifecycle", () => {
     });
     const context = createReviewContext(repoRoot, harness);
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     await new Promise((resolve) => setTimeout(resolve, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS + 50));
@@ -1501,8 +1430,7 @@ describe("code review extension foreground lifecycle", () => {
     });
     const context = createReviewContext(repoRoot, harness);
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1518,8 +1446,7 @@ describe("code review extension foreground lifecycle", () => {
     });
     const context = createReviewContext(repoRoot, harness);
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     expect(harness.sentMessages).toHaveLength(0);
@@ -1654,9 +1581,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("does not reassign a terminal diagnostic when report is already blocked", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await completeEveryTodo(harness, context);
@@ -1685,15 +1610,11 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("treats a foreground workflow result with a mapped reviewer fan-out as foreground", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     const prompt = await startReviewTurn(harness, "code-review", "", context);
     await emitSuccessfulReviewerFanout(harness, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
       status: "blocked",
@@ -1703,9 +1624,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("normalizes production-shaped reviewer receipts", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -1730,9 +1649,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("consumes projected workflow results when raw retry receipts use attempt keys", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
     const rawResults = REVIEWER_CHECKLIST_IDS.map((key) => ({
       workflowKey: key === "comment-analyzer" ? "comment-analyzer-retry-1" : key,
       outputState: "present",
@@ -1741,13 +1658,7 @@ describe("code review extension foreground lifecycle", () => {
     }));
 
     await startReviewTurn(harness, "code-review", "", context);
-    await harness.lifecycle.get("tool_result")?.({
-      type: "tool_result",
-      toolName: "subagent",
-      input: reviewWorkflowInput(context),
-      details: workflowDetails(rawResults, successfulReviewerResults()),
-      isError: false,
-    }, context);
+    await harness.lifecycle.get("tool_result")?.(subagentResult(reviewWorkflowInput(context), workflowDetails(rawResults, successfulReviewerResults())), context);
     await completeEveryTodo(harness, context);
     await finishReviewTurn(harness, context);
 
@@ -1755,9 +1666,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("uses projected synthetic reviewer failures for parent coverage diagnostics", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
     const rawResults = REVIEWER_CHECKLIST_IDS.map((key) => ({
       workflowKey: key === "comment-analyzer" ? "comment-analyzer-retry-1" : key,
       outputState: "present",
@@ -1774,13 +1683,7 @@ describe("code review extension foreground lifecycle", () => {
       : result);
 
     await startReviewTurn(harness, "code-review", "", context);
-    await harness.lifecycle.get("tool_result")?.({
-      type: "tool_result",
-      toolName: "subagent",
-      input: reviewWorkflowInput(context),
-      details: workflowDetails(rawResults, projectedResults),
-      isError: false,
-    }, context);
+    await harness.lifecycle.get("tool_result")?.(subagentResult(reviewWorkflowInput(context), workflowDetails(rawResults, projectedResults)), context);
     await completeEveryTodo(harness, context);
     await finishReviewTurn(harness, context);
 
@@ -1819,9 +1722,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("marks the dispatched diff as data-only", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     const prompt = await startReviewTurn(harness, "code-review", "", context);
     // security: tokenized markers stay unforgeable; assert the invariant parts.
@@ -1835,9 +1736,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("retries a foreground workflow whose scope args drift from the frozen review", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     const input = reviewWorkflowInput(context);
@@ -1866,9 +1765,7 @@ describe("code review extension foreground lifecycle", () => {
       isError: false,
     }, context);
     await completeEveryTodo(harness, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
       status: "blocked",
@@ -1880,9 +1777,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("retries a foreground workflow that omits frozen scope args", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     const input = { workflow: WORKFLOW_SCRIPT_PATH, async: false };
@@ -1910,9 +1805,7 @@ describe("code review extension foreground lifecycle", () => {
       isError: false,
     }, context);
     await completeEveryTodo(harness, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
       status: "blocked",
@@ -1921,9 +1814,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("rejects an inline workflow and retries the package-owned workflow", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -1952,9 +1843,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("retries a foreground workflow with a swapped generation runtime mapping", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     const input = reviewWorkflowInput(context);
@@ -1985,9 +1874,7 @@ describe("code review extension foreground lifecycle", () => {
       isError: false,
     }, context);
     await completeEveryTodo(harness, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
       status: "blocked",
@@ -1999,9 +1886,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("keeps review incomplete when a foreground workflow returns failed reviewer results", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -2023,9 +1908,7 @@ describe("code review extension foreground lifecycle", () => {
       },
       isError: false,
     }, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
       status: "blocked",
@@ -2038,9 +1921,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("preserves a published report after a failed reviewer pass", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -2063,9 +1944,7 @@ describe("code review extension foreground lifecycle", () => {
       isError: false,
     }, context);
     await completeEveryTodo(harness, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
       status: "blocked",
@@ -2077,9 +1956,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("blocks each failed reviewer row before blocking the aggregate report", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
     const failedReviewerIds = ["code-reviewer", "silent-failure-hunter"];
     const successfulReviewerIds = REVIEWER_CHECKLIST_IDS.filter((id) => !failedReviewerIds.includes(id));
 
@@ -2099,9 +1976,7 @@ describe("code review extension foreground lifecycle", () => {
       },
       isError: false,
     }, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
       status: "blocked",
@@ -2154,9 +2029,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("preserves direct reason and message diagnostics from reviewer receipts", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
     const failedReviewerIds = ["code-reviewer", "silent-failure-hunter"];
     const successfulReviewerIds = REVIEWER_CHECKLIST_IDS.filter((id) => !failedReviewerIds.includes(id));
 
@@ -2175,9 +2048,7 @@ describe("code review extension foreground lifecycle", () => {
       },
       isError: false,
     }, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
       status: "blocked",
       detail: expect.stringContaining("provider unavailable"),
@@ -2189,9 +2060,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("uses the documented fallback when the reviewer tool exposes no diagnostic", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -2202,9 +2071,7 @@ describe("code review extension foreground lifecycle", () => {
       details: {},
       isError: true,
     }, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
       status: "blocked",
       detail: expect.stringContaining("Reviewer workflow tool failed: reason not exposed by subagent status/result"),
@@ -2212,9 +2079,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("preserves Error messages from failed reviewer receipts", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -2243,9 +2108,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("preserves Error messages from reviewer tool failures", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -2264,9 +2127,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("accepts a validated fan-out with extra reviewer receipts", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     const input = reviewWorkflowInput(context);
@@ -2302,9 +2163,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("a conflicting failed receipt blocks coverage", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     const input = reviewWorkflowInput(context);
@@ -2325,9 +2184,7 @@ describe("code review extension foreground lifecycle", () => {
       details: detailsWithStaleFailure,
       isError: false,
     }, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
       status: "blocked",
@@ -2336,9 +2193,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("retries before failing closed for a mode-inapplicable reviewer receipt", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "--only code-reviewer", context);
     const input = reviewWorkflowInput(context);
@@ -2366,9 +2221,7 @@ describe("code review extension foreground lifecycle", () => {
       isError: false,
     }, context);
     await completeEveryTodo(harness, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "validate")).toMatchObject({
       status: "blocked",
@@ -2380,9 +2233,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("fails closed when a reviewer explicitly requests detached async mode", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -2399,9 +2250,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("fails closed when the foreground reviewer tool returns an error", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -2413,9 +2262,7 @@ describe("code review extension foreground lifecycle", () => {
       details: { error: "provider unavailable", reason: "launch failed" },
       isError: true,
     }, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     const reportDetail = finalState?.items.find((item) => item.id === "report")?.detail ?? "";
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
@@ -2426,9 +2273,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("preserves a published fallback report when reviewer workflow fails without receipts", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -2457,9 +2302,7 @@ describe("code review extension foreground lifecycle", () => {
       await reviewTodo.execute("tool-call", { action: "complete", id: item.id }, undefined, undefined, context);
     }
 
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
       status: "blocked",
@@ -2471,9 +2314,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("does not abort an active review when an extra subagent call is rejected", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -2492,9 +2333,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.abortCount()).toBe(0);
 
     await emitSuccessfulReviewerFanout(harness, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
       status: "blocked",
@@ -2503,9 +2342,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("clears a transient subagent error after a valid foreground fan-out", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -2526,9 +2363,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("keeps a review incomplete when only a rejected subagent call is available", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("tool_result")?.({
@@ -2545,9 +2380,7 @@ describe("code review extension foreground lifecycle", () => {
     }, context);
 
     expect(harness.abortCount()).toBe(0);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
     expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
       status: "blocked",
@@ -2556,9 +2389,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("persists and injects only the selected reviewer in single-agent mode", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { repoRoot, harness, context } = startLifecycleTurn();
 
     const prompt = await startReviewTurn(harness, "code-review", "--only code-reviewer", context, false);
     expect(prompt).toContain("Single-agent:");
@@ -2597,17 +2428,13 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("completes a successful single-agent foreground review", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "--only code-reviewer", context);
     expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
     await emitSuccessfulReviewerFanout(harness, context, ["code-reviewer"]);
     await completeEveryTodo(harness, context);
-    await finishReviewTurn(harness, context);
-
-    const finalState = harness.appendedStates.at(-1);
+    const finalState = await finalizeReview(harness, context);
     expect(finalState).toMatchObject({
       active: false,
       mode: "single",
@@ -2650,8 +2477,7 @@ describe("code review extension foreground lifecycle", () => {
 
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
 
     await command.handler("", context);
     expect(harness.sentMessages).toHaveLength(0);
@@ -2670,8 +2496,7 @@ describe("code review extension foreground lifecycle", () => {
 
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
 
     await command.handler("", context);
     expect(harness.sentMessages).toHaveLength(0);
@@ -2856,8 +2681,7 @@ describe("code review extension foreground lifecycle", () => {
       errorMessage: expect.stringContaining("persistence failed"),
     });
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     expect(harness.sentMessages).toHaveLength(2);
@@ -2888,8 +2712,7 @@ describe("code review extension foreground lifecycle", () => {
     }, context);
     expect(toolCallResult).toBeUndefined();
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     expect(harness.sentMessages).toHaveLength(1);
@@ -2914,8 +2737,7 @@ describe("code review extension foreground lifecycle", () => {
     });
     expect(harness.activeTools()).toEqual(["bash"]);
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
 
     expect(harness.statusUpdates.at(-1)).toEqual({
@@ -2954,8 +2776,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
     expect(harness.activeTools()).toEqual(["bash"]);
 
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("", context);
     expect(harness.sentMessages).toHaveLength(2);
   });
@@ -3216,8 +3037,7 @@ describe("code review extension foreground lifecycle", () => {
       failReviewTodoPersistence: true,
     });
     const context = createReviewContext(repoRoot, harness);
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
 
     await command.handler("", context);
 
@@ -3227,9 +3047,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("interrupts an active review during session shutdown", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "", context);
     await harness.lifecycle.get("session_shutdown")?.(undefined, context);
@@ -3466,8 +3284,7 @@ describe("code review extension foreground lifecycle", () => {
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const outside = mkdtempSync(join(testRoot, "review-nogit-"));
     const outsideContext = createReviewContext(outside, harness);
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("--config", outsideContext);
     expect(harness.sentMessages).toHaveLength(0);
     expect(harness.notifications.some(({ message }) => message.includes("Not a git repository"))).toBe(true);
@@ -3489,8 +3306,7 @@ describe("code review extension foreground lifecycle", () => {
     rmSync(outside, { recursive: true, force: true });
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(outside, harness);
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("--config", context);
     expect(harness.sentMessages).toHaveLength(0);
     expect(harness.appendedStates).toHaveLength(0);
@@ -3754,9 +3570,7 @@ describe("review loop state", () => {
   });
 
   test("--loop dispatches a review turn without an error notice", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
     await startReviewTurn(harness, "code-review", "--loop", context);
     expect(harness.sentMessages).toHaveLength(1);
     expect(harness.notifications.some(({ level }) => level === "error")).toBe(false);
@@ -3772,8 +3586,7 @@ describe("review loop state", () => {
     runGit(repoRoot, "switch", "-c", "review-empty");
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
-    const command = harness.commands.get("code-review");
-    if (!command) throw new Error("code-review was not registered.");
+    const command = reviewCommand(harness);
     await command.handler("--loop", context);
     expect(harness.sentMessages).toHaveLength(0);
     expect(harness.notifications.some(({ message }) => message.includes("empty"))).toBe(true);
@@ -3781,9 +3594,7 @@ describe("review loop state", () => {
   });
 
   test("shutdown after a --loop start settles without an active checklist", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
     await startReviewTurn(harness, "code-review", "--loop", context);
     await harness.lifecycle.get("session_shutdown")?.({ type: "session_shutdown" }, context);
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
@@ -3791,9 +3602,7 @@ describe("review loop state", () => {
   });
 
   test("navigation interrupt after a --loop start settles without an active checklist", async () => {
-    const { repoRoot } = createReviewRepository();
-    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
-    const context = createReviewContext(repoRoot, harness);
+    const { harness, context } = startLifecycleTurn();
     await startReviewTurn(harness, "code-review", "--loop", context);
     await harness.lifecycle.get("session_before_tree")?.({ type: "session_before_tree" }, context);
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
