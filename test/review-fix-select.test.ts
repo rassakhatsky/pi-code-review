@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createFixSelectionComponent, parseFixFindingEntries, type ReviewFixFindingEntry } from "../internal/review-fix-select.js";
+import { createFixSelectionComponent, parseFixFindingEntries, promptReviewFixSelection, type ReviewFixFindingEntry } from "../internal/review-fix-select.js";
 import { runReviewFixMode } from "../internal/review-fix-mode.js";
 import { reviewSettingsTrackingForTest } from "../internal/review-agent-settings.js";
 import { REVIEW_TODO_ENTRY, type ReviewTodoState } from "../internal/review-todos.js";
@@ -421,5 +421,111 @@ describe("runReviewFixMode interactive selection", () => {
     expect(dispatched[0]).toContain("Guard against empty input in parser");
     expect(dispatched[0]).toContain("Return typed error on invalid JSON");
     rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("empty selection notifies and dispatches nothing", async () => {
+    const { repoRoot, headSha, mainSha } = makeGitRepo();
+    const state = makeCompletedState(repoRoot, headSha, mainSha, 3);
+    const dispatched: string[] = [];
+    const notices: string[] = [];
+    let selectCalls = 0;
+    let customCalls = 0;
+    const pi = { sendUserMessage: (msg: string) => { dispatched.push(msg); } } as unknown as ExtensionAPI;
+    const ctx = {
+      cwd: repoRoot,
+      mode: "tui",
+      hasUI: true,
+      sessionManager: {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: SAMPLE_REPORT } },
+          { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
+        ],
+      },
+      ui: {
+        notify: (message: string) => { notices.push(message); },
+        select: async () => {
+          selectCalls += 1;
+          return "Leave fixes unstaged";
+        },
+        custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => { handleInput(d: string): void }) => {
+          customCalls += 1;
+          return await new Promise((resolve) => {
+            const comp = factory({ requestRender: () => {} }, {}, {}, resolve);
+            comp.handleInput("a");
+            comp.handleInput("\r");
+          });
+        },
+      },
+    } as unknown as ExtensionContext;
+
+    const ok = await runReviewFixMode(pi, ctx, state, undefined, {
+      env: {},
+      fileResolution: { kind: "absent" },
+      tracking: trusted,
+    });
+    expect(ok).toBe(false);
+    expect(customCalls).toBe(1);
+    expect(selectCalls).toBe(0);
+    expect(dispatched).toHaveLength(0);
+    expect(notices.some((message) => message.includes("No findings selected"))).toBe(true);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("unparsable findings refuse instead of guessing", async () => {
+    const { repoRoot, headSha, mainSha } = makeGitRepo();
+    const state = makeCompletedState(repoRoot, headSha, mainSha, 2);
+    const report = "## Findings\nNo structured entries here.";
+    const dispatched: string[] = [];
+    const notices: string[] = [];
+    let customCalls = 0;
+    const pi = { sendUserMessage: (msg: string) => { dispatched.push(msg); } } as unknown as ExtensionAPI;
+    const ctx = {
+      cwd: repoRoot,
+      mode: "tui",
+      hasUI: true,
+      sessionManager: {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: report } },
+          { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
+        ],
+      },
+      ui: {
+        notify: (message: string) => { notices.push(message); },
+        select: async () => "Leave fixes unstaged",
+        custom: async () => {
+          customCalls += 1;
+          return undefined;
+        },
+      },
+    } as unknown as ExtensionContext;
+
+    const ok = await runReviewFixMode(pi, ctx, state, undefined, {
+      env: {},
+      fileResolution: { kind: "absent" },
+      tracking: trusted,
+    });
+    expect(ok).toBe(false);
+    expect(customCalls).toBe(0);
+    expect(dispatched).toHaveLength(0);
+    expect(notices.some((message) => message.includes("could not be parsed"))).toBe(true);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("picker unavailable in tui mode warns and applies all", async () => {
+    const entries = parseFixFindingEntries(SAMPLE_REPORT);
+    const notices: string[] = [];
+    const ctx = {
+      mode: "tui",
+      hasUI: false,
+      ui: {
+        notify: (message: string) => { notices.push(message); },
+        custom: async () => {
+          throw new Error("must not open picker");
+        },
+      },
+    } as unknown as ExtensionContext;
+    const result = await promptReviewFixSelection(ctx, entries);
+    expect(result).toHaveLength(3);
+    expect(notices.some((message) => message.includes("Finding selection unavailable"))).toBe(true);
   });
 });

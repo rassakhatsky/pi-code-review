@@ -83,6 +83,19 @@ describe("config fix display and gate", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
+  test("config output shows mixed sources without pins when no fix key is env-pinned", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".pi", "code-review-settings.json"),
+      JSON.stringify({ fix: { landing: "per-fix-commit", autoFix: true } }),
+    );
+    const details = await formatReviewCurrentConfig(repoRoot, "off");
+    expect(details).toContain("Fix defaults (mixed sources):");
+    expect(details).not.toContain("see pins below");
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
   test("config output shows environment source only when every fix key is env-pinned", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
