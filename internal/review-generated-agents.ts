@@ -23,7 +23,7 @@ import { REVIEW_AGENT_NAMES, type ReviewAgentName } from "./review-todos.js";
 
 export const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
 export const REVIEW_SCOPE_GUARD_BRIDGE_FILENAME = "review-git-scope-guard.ts";
-export const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("../review-git-scope-guard.ts", import.meta.url));
+export const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("./review-git-scope-guard.ts", import.meta.url));
 
 const REVIEW_AGENT_META = {
   "code-reviewer": {
