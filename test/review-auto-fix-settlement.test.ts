@@ -20,7 +20,7 @@ const REPORT = "## Findings\n1. issue (blocking): fix the leak\n";
 
 async function runSettlement(repoRoot: string, settingsFix: { landing: ReviewFixLanding; autoFix: boolean }, args: string, report?: string, options?: { hasUI?: boolean; custom?: () => Promise<never> }) {
   writeReviewSettingsFile(repoRoot, { fix: settingsFix });
-  const { createReviewTodoState, finalizeReviewTodoState } = await import("../internal/review-todos.ts");
+  const { createReviewTodoState } = await import("../internal/review-todos.ts");
   const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
   const harness = createExtensionHarness(createReviewTodoState("full", undefined, dummyScope, 1));
   const context = createReviewContext(repoRoot, harness);
@@ -36,18 +36,15 @@ async function runSettlement(repoRoot: string, settingsFix: { landing: ReviewFix
       ?? (async () => { throw new Error("autoFix must not prompt for finding selection"); });
   }
   // Patch the branch to include the report before the latest todo, mirroring a published report.
-  const branch = settleContext.sessionManager.getBranch();
   (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
     getBranch: () => [
       ...(report ? [{ type: "message", message: { role: "assistant", content: report } }] : []),
       { type: "custom", customType: REVIEW_TODO_ENTRY, data: activeState },
     ],
   };
-  void branch;
   const sentBefore = harness.sentMessages.length;
   await harness.lifecycle.get("agent_end")?.({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }] }, settleContext);
   await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, settleContext);
-  void finalizeReviewTodoState;
   return { harness, sentBefore };
 }
 
