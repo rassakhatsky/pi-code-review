@@ -32,11 +32,13 @@
   "peerDependencies": {
     "@earendil-works/pi-ai": ">=1.8.0",
     "@earendil-works/pi-coding-agent": ">=1.8.0",
+    "@earendil-works/pi-tui": ">=1.8.0",
     "typebox": "*"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
     "@types/node": "^26.6.11",
     "bun-types": "^1.4.5",
     "oxlint": "^1.96.0",

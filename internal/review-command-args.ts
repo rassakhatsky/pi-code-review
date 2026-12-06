@@ -1,3 +1,4 @@
+import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { isReviewAgentName, REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoMode } from "./review-todos.js";
 import type { ReviewFixLanding } from "./review-agent-settings.js";
 
@@ -296,4 +297,50 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     agent = "code-reviewer";
   }
   return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, mode, agent };
+}
+
+export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] | null {
+  const trimmedStart = prefix.trimStart();
+  const endsWithSpace = /\s$/.test(prefix);
+  let priorTokens: string[];
+  let currentToken: string;
+  if (trimmedStart.length === 0) {
+    priorTokens = [];
+    currentToken = "";
+  } else if (endsWithSpace) {
+    priorTokens = trimmedStart.trimEnd().split(/\s+/);
+    currentToken = "";
+  } else {
+    const parts = trimmedStart.split(/\s+/);
+    priorTokens = parts.slice(0, -1);
+    currentToken = parts[parts.length - 1] ?? "";
+  }
+
+  const lead = priorTokens.length > 0 ? `${priorTokens.join(" ")} ` : "";
+  const previousToken = priorTokens[priorTokens.length - 1];
+
+  if (previousToken === "--only") {
+    const items = REVIEW_AGENT_NAMES
+      .filter((name) => name.startsWith(currentToken))
+      .map((name) => ({ value: `${lead}${name}`, label: name }));
+    return items.length > 0 ? items : null;
+  }
+
+  if (previousToken === "--pr") {
+    return null;
+  }
+
+  const usedFlags = new Set(priorTokens);
+  const items: AutocompleteItem[] = [];
+  for (const option of REVIEW_COMMAND_OPTIONS) {
+    const [flagName, argHint] = option.flag.split(" ");
+    if (!flagName || usedFlags.has(flagName)) continue;
+    if (!flagName.startsWith(currentToken)) continue;
+    items.push({
+      value: argHint ? `${lead}${flagName} ` : `${lead}${flagName}`,
+      label: option.flag,
+      description: option.help,
+    });
+  }
+  return items.length > 0 ? items : null;
 }
