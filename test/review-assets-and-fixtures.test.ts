@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { REVIEW_AGENT_SPECS } from "../extensions/code-review/index.ts";
 import { assertReviewAgentPath, ensureReviewAgentDirectory } from "../internal/review-agent-assets.ts";
 import { parseReviewCommandArgs } from "../internal/review-command-args.ts";
+import { renderReviewScopeGuardBridge, REVIEW_GIT_SCOPE_GUARD_PATH } from "../internal/review-generated-agents.ts";
 import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 import { REVIEW_AGENT_NAMES } from "../internal/review-todos.ts";
 
@@ -119,6 +121,44 @@ describe("review agent assets", () => {
       expect(() => assertReviewAgentPath(real, "a/b")).toThrow();
     } finally {
       rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("scope-guard bridge resolves to an existing module and registers review_diff", async () => {
+    expect(existsSync(REVIEW_GIT_SCOPE_GUARD_PATH)).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), "pi-review-bridge-"));
+    try {
+      const bridgePath = join(dir, "review-git-scope-guard.ts");
+      const bridgeSource = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, {
+        repoRoot: dir,
+        mainSha: "a".repeat(40),
+        headSha: "b".repeat(40),
+        changedFiles: ["src/example.ts"],
+      });
+      writeFileSync(bridgePath, bridgeSource, "utf8");
+      const mod = await import(pathToFileURL(bridgePath).href);
+      const registeredTools: string[] = [];
+      const activeTools: string[] = [];
+      const handlers = new Map<string, () => void>();
+      mod.default({
+        registerTool(tool: { name: string }) {
+          registeredTools.push(tool.name);
+        },
+        on(event: string, handler: () => void) {
+          handlers.set(event, handler);
+        },
+        getActiveTools() {
+          return [...activeTools];
+        },
+        setActiveTools(tools: string[]) {
+          activeTools.splice(0, activeTools.length, ...tools);
+        },
+      });
+      expect(registeredTools).toContain("review_diff");
+      handlers.get("before_agent_start")?.();
+      expect(activeTools).toContain("review_diff");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
