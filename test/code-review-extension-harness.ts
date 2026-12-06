@@ -404,3 +404,28 @@ export async function finishReviewTurn(
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
   }
 }
+
+/** Ends the review turn and returns the checklist it settled on. */
+export async function finalizeReview(harness: ExtensionHarness, context: ExtensionContext) {
+  await finishReviewTurn(harness, context);
+  return harness.appendedStates.at(-1);
+}
+
+/** Review repo plus a harness wired to a default full-mode checklist. */
+export function startLifecycleTurn(initialState: ReviewTodoState = createReviewTodoState("full", undefined, scope, 123)) {
+  const { repoRoot } = createReviewRepository();
+  const harness = createExtensionHarness(initialState);
+  const context = createReviewContext(repoRoot, harness);
+  return { repoRoot, harness, context };
+}
+
+export function reviewCommand(harness: ExtensionHarness) {
+  const command = harness.commands.get("code-review");
+  if (!command) throw new Error("code-review was not registered.");
+  return command;
+}
+
+/** Subagent tool result shape the reviewer fan-out validation reads. */
+export function subagentResult(input: unknown, details: unknown, isError = false) {
+  return { type: "tool_result", toolName: "subagent", input, details, isError };
+}

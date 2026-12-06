@@ -40,8 +40,6 @@ export const REVIEW_FIX_LANDING_OPTIONS = ["Leave fixes unstaged", "Commit each 
 export const REVIEW_FIX_AUTO_OPTIONS = ["Off", "On"] as const;
 export const REVIEW_FIX_SELECTION_OPTIONS = ["Select findings interactively", "Always apply all findings"] as const;
 
-export type ReviewSetupGateChoice = (typeof REVIEW_SETUP_GATE_CHOICES)[number];
-
 export type ReviewModelSetupResult = "saved" | "reset" | "kept" | "no-change" | "save-error";
 
 // Minimal structural view of a catalogue entry: only what setup needs to

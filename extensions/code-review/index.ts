@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
@@ -8,11 +7,8 @@ import {
   statSync,
 } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import {
-  ensureReviewAgentDirectory,
-  isReviewAgentSymlinkRefusal,
   sweepReviewAgentTempFiles,
   writeReviewAgentAssetIfChanged,
 } from "../../internal/review-agent-assets.js";
@@ -30,6 +26,14 @@ import {
 import { collectChangedFileList, collectCommittedDiff, resolveReviewScope, reviewScopeIdentity, REVIEW_INLINE_DIFF_MAX_BUFFER, type ReviewScope } from "../../internal/review-scope.js";
 import { sanitizePromptSingleLine } from "../../internal/review-text.js";
 import {
+  ensureProjectReviewAgents,
+  GENERATED_AGENT_DIR,
+  reviewGenerationAssets,
+  reviewGenerationRuntimeAgents,
+  REVIEW_AGENT_SPECS,
+} from "../../internal/review-generated-agents.js";
+export { REVIEW_AGENT_SPECS };
+import {
   applyReviewTodoAction,
   completeSuccessfulReviewTodoState,
   correctPublishedReportTodoCount,
@@ -44,7 +48,6 @@ import {
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
   REVIEW_TODO_TOOL_NAME,
-  REVIEW_AGENT_NAMES,
   isRecord,
   isReviewAgentName,
   type ReviewAgentName,
@@ -70,13 +73,9 @@ import {
   currentReviewThinking,
   findInvalidReviewFileFix,
   getReviewSettingsTrackingAsync,
-  readReviewSettingsFile,
   readReviewSettingsFileWithStatus,
-  renderReviewAgentMarkdown,
-  resolveReviewAgentSettings,
   resolveReviewFixDefaults,
   reviewTrackedFixWarning,
-  reviewTrackedModelWarning,
   REVIEW_SETTINGS_RELATIVE_PATH,
   type ReviewAgentTier,
 } from "../../internal/review-agent-settings.js";
@@ -132,9 +131,6 @@ const STALE_REVIEW_AGENT_DIR_MS = 7 * 24 * 60 * 60 * 1000;
 // Crash-leftover sweep must only match atomic-write temps; anything else is
 // a real asset. Shared predicate in review-atomic-file keeps the producer
 // and all sweeps from drifting.
-const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
-const REVIEW_SCOPE_GUARD_BRIDGE_FILENAME = "review-git-scope-guard.ts";
-const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("../../internal/review-git-scope-guard.ts", import.meta.url));
 // Canonical reviewer keys and result states live in
 // internal/review-reviewer-config.json; the workflow script derives its
 // fan-out from the extension-resolved runtimeAgents mapping and accepts the
@@ -149,78 +145,6 @@ function loadReviewWorkflowPrompt(): string {
   return cachedReviewWorkflowPrompt;
 }
 const FULL_REVIEW_SELECTION = "full";
-
-const REVIEWER_MODE_OFF =
-  'Reviewer-comment mode is disabled for this review: do not emit a "Comments for the author" section.';
-const REVIEWER_MODE_ON = 'Reviewer-comment mode is enabled for this review (--reviewer): after publishing the report, append a "Comments for the author" section exactly as the reviewer-mode subsection below specifies; omit it when Findings is empty.';
-
-const REVIEW_AGENT_META = {
-  "code-reviewer": {
-    tier: "reviewer",
-    // Lens wording is shared with the reviewerLenses map in
-    // internal/code-review-workflow.js; the lens consistency test enforces it.
-    description: "AGENTS.md adherence, correctness, regressions, and security issues in changed code.",
-    sourcePath: "../../internal/review-agents/code-reviewer.md",
-  },
-  "code-simplifier": {
-    tier: "light",
-    description: "Dangerous complexity that creates a concrete bug, rule violation, or regression risk.",
-    sourcePath: "../../internal/review-agents/code-simplifier.md",
-  },
-  "comment-analyzer": {
-    tier: "light",
-    description: "Inaccurate, misleading, or stale changed comments and test descriptions.",
-    sourcePath: "../../internal/review-agents/comment-analyzer.md",
-  },
-  "pr-test-analyzer": {
-    tier: "light",
-    description: "High-signal missing test coverage likely to hide a real regression.",
-    sourcePath: "../../internal/review-agents/pr-test-analyzer.md",
-  },
-  "silent-failure-hunter": {
-    tier: "reviewer",
-    description: "Swallowed errors, silent fallbacks, and misleading recovery behavior.",
-    sourcePath: "../../internal/review-agents/silent-failure-hunter.md",
-  },
-  "type-design-analyzer": {
-    tier: "reviewer",
-    description: "Missing required typing, unsafe interfaces, and type-design issues introduced by the change.",
-    sourcePath: "../../internal/review-agents/type-design-analyzer.md",
-  },
-  "scale-lean-reviewer": {
-    tier: "reviewer",
-    description: "Load, speed, and lean waste: races, unbounded growth, repeated work, and code that should not exist.",
-    sourcePath: "../../internal/review-agents/scale-lean-reviewer.md",
-  },
-} satisfies Record<ReviewAgentName, { tier: "reviewer" | "light"; description: string; sourcePath: string }>;
-
-// Reviewer keys are single-sourced from review-reviewer-config.json via
-// REVIEW_AGENT_NAMES; descriptions stay here. A config key without metadata
-// fails fast instead of silently dropping a lens.
-export const REVIEW_AGENT_SPECS = (REVIEW_AGENT_NAMES as readonly ReviewAgentName[]).map((name) => {
-  const meta = REVIEW_AGENT_META[name];
-  if (!meta) throw new Error(`Missing review agent metadata for "${name}".`);
-  return { name, ...meta };
-}) as readonly { name: ReviewAgentName; tier: "reviewer" | "light"; description: string; sourcePath: string }[];
-
-function reviewGenerationAssets(generation: string) {
-  const generationKey = createHash("sha256").update(generation).digest("hex");
-  return {
-    generationKey,
-    // Slug suffix keeps a swapped agent copy-paste self-evident in mapping diagnostics.
-    agents: REVIEW_AGENT_SPECS.map((spec, index) => ({
-      ...spec,
-      runtimeName: `pcr-${generationKey.slice(0, 32)}-${index + 1}-${spec.name}`,
-    })),
-  };
-}
-
-function reviewGenerationRuntimeAgents(generation: string | undefined): Record<string, string> | undefined {
-  if (!generation) return undefined;
-  return Object.fromEntries(
-    reviewGenerationAssets(generation).agents.map(({ name, runtimeName }) => [name, runtimeName]),
-  );
-}
 
 type PreparedReview =
   | { kind: "skip"; message: string }
@@ -274,88 +198,10 @@ function removeReviewOnlyTools(tools: readonly string[]) {
   return tools.filter((name) => !REVIEW_ONLY_TOOL_NAMES.has(name));
 }
 
-function renderReviewScopeGuardBridge(scopeGuardPath: string, scope: ReviewDiffScope) {
-  const scopeGuardModuleUrl = pathToFileURL(scopeGuardPath).href;
-  return [
-    `import { registerReviewGitScopeGuard } from ${JSON.stringify(scopeGuardModuleUrl)};`,
-    "",
-    "const REVIEW_SCOPE = Object.freeze({",
-    `  repoRoot: ${JSON.stringify(scope.repoRoot)},`,
-    `  mainSha: ${JSON.stringify(scope.mainSha)},`,
-    `  headSha: ${JSON.stringify(scope.headSha)},`,
-    `  changedFiles: Object.freeze(${JSON.stringify([...scope.changedFiles])}),`,
-    "});",
-    "",
-    "export default function reviewGitScopeGuard(pi) {",
-    "  registerReviewGitScopeGuard(pi, () => true, () => REVIEW_SCOPE);",
-    "  pi.on(\"before_agent_start\", () => {",
-    "    const activeTools = pi.getActiveTools();",
-    "    if (!activeTools.includes(\"review_diff\")) pi.setActiveTools([...activeTools, \"review_diff\"]);",
-    "  });",
-    "}",
-    "",
-  ].join("\n");
-}
+const REVIEWER_MODE_OFF =
+  'Reviewer-comment mode is disabled for this review: do not emit a "Comments for the author" section.';
+const REVIEWER_MODE_ON = 'Reviewer-comment mode is enabled for this review (--reviewer): after publishing the report, append a "Comments for the author" section exactly as the reviewer-mode subsection below specifies; omit it when Findings is empty.';
 
-async function ensureProjectReviewAgents(
-  ctx: ExtensionContext,
-  reviewScope: ReviewDiffScope,
-  generation: string,
-  liveThinking?: string,
-  selectedRuntimeName?: string,
-): Promise<{ repoRoot: string; agentDir: string }> {
-  const repoRoot = reviewScope.repoRoot;
-  const { generationKey, agents } = reviewGenerationAssets(generation);
-  // A blocked `.pi` (a regular file in its place, permissions) must not
-  // kill the review: stage the private agent files in tmp instead, since
-  // the settings-save failure already warned. Symlink refusals stay fatal
-  // and never fall back, so linked paths are never written through.
-  let agentDir = join(repoRoot, GENERATED_AGENT_DIR, generationKey);
-  try {
-    ensureReviewAgentDirectory(repoRoot, agentDir);
-  } catch (error) {
-    if (isReviewAgentSymlinkRefusal(error)) throw error;
-    const fallbackBase = join(tmpdir(), "pi-code-review-fallback-agents");
-    ensureReviewAgentDirectory(tmpdir(), fallbackBase);
-    agentDir = join(fallbackBase, generationKey);
-    ensureReviewAgentDirectory(fallbackBase, agentDir);
-    const detail = error instanceof Error ? error.message : String(error);
-    ctx.ui.notify(
-      `Unable to stage review agent files under ${GENERATED_AGENT_DIR} (${detail}); using a temporary directory instead.`,
-      "warning",
-    );
-  }
-  const currentThinking = currentReviewThinking(ctx.sessionManager.getBranch(), liveThinking);
-  const settingsFile = readReviewSettingsFile(repoRoot);
-  const tracking = await getReviewSettingsTrackingAsync(repoRoot);
-  const trackingWarning = reviewTrackedModelWarning(tracking, settingsFile);
-  if (trackingWarning) ctx.ui.notify(trackingWarning, "warning");
-  const settingsByTier = {
-    reviewer: resolveReviewAgentSettings(process.env, currentThinking, "reviewer", settingsFile, tracking),
-    light: resolveReviewAgentSettings(process.env, currentThinking, "light", settingsFile, tracking),
-  };
-  const scopeGuardBridgePath = join(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME);
-  const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
-  writeReviewAgentAssetIfChanged(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME, scopeGuardBridge);
-
-  // Single-lens runs only fan out the selected reviewer; skip the six
-  // agent files nothing reads so --quick/--only stays lean.
-  const wantedAgents = selectedRuntimeName
-    ? agents.filter((agent) => agent.runtimeName === selectedRuntimeName)
-    : agents;
-  for (const agent of wantedAgents) {
-    const body = readFileSync(new URL(agent.sourcePath, import.meta.url), "utf8");
-    const content = renderReviewAgentMarkdown(agent.runtimeName, agent.description, body, settingsByTier[agent.tier], scopeGuardBridgePath);
-    writeReviewAgentAssetIfChanged(agentDir, `${agent.runtimeName}.md`, content);
-  }
-
-  const exclude = await ensureGitExcludeAsync(repoRoot);
-  if (!exclude.ok) {
-    const detail = exclude.reason ? ` (${exclude.reason})` : "";
-    ctx.ui.notify(`Unable to update git exclude${detail}: .pi/code-review-settings.json may not stay local-only.`, "warning");
-  }
-  return { repoRoot, agentDir };
-}
 
 export default function codeReviewExtension(pi: ExtensionAPI) {
   const lifecycle = createReviewLifecycleState();
