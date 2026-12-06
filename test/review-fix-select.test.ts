@@ -50,12 +50,12 @@ function makeGitRepo(): { repoRoot: string; headSha: string; mainSha: string } {
   return { repoRoot, headSha, mainSha };
 }
 
-function makeCompletedState(repoRoot: string, headSha: string, mainSha: string, findingsCount = 3): ReviewTodoState {
+function makeCompletedState(repoRoot: string, headSha: string, mainSha: string, findingsCount?: number): ReviewTodoState {
   return {
     active: false,
     mode: "full",
     outcome: "complete",
-    findingsCount,
+    ...(findingsCount !== undefined ? { findingsCount } : {}),
     scope: {
       repoRoot,
       branch: "topic",
@@ -199,46 +199,69 @@ describe("createFixSelectionComponent", () => {
 describe("runReviewFixMode interactive selection", () => {
   const trusted = reviewSettingsTrackingForTest({ tracked: false, uncertain: false });
 
-  test("filters dispatched report when user selects a subset of findings", async () => {
-    const { repoRoot, headSha, mainSha } = makeGitRepo();
-    const state = makeCompletedState(repoRoot, headSha, mainSha, 3);
+  type CustomFactory = (
+    tui: unknown,
+    theme: unknown,
+    kb: unknown,
+    done: (v: unknown) => void,
+  ) => { handleInput(d: string): void };
+
+  function drivePicker(inputs: string[]) {
+    return async (factory: CustomFactory) =>
+      await new Promise((resolve) => {
+        const comp = factory({ requestRender: () => {} }, {}, {}, resolve);
+        for (const input of inputs) comp.handleInput(input);
+      });
+  }
+
+  function makeFixCtx(
+    repoRoot: string,
+    state: ReviewTodoState,
+    report: string,
+    options: {
+      mode?: string;
+      hasUI?: boolean;
+      custom?: (factory: CustomFactory) => Promise<unknown>;
+    } = {},
+  ) {
     const dispatched: string[] = [];
+    const notices: string[] = [];
+    const counts = { select: 0, custom: 0 };
     const pi = {
       sendUserMessage: (msg: string) => { dispatched.push(msg); },
     } as unknown as ExtensionAPI;
-
-    let customCalls = 0;
-    let selectCalls = 0;
     const ctx = {
       cwd: repoRoot,
-      mode: "tui",
-      hasUI: true,
+      mode: options.mode ?? "tui",
+      hasUI: options.hasUI ?? true,
       sessionManager: {
         getBranch: () => [
-          { type: "message", message: { role: "assistant", content: SAMPLE_REPORT } },
+          { type: "message", message: { role: "assistant", content: report } },
           { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
         ],
       },
       ui: {
-        notify: () => {},
+        notify: (message: string) => { notices.push(message); },
         select: async () => {
-          selectCalls += 1;
+          counts.select += 1;
           return "Leave fixes unstaged";
         },
-        custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => { handleInput(d: string): void }) => {
-          customCalls += 1;
-          return await new Promise((resolve) => {
-            const comp = factory({ requestRender: () => {} }, {}, {}, resolve);
-            // Uncheck item 0 and item 2, keep only item 1.
-            comp.handleInput(" ");
-            comp.handleInput("\x1b[B");
-            comp.handleInput("\x1b[B");
-            comp.handleInput(" ");
-            comp.handleInput("\r");
-          });
+        custom: async (factory: CustomFactory) => {
+          counts.custom += 1;
+          return options.custom ? await options.custom(factory) : undefined;
         },
       },
     } as unknown as ExtensionContext;
+    return { pi, ctx, dispatched, notices, counts };
+  }
+
+  test("filters dispatched report when user selects a subset of findings", async () => {
+    const { repoRoot, headSha, mainSha } = makeGitRepo();
+    const state = makeCompletedState(repoRoot, headSha, mainSha, 3);
+    // Uncheck item 0 and item 2, keep only item 1.
+    const { pi, ctx, dispatched, counts } = makeFixCtx(repoRoot, state, SAMPLE_REPORT, {
+      custom: drivePicker([" ", "\x1b[B", "\x1b[B", " ", "\r"]),
+    });
 
     const ok = await runReviewFixMode(pi, ctx, state, undefined, {
       env: {},
@@ -246,8 +269,8 @@ describe("runReviewFixMode interactive selection", () => {
       tracking: trusted,
     });
     expect(ok).toBe(true);
-    expect(customCalls).toBe(1);
-    expect(selectCalls).toBe(1);
+    expect(counts.custom).toBe(1);
+    expect(counts.select).toBe(1);
     expect(dispatched).toHaveLength(1);
     expect(dispatched[0]).toContain("Return typed error on invalid JSON");
     expect(dispatched[0]).not.toContain("Guard against empty input in parser");
@@ -259,31 +282,10 @@ describe("runReviewFixMode interactive selection", () => {
   test("keeps entry-capped truncation when the selected subset exceeds the fix report cap", async () => {
     const { repoRoot, headSha, mainSha } = makeGitRepo();
     const state = makeCompletedState(repoRoot, headSha, mainSha, 12);
-    const dispatched: string[] = [];
-    const pi = { sendUserMessage: (msg: string) => { dispatched.push(msg); } } as unknown as ExtensionAPI;
-    const ctx = {
-      cwd: repoRoot,
-      mode: "tui",
-      hasUI: true,
-      sessionManager: {
-        getBranch: () => [
-          { type: "message", message: { role: "assistant", content: LARGE_REPORT } },
-          { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
-        ],
-      },
-      ui: {
-        notify: () => {},
-        select: async () => "Leave fixes unstaged",
-        custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => { handleInput(d: string): void }) => {
-          return await new Promise((resolve) => {
-            const comp = factory({ requestRender: () => {} }, {}, {}, resolve);
-            // Uncheck Finding 0; the remaining 11 blocks still exceed the 8k cap.
-            comp.handleInput(" ");
-            comp.handleInput("\r");
-          });
-        },
-      },
-    } as unknown as ExtensionContext;
+    // Uncheck Finding 0; the remaining 11 blocks still exceed the 8k cap.
+    const { pi, ctx, dispatched } = makeFixCtx(repoRoot, state, LARGE_REPORT, {
+      custom: drivePicker([" ", "\r"]),
+    });
 
     const ok = await runReviewFixMode(pi, ctx, state, undefined, {
       env: {},
@@ -308,28 +310,7 @@ describe("runReviewFixMode interactive selection", () => {
   test("cancelling selection stops before landing prompt", async () => {
     const { repoRoot, headSha, mainSha } = makeGitRepo();
     const state = makeCompletedState(repoRoot, headSha, mainSha, 3);
-    let dispatched = 0;
-    let selectCalls = 0;
-    const pi = { sendUserMessage: () => { dispatched += 1; } } as unknown as ExtensionAPI;
-    const ctx = {
-      cwd: repoRoot,
-      mode: "tui",
-      hasUI: true,
-      sessionManager: {
-        getBranch: () => [
-          { type: "message", message: { role: "assistant", content: SAMPLE_REPORT } },
-          { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
-        ],
-      },
-      ui: {
-        notify: () => {},
-        select: async () => {
-          selectCalls += 1;
-          return "Leave fixes unstaged";
-        },
-        custom: async () => undefined,
-      },
-    } as unknown as ExtensionContext;
+    const { pi, ctx, dispatched, counts } = makeFixCtx(repoRoot, state, SAMPLE_REPORT);
 
     const ok = await runReviewFixMode(pi, ctx, state, undefined, {
       env: {},
@@ -337,36 +318,15 @@ describe("runReviewFixMode interactive selection", () => {
       tracking: trusted,
     });
     expect(ok).toBe(false);
-    expect(selectCalls).toBe(0);
-    expect(dispatched).toBe(0);
+    expect(counts.select).toBe(0);
+    expect(dispatched).toHaveLength(0);
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
   test("skips selection menu when cli selection is all or config sets selection: all", async () => {
     const { repoRoot, headSha, mainSha } = makeGitRepo();
     const state = makeCompletedState(repoRoot, headSha, mainSha, 3);
-    const dispatched: string[] = [];
-    let customCalls = 0;
-    const pi = { sendUserMessage: (msg: string) => { dispatched.push(msg); } } as unknown as ExtensionAPI;
-    const ctx = {
-      cwd: repoRoot,
-      mode: "tui",
-      hasUI: true,
-      sessionManager: {
-        getBranch: () => [
-          { type: "message", message: { role: "assistant", content: SAMPLE_REPORT } },
-          { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
-        ],
-      },
-      ui: {
-        notify: () => {},
-        select: async () => "Leave fixes unstaged",
-        custom: async () => {
-          customCalls += 1;
-          return undefined;
-        },
-      },
-    } as unknown as ExtensionContext;
+    const { pi, ctx, dispatched, counts } = makeFixCtx(repoRoot, state, SAMPLE_REPORT);
 
     expect(await runReviewFixMode(pi, ctx, state, undefined, {
       env: {},
@@ -379,7 +339,7 @@ describe("runReviewFixMode interactive selection", () => {
       fileResolution: { kind: "snapshot", file: { fix: { selection: "all" } } },
       tracking: trusted,
     })).toBe(true);
-    expect(customCalls).toBe(0);
+    expect(counts.custom).toBe(0);
     expect(dispatched).toHaveLength(2);
     rmSync(repoRoot, { recursive: true, force: true });
   });
@@ -387,28 +347,7 @@ describe("runReviewFixMode interactive selection", () => {
   test("applies all findings without prompting in RPC mode even when hasUI is true and custom returns undefined", async () => {
     const { repoRoot, headSha, mainSha } = makeGitRepo();
     const state = makeCompletedState(repoRoot, headSha, mainSha, 3);
-    const dispatched: string[] = [];
-    let customCalls = 0;
-    const pi = { sendUserMessage: (msg: string) => { dispatched.push(msg); } } as unknown as ExtensionAPI;
-    const ctx = {
-      cwd: repoRoot,
-      mode: "rpc",
-      hasUI: true,
-      sessionManager: {
-        getBranch: () => [
-          { type: "message", message: { role: "assistant", content: SAMPLE_REPORT } },
-          { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
-        ],
-      },
-      ui: {
-        notify: () => {},
-        select: async () => "Leave fixes unstaged",
-        custom: async () => {
-          customCalls += 1;
-          return undefined;
-        },
-      },
-    } as unknown as ExtensionContext;
+    const { pi, ctx, dispatched, counts } = makeFixCtx(repoRoot, state, SAMPLE_REPORT, { mode: "rpc" });
 
     const ok = await runReviewFixMode(pi, ctx, state, undefined, {
       env: {},
@@ -416,7 +355,7 @@ describe("runReviewFixMode interactive selection", () => {
       tracking: trusted,
     });
     expect(ok).toBe(true);
-    expect(customCalls).toBe(0);
+    expect(counts.custom).toBe(0);
     expect(dispatched).toHaveLength(1);
     expect(dispatched[0]).toContain("Guard against empty input in parser");
     expect(dispatched[0]).toContain("Return typed error on invalid JSON");
@@ -426,37 +365,9 @@ describe("runReviewFixMode interactive selection", () => {
   test("empty selection notifies and dispatches nothing", async () => {
     const { repoRoot, headSha, mainSha } = makeGitRepo();
     const state = makeCompletedState(repoRoot, headSha, mainSha, 3);
-    const dispatched: string[] = [];
-    const notices: string[] = [];
-    let selectCalls = 0;
-    let customCalls = 0;
-    const pi = { sendUserMessage: (msg: string) => { dispatched.push(msg); } } as unknown as ExtensionAPI;
-    const ctx = {
-      cwd: repoRoot,
-      mode: "tui",
-      hasUI: true,
-      sessionManager: {
-        getBranch: () => [
-          { type: "message", message: { role: "assistant", content: SAMPLE_REPORT } },
-          { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
-        ],
-      },
-      ui: {
-        notify: (message: string) => { notices.push(message); },
-        select: async () => {
-          selectCalls += 1;
-          return "Leave fixes unstaged";
-        },
-        custom: async (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => { handleInput(d: string): void }) => {
-          customCalls += 1;
-          return await new Promise((resolve) => {
-            const comp = factory({ requestRender: () => {} }, {}, {}, resolve);
-            comp.handleInput("a");
-            comp.handleInput("\r");
-          });
-        },
-      },
-    } as unknown as ExtensionContext;
+    const { pi, ctx, dispatched, notices, counts } = makeFixCtx(repoRoot, state, SAMPLE_REPORT, {
+      custom: drivePicker(["a", "\r"]),
+    });
 
     const ok = await runReviewFixMode(pi, ctx, state, undefined, {
       env: {},
@@ -464,50 +375,28 @@ describe("runReviewFixMode interactive selection", () => {
       tracking: trusted,
     });
     expect(ok).toBe(false);
-    expect(customCalls).toBe(1);
-    expect(selectCalls).toBe(0);
+    expect(counts.custom).toBe(1);
+    expect(counts.select).toBe(0);
     expect(dispatched).toHaveLength(0);
     expect(notices.some((message) => message.includes("No findings selected"))).toBe(true);
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
-  test("unparsable findings refuse instead of guessing", async () => {
+  test("unparsable findings warn and apply all", async () => {
     const { repoRoot, headSha, mainSha } = makeGitRepo();
-    const state = makeCompletedState(repoRoot, headSha, mainSha, 2);
+    const state = makeCompletedState(repoRoot, headSha, mainSha);
     const report = "## Findings\nNo structured entries here.";
-    const dispatched: string[] = [];
-    const notices: string[] = [];
-    let customCalls = 0;
-    const pi = { sendUserMessage: (msg: string) => { dispatched.push(msg); } } as unknown as ExtensionAPI;
-    const ctx = {
-      cwd: repoRoot,
-      mode: "tui",
-      hasUI: true,
-      sessionManager: {
-        getBranch: () => [
-          { type: "message", message: { role: "assistant", content: report } },
-          { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
-        ],
-      },
-      ui: {
-        notify: (message: string) => { notices.push(message); },
-        select: async () => "Leave fixes unstaged",
-        custom: async () => {
-          customCalls += 1;
-          return undefined;
-        },
-      },
-    } as unknown as ExtensionContext;
+    const { pi, ctx, dispatched, notices, counts } = makeFixCtx(repoRoot, state, report);
 
     const ok = await runReviewFixMode(pi, ctx, state, undefined, {
       env: {},
       fileResolution: { kind: "absent" },
       tracking: trusted,
     });
-    expect(ok).toBe(false);
-    expect(customCalls).toBe(0);
-    expect(dispatched).toHaveLength(0);
-    expect(notices.some((message) => message.includes("could not be parsed"))).toBe(true);
+    expect(ok).toBe(true);
+    expect(counts.custom).toBe(0);
+    expect(dispatched).toHaveLength(1);
+    expect(notices.some((message) => message.includes("Could not parse individual findings"))).toBe(true);
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
