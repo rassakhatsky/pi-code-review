@@ -58,7 +58,7 @@ The review is intentionally local and compares the current branch with local `ma
 - order blocking findings before non-blocking feedback so review intent is immediately clear
 - drop `nitpick` feedback by default; `/code-review --nits` re-enables it
 - expose a persistent review status in the TUI and keep it synchronized with the workflow
-- retry a failed reviewer pass once, retain successful passes, and record only the unavailable reviewer (or aggregate validation step) as incomplete
+- retry a failed reviewer pass up to twice, one lens at a time with backoff before each round, retain successful passes, and record only the unavailable reviewer (or aggregate validation step) as incomplete
 - record the exact foreground reviewer failure reason on blocked checklist items instead of showing only a generic failed state
 - report a code overview, pass-by-pass checks performed, checklist completion, and findings summary in chat
 - do not use GitHub, `gh`, web requests, or external services during the review itself (local-only by default)

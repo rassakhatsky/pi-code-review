@@ -58,6 +58,8 @@ const validScopeArgs = {
     failure: [...reviewerConfig.failureStates],
     success: [...reviewerConfig.successStates],
   },
+  // Keep retry-backoff tests fast; production defaults to [2000, 5000].
+  retryBackoffMs: [0, 0],
 };
 
 function createWorkflowFunction(): WorkflowFunction {
@@ -370,9 +372,11 @@ describe("code review workflow delegation", () => {
       selectedRuntimeAgent: "full",
     }, runs) as Array<Record<string, unknown>>;
 
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(8);
     expect(calls[0]).toHaveLength(7);
-    expect(calls[1]?.map(({ key }) => key)).toEqual([
+    // Sequential retries: one lens per runs.all call so a 429 burst cannot repeat.
+    expect(calls.slice(1).map((tasks) => tasks.length)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    expect(calls.slice(1).map(([task]) => task?.key)).toEqual([
       "code-reviewer-retry-1",
       "code-simplifier-retry-1",
       "comment-analyzer-retry-1",
@@ -410,8 +414,11 @@ describe("code review workflow delegation", () => {
       selectedRuntimeAgent: "full",
     }, runs) as Array<Record<string, unknown>>;
 
-    expect(calls).toHaveLength(2);
-    expect(calls[1]?.map(({ key }) => key)).toEqual([`${unavailableKey}-retry-1`]);
+    expect(calls).toHaveLength(3);
+    expect(calls.slice(1).map((tasks) => tasks.map(({ key }) => key))).toEqual([
+      [`${unavailableKey}-retry-1`],
+      [`${unavailableKey}-retry-2`],
+    ]);
     expect(result).toHaveLength(7);
     expect(result.find((receipt) => receipt.key === unavailableKey)).toMatchObject({
       key: unavailableKey,
@@ -446,7 +453,7 @@ describe("code review workflow delegation", () => {
       selectedRuntimeAgent: "full",
     }, runs) as Array<Record<string, unknown>>;
 
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(result).toHaveLength(7);
     expect(result.find((receipt) => receipt.key === missingKey)).toMatchObject({
       key: missingKey,
@@ -479,7 +486,7 @@ describe("code review workflow delegation", () => {
       selectedRuntimeAgent: "full",
     }, runs) as Array<Record<string, unknown>>;
 
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(result).toHaveLength(7);
     expect(result.find((receipt) => receipt.key === missingKey)).toMatchObject({
       key: missingKey,
@@ -798,10 +805,13 @@ describe("code review workflow delegation", () => {
       selectedChecklistId: "full",
       selectedRuntimeAgent: "full",
     }, runs) as WorkflowResult[];
-    expect(calls).toHaveLength(2);
-    expect(calls[1]?.map(({ key }) => key).sort()).toEqual(["code-reviewer-retry-1", "code-simplifier-retry-1"]);
-    for (const retryTask of calls[1] ?? []) {
-      expect(retryTask.agent).toBe(duplicateRuntimeAgents["code-reviewer"]);
+    expect(calls).toHaveLength(3);
+    expect(calls.slice(1).map(([task]) => task?.key).sort()).toEqual([
+      "code-reviewer-retry-1",
+      "code-simplifier-retry-1",
+    ]);
+    for (const [retryTask] of calls.slice(1)) {
+      expect(retryTask?.agent).toBe(duplicateRuntimeAgents["code-reviewer"]);
     }
     expect(result).toHaveLength(7);
     for (const key of failedKeys) {
