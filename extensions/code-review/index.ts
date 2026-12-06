@@ -1018,6 +1018,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     label: "Review todo",
     defaultActive: false,
     description: "Update the persistent code-review checklist. Use { action: \"list\" } to show it; use start, complete, or skip with one checklist id; use block with an id and diagnostic detail.",
+    promptSnippet: "Update or list the active code-review checklist (list, start, complete, skip, block)",
     parameters: REVIEW_TODO_PARAMS,
     executionMode: "sequential",
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -1026,6 +1027,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         return {
           content: [{ type: "text", text: "No code review checklist is active." }],
           details: { error: "review checklist is not active" },
+          isError: true,
         };
       }
 
@@ -1034,6 +1036,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         return {
           content: [{ type: "text", text: result.message }],
           details: { state: result.state, error: result.error },
+          isError: true,
         };
       }
       if (params.action === "list") {
@@ -1055,6 +1058,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           return {
             content: [{ type: "text", text: message }],
             details: { state, error: message },
+            isError: true,
           };
         }
       }
