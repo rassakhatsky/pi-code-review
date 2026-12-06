@@ -326,7 +326,7 @@ export async function runReviewFixMode(
   }
   let reportToFix = lastReport;
   let partialSelection = false;
-  if (effectiveSelection === "select" && ctx.hasUI) {
+  if (effectiveSelection === "select" && ctx.mode === "tui") {
     const entries = parseFixFindingEntries(lastReport);
     if (entries.length === 0) {
       ctx.ui.notify("Could not parse individual findings for selection; applying all findings from the report.", "warning");

@@ -116,7 +116,7 @@ describe("createFixSelectionComponent", () => {
     comp.handleInput("\r");
     expect(resolved).toBeDefined();
     expect(resolved).toHaveLength(1);
-    expect((resolved as unknown as ReviewFixFindingEntry[])[0]?.index).toBe(1);
+    expect((resolved as unknown as ReviewFixFindingEntry[])[0]?.label).toBe("todo (blocking): Return typed error on invalid JSON");
   });
 
   test("cancels on Escape and returns undefined", () => {
@@ -130,6 +130,69 @@ describe("createFixSelectionComponent", () => {
     );
     comp.handleInput("\x1b");
     expect(resolved).toBeUndefined();
+  });
+
+  test("uses injected keybindings for Kitty protocol Esc, arrows, and confirm", () => {
+    const entries = parseFixFindingEntries(SAMPLE_REPORT);
+    const keybindings = {
+      matches(data: string, action: string): boolean {
+        if (action === "tui.select.cancel") return data === "\x1b[27u";
+        if (action === "tui.select.down") return data === "\x1bOB";
+        if (action === "tui.select.up") return data === "\x1bOA";
+        if (action === "tui.select.confirm") return data === "\x1b[13u";
+        return false;
+      },
+    };
+    let resolved: ReviewFixFindingEntry[] | undefined = entries;
+    const cancelComp = createFixSelectionComponent(
+      entries,
+      {},
+      { requestRender: () => {} },
+      (result) => { resolved = result; },
+      keybindings,
+    );
+    cancelComp.handleInput("\x1b[27u");
+    expect(resolved).toBeUndefined();
+
+    let picked: ReviewFixFindingEntry[] | undefined;
+    const pickComp = createFixSelectionComponent(
+      entries,
+      {},
+      { requestRender: () => {} },
+      (result) => { picked = result; },
+      keybindings,
+    );
+    pickComp.handleInput(" ");
+    pickComp.handleInput("\x1bOB");
+    pickComp.handleInput("\x1b[13u");
+    expect(picked).toHaveLength(2);
+    expect(picked?.[0]?.label).toBe("todo (blocking): Return typed error on invalid JSON");
+  });
+
+  test("windows long finding lists to 10 rows around the cursor with a position indicator", () => {
+    const entries: ReviewFixFindingEntry[] = Array.from({ length: 25 }, (_, i) => ({
+      label: `Finding ${i + 1}`,
+      block: `- Finding ${i + 1}`,
+    }));
+    const comp = createFixSelectionComponent(
+      entries,
+      {},
+      { requestRender: () => {} },
+      () => {},
+    );
+    const topLines = comp.render(80);
+    // Header + help + blank + 10 rows + position indicator = 14 lines
+    expect(topLines).toHaveLength(14);
+    expect(topLines[3]).toContain("❯ [x] Finding 1");
+    expect(topLines[12]).toContain("  [x] Finding 10");
+    expect(topLines[13]).toContain("(1/25)");
+
+    // Move down 12 times to index 12 (Finding 13) -> window shifts around cursor.
+    for (let i = 0; i < 12; i += 1) comp.handleInput("j");
+    const midLines = comp.render(80);
+    expect(midLines).toHaveLength(14);
+    expect(midLines.some((line) => line.includes("❯ [x] Finding 13"))).toBe(true);
+    expect(midLines[13]).toContain("(13/25)");
   });
 });
 
@@ -148,6 +211,7 @@ describe("runReviewFixMode interactive selection", () => {
     let selectCalls = 0;
     const ctx = {
       cwd: repoRoot,
+      mode: "tui",
       hasUI: true,
       sessionManager: {
         getBranch: () => [
@@ -199,6 +263,7 @@ describe("runReviewFixMode interactive selection", () => {
     const pi = { sendUserMessage: (msg: string) => { dispatched.push(msg); } } as unknown as ExtensionAPI;
     const ctx = {
       cwd: repoRoot,
+      mode: "tui",
       hasUI: true,
       sessionManager: {
         getBranch: () => [
@@ -248,6 +313,7 @@ describe("runReviewFixMode interactive selection", () => {
     const pi = { sendUserMessage: () => { dispatched += 1; } } as unknown as ExtensionAPI;
     const ctx = {
       cwd: repoRoot,
+      mode: "tui",
       hasUI: true,
       sessionManager: {
         getBranch: () => [
@@ -284,6 +350,7 @@ describe("runReviewFixMode interactive selection", () => {
     const pi = { sendUserMessage: (msg: string) => { dispatched.push(msg); } } as unknown as ExtensionAPI;
     const ctx = {
       cwd: repoRoot,
+      mode: "tui",
       hasUI: true,
       sessionManager: {
         getBranch: () => [
@@ -314,6 +381,45 @@ describe("runReviewFixMode interactive selection", () => {
     })).toBe(true);
     expect(customCalls).toBe(0);
     expect(dispatched).toHaveLength(2);
+    rmSync(repoRoot, { recursive: true, force: true });
+  });
+
+  test("applies all findings without prompting in RPC mode even when hasUI is true and custom returns undefined", async () => {
+    const { repoRoot, headSha, mainSha } = makeGitRepo();
+    const state = makeCompletedState(repoRoot, headSha, mainSha, 3);
+    const dispatched: string[] = [];
+    let customCalls = 0;
+    const pi = { sendUserMessage: (msg: string) => { dispatched.push(msg); } } as unknown as ExtensionAPI;
+    const ctx = {
+      cwd: repoRoot,
+      mode: "rpc",
+      hasUI: true,
+      sessionManager: {
+        getBranch: () => [
+          { type: "message", message: { role: "assistant", content: SAMPLE_REPORT } },
+          { type: "custom", customType: REVIEW_TODO_ENTRY, data: state },
+        ],
+      },
+      ui: {
+        notify: () => {},
+        select: async () => "Leave fixes unstaged",
+        custom: async () => {
+          customCalls += 1;
+          return undefined;
+        },
+      },
+    } as unknown as ExtensionContext;
+
+    const ok = await runReviewFixMode(pi, ctx, state, undefined, {
+      env: {},
+      fileResolution: { kind: "absent" },
+      tracking: trusted,
+    });
+    expect(ok).toBe(true);
+    expect(customCalls).toBe(0);
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toContain("Guard against empty input in parser");
+    expect(dispatched[0]).toContain("Return typed error on invalid JSON");
     rmSync(repoRoot, { recursive: true, force: true });
   });
 });

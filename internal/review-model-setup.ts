@@ -236,7 +236,7 @@ async function promptForReviewThinking(
 export function formatReviewFixSummary(
   landing: ReviewFixLanding,
   autoFix: boolean,
-  selection: ReviewFixSelection = "select",
+  selection: ReviewFixSelection,
 ): string {
   return `${landing} / auto-fix ${autoFix ? "on" : "off"} / selection ${selection}`;
 }
