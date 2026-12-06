@@ -35,9 +35,13 @@ export type ReviewTierFileSettings = {
 export const REVIEW_FIX_LANDINGS = ["unstaged", "per-fix-commit"] as const;
 export type ReviewFixLanding = (typeof REVIEW_FIX_LANDINGS)[number];
 
+export const REVIEW_FIX_SELECTIONS = ["select", "all"] as const;
+export type ReviewFixSelection = (typeof REVIEW_FIX_SELECTIONS)[number];
+
 export type ReviewFixSettings = {
   landing?: ReviewFixLanding;
   autoFix?: boolean;
+  selection?: ReviewFixSelection;
 };
 
 export type ReviewSettingsFile = {
@@ -127,6 +131,14 @@ export function normalizeReviewFixLanding(value: unknown): ReviewFixLanding | un
     : undefined;
 }
 
+export function normalizeReviewFixSelection(value: unknown): ReviewFixSelection | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return (REVIEW_FIX_SELECTIONS as readonly string[]).includes(trimmed)
+    ? trimmed as ReviewFixSelection
+    : undefined;
+}
+
 export function normalizeReviewFixSettings(value: unknown): ReviewFixSettings | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
@@ -134,6 +146,8 @@ export function normalizeReviewFixSettings(value: unknown): ReviewFixSettings | 
   const landing = normalizeReviewFixLanding(record.landing);
   if (landing) settings.landing = landing;
   if (typeof record.autoFix === "boolean") settings.autoFix = record.autoFix;
+  const selection = normalizeReviewFixSelection(record.selection);
+  if (selection) settings.selection = selection;
   // Empty fix normalizes to {} but resolves as absent (safe defaults);
   // unlike tiers it does not suppress prompts, only keeps status ok.
   return settings;
@@ -209,6 +223,7 @@ export function resolveReviewFixSettings(
 
 export const REVIEW_FIX_LANDING_ENV = "PI_REVIEW_FIX_LANDING";
 export const REVIEW_FIX_AUTO_ENV = "PI_REVIEW_FIX_AUTO";
+export const REVIEW_FIX_SELECTION_ENV = "PI_REVIEW_FIX_SELECTION";
 
 export function normalizeReviewFixLandingEnv(value: string | undefined): ReviewFixLanding | undefined {
   return normalizeReviewFixLanding(value?.trim().toLowerCase());
@@ -219,6 +234,10 @@ export function normalizeReviewFixAutoEnv(value: string | undefined): boolean | 
   if (normalized === "1") return true;
   if (normalized === "0") return false;
   return undefined;
+}
+
+export function normalizeReviewFixSelectionEnv(value: string | undefined): ReviewFixSelection | undefined {
+  return normalizeReviewFixSelection(value?.trim().toLowerCase());
 }
 
 export function collectInvalidReviewFixEnvWarnings(
@@ -233,6 +252,10 @@ export function collectInvalidReviewFixEnvWarnings(
   if (rawAuto?.trim() && normalizeReviewFixAutoEnv(rawAuto) === undefined) {
     warnings.push(`Ignoring invalid ${REVIEW_FIX_AUTO_ENV}="${rawAuto.trim()}" (expected "0" or "1").`);
   }
+  const rawSelection = env[REVIEW_FIX_SELECTION_ENV];
+  if (rawSelection?.trim() && normalizeReviewFixSelectionEnv(rawSelection) === undefined) {
+    warnings.push(`Ignoring invalid ${REVIEW_FIX_SELECTION_ENV}="${rawSelection.trim()}" (expected "select" or "all").`);
+  }
   return warnings;
 }
 
@@ -240,6 +263,7 @@ export type ReviewFixDefaults = {
   landing: ReviewFixLanding;
   landingConfigured: boolean;
   autoFix: boolean;
+  selection: ReviewFixSelection;
 };
 
 export function resolveReviewFixDefaults(
@@ -249,19 +273,22 @@ export function resolveReviewFixDefaults(
 ): ReviewFixDefaults {
   const envLanding = normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]);
   const envAuto = normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]);
+  const envSelection = normalizeReviewFixSelectionEnv(env[REVIEW_FIX_SELECTION_ENV]);
   const fileFix = resolveReviewFixSettings(file, tracking);
   const landing = envLanding ?? fileFix?.landing ?? "unstaged";
   const autoFix = envAuto ?? fileFix?.autoFix ?? false;
+  const selection = envSelection ?? fileFix?.selection ?? "select";
   return {
     landing,
     landingConfigured: envLanding !== undefined || fileFix?.landing !== undefined,
     autoFix,
+    selection,
   };
 }
 
-// Per-key provenance for the two fix answers. A single label cannot
+// Per-key provenance for the fix answers. A single label cannot
 // represent env-pinned landing with a file-backed auto-fix, so mixed origins
-// report as "mixed" instead of claiming one source for both.
+// report as "mixed" instead of claiming one source for all.
 export type ReviewFixSource = "environment" | "repo" | "session" | "mixed";
 
 export function reviewFixSource(
@@ -273,6 +300,7 @@ export function reviewFixSource(
   const sources = [
     normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]) !== undefined ? "environment" : fileFix?.landing !== undefined ? "repo" : "session",
     normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]) !== undefined ? "environment" : fileFix?.autoFix !== undefined ? "repo" : "session",
+    normalizeReviewFixSelectionEnv(env[REVIEW_FIX_SELECTION_ENV]) !== undefined ? "environment" : fileFix?.selection !== undefined ? "repo" : "session",
   ] as const;
   if (sources.every((source) => source === "environment")) return "environment";
   if (sources.every((source) => source === "repo")) return "repo";
@@ -283,10 +311,12 @@ export function reviewFixSource(
 export function reviewFixEnvCoverage(env: Readonly<Record<string, string | undefined>>): {
   landing: boolean;
   auto: boolean;
+  selection: boolean;
 } {
   return {
     landing: normalizeReviewFixLandingEnv(env[REVIEW_FIX_LANDING_ENV]) !== undefined,
     auto: normalizeReviewFixAutoEnv(env[REVIEW_FIX_AUTO_ENV]) !== undefined,
+    selection: normalizeReviewFixSelectionEnv(env[REVIEW_FIX_SELECTION_ENV]) !== undefined,
   };
 }
 
@@ -389,8 +419,9 @@ export function findInvalidReviewFixFields(fixValue: unknown): string[] {
   const invalid: string[] = [];
   if ("autoFix" in record && typeof record.autoFix !== "boolean") invalid.push("autoFix");
   if ("landing" in record && normalizeReviewFixLanding(record.landing) === undefined) invalid.push("landing");
+  if ("selection" in record && normalizeReviewFixSelection(record.selection) === undefined) invalid.push("selection");
   for (const key of Object.keys(record)) {
-    if (key !== "autoFix" && key !== "landing") invalid.push(key);
+    if (key !== "autoFix" && key !== "landing" && key !== "selection") invalid.push(key);
   }
   return invalid;
 }

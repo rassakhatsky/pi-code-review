@@ -87,6 +87,7 @@ describe("review command args", () => {
       configReview: true,
       loopReview: false,
       fixLanding: undefined,
+      fixAll: false,
       noAutoFix: false,
       prNumber: undefined,
       mode: "full",
@@ -94,7 +95,7 @@ describe("review command args", () => {
     });
     expect(parseReviewCommandArgs("")).toEqual(expect.objectContaining({ kind: "run", configReview: false }));
     expect(parseReviewCommandArgs("--fix --config")).toMatchObject({ kind: "error" });
-    for (const args of ["--config --quick", "--config --deep", "--config --full", "--config --nits", "--config --reviewer", "--config --fix", "--config --only code-reviewer", "--config --pr 123"]) {
+    for (const args of ["--config --quick", "--config --deep", "--config --full", "--config --nits", "--config --reviewer", "--config --fix", "--config --all", "--config --only code-reviewer", "--config --pr 123"]) {
       const parsed = parseReviewCommandArgs(args);
       expect(parsed.kind).toBe("error");
       if (parsed.kind === "error") expect(parsed.message).toContain("--config");
@@ -147,6 +148,21 @@ describe("review command args", () => {
     expect(parseReviewCommandArgs("--help --only bogus").kind).toBe("error");
   });
 
+  test("parses --all only with --fix", () => {
+    expect(parseReviewCommandArgs("--fix --all")).toEqual(
+      expect.objectContaining({ kind: "run", fixReview: true, fixAll: true }),
+    );
+    expect(parseReviewCommandArgs("--fix --all --commit")).toEqual(
+      expect.objectContaining({ kind: "run", fixReview: true, fixAll: true, fixLanding: "per-fix-commit" }),
+    );
+    const alone = parseReviewCommandArgs("--all");
+    expect(alone.kind).toBe("error");
+    if (alone.kind === "error") expect(alone.message).toContain("--fix");
+    const withLoop = parseReviewCommandArgs("--loop --all");
+    expect(withLoop.kind).toBe("error");
+    if (withLoop.kind === "error") expect(withLoop.message).toContain("--fix");
+  });
+
   test("keeps the help table in sync with the accepted flags", () => {
     const error = parseReviewCommandArgs("--bogus");
     if (error.kind !== "error") throw new Error("expected an unknown-flag error");
@@ -155,7 +171,7 @@ describe("review command args", () => {
       expect(error.message).toContain(flag);
       // And every tabled flag parses: --only/--pr need their values,
       // fix-scoped overrides need --fix (except --no-auto-fix).
-      const probe = flag === "--only <agent>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag === "--commit" || flag === "--leave-unstaged" ? `--fix ${flag}` : flag;
+      const probe = flag === "--only <agent>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag === "--commit" || flag === "--leave-unstaged" || flag === "--all" ? `--fix ${flag}` : flag;
       expect(parseReviewCommandArgs(probe).kind).not.toBe("error");
     }
   });

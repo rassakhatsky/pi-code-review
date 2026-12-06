@@ -16,6 +16,7 @@ export const REVIEW_COMMAND_OPTIONS = [
   { flag: "--pr <n>", help: "Add PR #n title/body as author-intent context (uses gh)" },
   { flag: "--loop", help: "Review, auto-fix, and re-review until clean (max 3 rounds)" },
   { flag: "--fix", help: "Apply fixes from the last completed review; run alone" },
+  { flag: "--all", help: "Apply all findings without the selection menu (only with --fix)" },
   { flag: "--commit", help: "Commit each fix as you go (only with --fix)" },
   { flag: "--leave-unstaged", help: "Leave fixes unstaged (only with --fix)" },
   { flag: "--no-auto-fix", help: "Skip auto-fix once (normal review runs; ignored with --fix)" },
@@ -55,6 +56,7 @@ export type ParsedReviewCommand =
     // One optional per fix axis (undefined = flag absent): a single value
     // per axis keeps mutually exclusive pairs unrepresentable in the type.
     fixLanding?: ReviewFixLanding;
+    fixAll: boolean;
     noAutoFix: boolean;
     prNumber?: number;
     mode: ReviewTodoMode;
@@ -76,6 +78,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   let loopReview = false;
   let commitPerFix = false;
   let leaveUnstaged = false;
+  let fixAll = false;
   let noAutoFix = false;
   let prNumber: number | undefined;
   let onlyAgent: ReviewAgentName | undefined;
@@ -109,6 +112,10 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     }
     if (token === "--fix") {
       fixReview = true;
+      continue;
+    }
+    if (token === "--all") {
+      fixAll = true;
       continue;
     }
     if (token === "--commit") {
@@ -228,18 +235,24 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --config, --only <agent>, or --pr <n>; run it alone after a completed or incomplete review with a published report.",
     };
   }
-  if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgent !== undefined || prNumber !== undefined || fixLanding !== undefined || noAutoFix)) {
+  if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgent !== undefined || prNumber !== undefined || fixLanding !== undefined || fixAll || noAutoFix)) {
     return {
       kind: "error",
-      message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --commit, --leave-unstaged, --no-auto-fix, --only <agent>, or --pr <n>; run it alone to show the current configuration and re-run setup.",
+      message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --all, --commit, --leave-unstaged, --no-auto-fix, --only <agent>, or --pr <n>; run it alone to show the current configuration and re-run setup.",
     };
   }
-  // Fix landing overrides require --fix; --no-auto-fix also skips auto-fix
+  // Fix overrides require --fix; --no-auto-fix also skips auto-fix
   // once on a normal review run.
   if (fixLanding !== undefined && !fixReview) {
     return {
       kind: "error",
       message: "/code-review --commit and --leave-unstaged can only be used with --fix; run /code-review --fix with one landing override.",
+    };
+  }
+  if (fixAll && !fixReview) {
+    return {
+      kind: "error",
+      message: "/code-review --all can only be used with --fix; run /code-review --fix --all.",
     };
   }
   if (quickReview && deepReview) {
@@ -282,5 +295,5 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     mode = "single";
     agent = "code-reviewer";
   }
-  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, noAutoFix, prNumber, mode, agent };
+  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, mode, agent };
 }

@@ -42,6 +42,65 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.sentMessages[0]).toContain("close the file handle in a.txt");
   });
 
+  test("/code-review --fix --all suppresses the TUI selection menu", async () => {
+    const { repoRoot } = createReviewRepository();
+    branchScopeFiles(repoRoot);
+    const completed = completedScopeState(repoRoot, 2);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "## Findings (2)\n- **issue (blocking):** close the file handle in a.txt\n- **suggestion (non-blocking):** rename for clarity",
+    ]);
+    let customCalls = 0;
+    (context as unknown as { mode: string; hasUI: boolean }).mode = "tui";
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    context.ui.select = async () => "Leave fixes unstaged";
+    (context.ui as unknown as { custom: () => Promise<undefined> }).custom = async () => {
+      customCalls += 1;
+      return undefined;
+    };
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    expect(command).toBeDefined();
+    await command?.handler("--fix --all", context);
+
+    expect(customCalls).toBe(0);
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("close the file handle in a.txt");
+    expect(harness.sentMessages[0]).toContain("rename for clarity");
+  });
+
+  test("/code-review --fix opens the TUI selection menu by default", async () => {
+    const { repoRoot } = createReviewRepository();
+    branchScopeFiles(repoRoot);
+    const completed = completedScopeState(repoRoot, 2);
+    const harness = createExtensionHarness(completed);
+    const context = createReviewContext(repoRoot, harness, completed, undefined, [
+      "## Findings (2)\n- **issue (blocking):** close the file handle in a.txt\n- **suggestion (non-blocking):** rename for clarity",
+    ]);
+    let customCalls = 0;
+    (context as unknown as { mode: string; hasUI: boolean }).mode = "tui";
+    (context as unknown as { hasUI: boolean }).hasUI = true;
+    context.ui.select = async () => "Leave fixes unstaged";
+    (context.ui as unknown as { custom: (factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => { handleInput(d: string): void }) => Promise<unknown> }).custom = async (factory) => {
+      customCalls += 1;
+      return await new Promise((resolve) => {
+        const comp = factory({ requestRender: () => {} }, {}, {}, resolve);
+        comp.handleInput("\r");
+      });
+    };
+    await harness.lifecycle.get("session_start")?.(undefined, context);
+
+    const command = harness.commands.get("code-review");
+    expect(command).toBeDefined();
+    await command?.handler("--fix", context);
+
+    expect(customCalls).toBe(1);
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.sentMessages[0]).toContain("close the file handle in a.txt");
+    expect(harness.sentMessages[0]).toContain("rename for clarity");
+  });
+
   test("/code-review --fix refuses when HEAD moved since the review", async () => {
     const { repoRoot } = createReviewRepository();
     const mainSha = runGit(repoRoot, "rev-parse", "main");

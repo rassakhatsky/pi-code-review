@@ -131,10 +131,11 @@ Every validated comment — blocking `issue`/`todo` and non-blocking `issue`/`to
 
 `--fix` applies each validated fix from the last completed or incomplete review with a published report (every entry under `Findings` — blocking first, then non-blocking, plus the concrete fix directions) to the working tree and verifies without `review_diff` (targeted checks such as `bun run typecheck` when available). When committing, it commits each Finding as it fixes it (finding subject as message, a shared hunk grouped under the blocking finding's subject, unrelated edits left unstaged), re-runs targeted checks after each per-Finding commit so every commit is green on its own, and reports each SHA and message. It runs alone after a completed or incomplete review and cannot be combined with review flags (`--quick`, `--deep`, `--full`, `--nits`, `--reviewer`, `--config`, `--only`, `--pr`), and stops with a no-findings message when the report lists none. A review counts as complete for `--fix` when the model closes the `report` checklist row or when its final message is the structured report, so a missed checklist update does not block `--fix`. `--fix` re-derives the findings count from that report text and ignores a mismatched checklist count. Reviews that ended `incomplete` with truncated `review_diff` coverage are refused; rerun `/code-review` with full coverage first. Unstaged fixes run with `git commit` blocked for the fix turn, so the fixer cannot commit unexpectedly; per-fix-commit runs allow commits.
 
-Fix answers are remembered per repo so repeat runs stop asking. The first unconfigured `--fix` asks how fixes should land (`Leave fixes unstaged` or `Commit each fix as you go`); `/code-review --config` Update saves landing and auto-fix to `.pi/code-review-settings.json` so the next `--fix` asks nothing. Missing keys follow safe defaults: unstaged, no auto-fix. One-shot overrides do not change the saved file: `--commit` / `--leave-unstaged` pick a landing once and `--no-auto-fix` skips auto-fix once on a normal review run (ignored with `--fix`). `--commit` and `--leave-unstaged` are mutually exclusive and require `--fix`.
+Fix answers are remembered per repo so repeat runs stop asking. By default, manual `/code-review --fix` opens an interactive multi-select checklist (all findings pre-checked: arrows to move, `Space` to toggle, `a` for all/none, `Enter` to apply, `Esc` to cancel) before asking how fixes should land (`Leave fixes unstaged` or `Commit each fix as you go`); `--loop` and `autoFix` always apply all findings without prompting. `/code-review --config` Update saves landing, auto-fix, and finding selection (`select` or `all`) to `.pi/code-review-settings.json` so you can opt into always applying all findings. Missing keys follow safe defaults: unstaged, no auto-fix, interactive selection. One-shot overrides do not change the saved file: `--all` skips the selection menu once (only with `--fix`), `--commit` / `--leave-unstaged` pick a landing once (only with `--fix`, mutually exclusive), and `--no-auto-fix` skips auto-fix once on a normal review run (ignored with `--fix`).
 
 ```text
 /code-review --fix
+/code-review --fix --all
 /code-review --fix --commit
 /code-review --fix --leave-unstaged
 ```
@@ -160,7 +161,7 @@ Re-runs on an unchanged committed diff are skipped: if a completed full review a
 
 ### Reviewer model and thinking level
 
-First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (including `--only`) prompts for that tier's model (from the same catalogue `/models` shows) and thinking level, saves both to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`, same as the feedback log), and never asks again. The thinking choices are filtered by the chosen model: each model supports different levels, and non-reasoning models offer `off` only. Delete that file to get prompted again. Cancelling the prompt runs the review on the session model and thinking level instead and asks again next time. There is no per-run model override flag; `/code-review --config` prints the current model and fix configuration and offers Keep / Update / Reset-to-inherit (deleting the file so model keys follow the session and fix keys fall back to safe defaults) without starting a review. Update re-prompts unpinned tiers plus unpinned fix landing and auto-fix; pinned keys are skipped and the untouched section is preserved; Reset deletes the file so models follow the session again and fix answers fall back to safe defaults.
+First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (including `--only`) prompts for that tier's model (from the same catalogue `/models` shows) and thinking level, saves both to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`, same as the feedback log), and never asks again. The thinking choices are filtered by the chosen model: each model supports different levels, and non-reasoning models offer `off` only. Delete that file to get prompted again. Cancelling the prompt runs the review on the session model and thinking level instead and asks again next time. There is no per-run model override flag; `/code-review --config` prints the current model and fix configuration and offers Keep / Update / Reset-to-inherit (deleting the file so model keys follow the session and fix keys fall back to safe defaults) without starting a review. Update re-prompts unpinned tiers plus unpinned fix landing, auto-fix, and finding selection; pinned keys are skipped and the untouched section is preserved; Reset deletes the file so models follow the session again and fix answers fall back to safe defaults.
 
 Every run prints one line saying what the reviewers use and where it came from, for example `Review models (.pi/code-review-settings.json): reviewer inherit / xhigh, light inherit / low.`
 
@@ -174,18 +175,20 @@ The seven lenses are split into two tiers, so you can spend a strong model on bu
 
 Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the repo file, then the current session's model or thinking level. Model defaults to `inherit` (the session model). The repo file is local-only: it is kept out of git, so never commit it — a tracked copy's saved model pin is ignored with a warning (only thinking still applies), but committing it still leaks thinking levels to anyone who reviews that branch. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
 
-Fix defaults use the same local-only file under a `fix` key (`landing`, `autoFix`). Precedence is env, then the repo file, then safe defaults (unstaged, no auto-fix). A tracked copy's saved fix defaults are ignored with a warning, same as model pins — untrack the file to use local fix defaults. Headless runs never prompt and use env, then file, then safe defaults.
+Fix defaults use the same local-only file under a `fix` key (`landing`, `autoFix`, `selection`). Precedence is env, then the repo file, then safe defaults (unstaged, no auto-fix, interactive selection). A tracked copy's saved fix defaults are ignored with a warning, same as model pins — untrack the file to use local fix defaults. Headless runs never prompt and use env, then file, then safe defaults.
 
 | Fix key | Env variable | Values |
 |---|---|---|
 | Landing | `PI_REVIEW_FIX_LANDING` | `unstaged` / `per-fix-commit` |
 | Auto-fix | `PI_REVIEW_FIX_AUTO` | `0` / `1` |
+| Selection | `PI_REVIEW_FIX_SELECTION` | `select` / `all` |
 
 Invalid env values are ignored with a warning and fall through to the file, then defaults.
 
 ```bash
 export PI_REVIEW_FIX_LANDING="per-fix-commit"
 export PI_REVIEW_FIX_AUTO="1"
+export PI_REVIEW_FIX_SELECTION="all"
 ```
 
 ```bash

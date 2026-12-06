@@ -1652,7 +1652,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         try {
           autoFixDispatched = await runReviewFixMode(pi, ctx, completedState, (unstaged) => {
             lifecycle.reviewFixCommitBlockActive = unstaged;
-          }, autoOverrides);
+          }, { ...autoOverrides, cli: { ...autoOverrides?.cli, selection: "all" } });
         } catch (error) {
           ctx.ui.notify(`Auto-fix failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
         }
@@ -1855,7 +1855,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, noAutoFix, prNumber, mode, agent } = parsed;
+        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, mode, agent } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1910,10 +1910,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         disarmReviewLoop(lifecycle);
 
         if (fixReview) {
-          // A CLI landing override wins once over env/file and is not persisted.
+          // CLI overrides win once over env/file and are not persisted.
+          const cliOverrides = fixLanding !== undefined || fixAll
+            ? { cli: { ...(fixLanding !== undefined ? { landing: fixLanding } : {}), ...(fixAll ? { selection: "all" as const } : {}) } }
+            : undefined;
           await runReviewFixMode(pi, ctx, lifecycle.reviewTodoState, (unstaged) => {
             lifecycle.reviewFixCommitBlockActive = unstaged;
-          }, fixLanding !== undefined ? { cli: { landing: fixLanding } } : undefined);
+          }, cliOverrides);
           return;
         }
 
