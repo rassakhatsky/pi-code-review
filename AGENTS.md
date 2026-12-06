@@ -57,6 +57,7 @@ bun run pack-check
 
 - **Multi-step flow**: Never write a plan as a single monolithic piece. Break every plan into an ordered sequence of self-contained, independently verifiable steps.
 - **Commit per step**: Each step in a plan must leave the repository green (`bun run typecheck`, `bun run lint`, and relevant tests passing) and end with its own git commit.
+- **Todo-list format**: Format plan tasks, verification commands, and commits as markdown checkboxes (`- [ ]`) so an implementor can track progress and resume cleanly after a restart.
 
 ## Gotchas & Quirks
 
