@@ -496,6 +496,213 @@ describe("code review workflow delegation", () => {
     });
   });
 
+  test("runs retries sequentially with concurrency 1", async () => {
+    const failedKeys = ["code-reviewer", "comment-analyzer", "scale-lean-reviewer"];
+    const calls: WorkflowTask[][] = [];
+    let initialFanout = true;
+    let inFlight = 0;
+    let maxRetryConcurrency = 0;
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (initialFanout) {
+          initialFanout = false;
+          return tasks.map(({ key }) => failedKeys.includes(key)
+            ? { key, ok: false, state: "failed", error: "429 concurrency limit" }
+            : { key, ok: true, state: "completed", output: `output:${key}` });
+        }
+        inFlight += 1;
+        maxRetryConcurrency = Math.max(maxRetryConcurrency, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        inFlight -= 1;
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as WorkflowResult[];
+
+    expect(calls).toHaveLength(1 + failedKeys.length);
+    expect(calls.slice(1).every((tasks) => tasks.length === 1)).toBe(true);
+    expect(maxRetryConcurrency).toBe(1);
+    expect(result).toHaveLength(7);
+    expect(result.every((receipt) => receipt.ok === true)).toBe(true);
+  });
+
+  test("retries only still-failed lenses in the second round", async () => {
+    const earlyKey = "code-reviewer";
+    const lateKey = "comment-analyzer";
+    const calls: WorkflowTask[][] = [];
+    let initialFanout = true;
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (initialFanout) {
+          initialFanout = false;
+          return tasks.map(({ key }) => key === earlyKey || key === lateKey
+            ? { key, ok: false, state: "failed", error: "rate limited" }
+            : { key, ok: true, state: "completed", output: `output:${key}` });
+        }
+        return tasks.map(({ key }) => key === `${lateKey}-retry-1`
+          ? { key, ok: false, state: "failed", error: "rate limited" }
+          : { key, ok: true, state: "completed", output: `output:${key}` });
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as WorkflowResult[];
+
+    expect(calls.slice(1).map(([task]) => task?.key)).toEqual([
+      `${earlyKey}-retry-1`,
+      `${lateKey}-retry-1`,
+      `${lateKey}-retry-2`,
+    ]);
+    expect(result).toHaveLength(7);
+    expect(result.find((receipt) => receipt.key === earlyKey)?.output).toBe(`output:${earlyKey}-retry-1`);
+    expect(result.find((receipt) => receipt.key === lateKey)?.output).toBe(`output:${lateKey}-retry-2`);
+  });
+
+  test("exhausted retries preserve successful lenses and the failed receipt", async () => {
+    const failedKey = "silent-failure-hunter";
+    const calls: WorkflowTask[][] = [];
+    let initialFanout = true;
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (initialFanout) {
+          initialFanout = false;
+          return tasks.map(({ key }) => key === failedKey
+            ? { key, ok: false, state: "failed", error: "initial rate limit" }
+            : { key, ok: true, state: "completed", output: `output:${key}` });
+        }
+        return tasks.map(({ key }) => ({ key, ok: false, state: "failed", error: `rate limited (${key})` }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as WorkflowResult[];
+
+    expect(calls.slice(1).map(([task]) => task?.key)).toEqual([
+      `${failedKey}-retry-1`,
+      `${failedKey}-retry-2`,
+    ]);
+    expect(result).toHaveLength(7);
+    expect(result.filter((receipt) => receipt.ok === true)).toHaveLength(6);
+    expect(result.find((receipt) => receipt.key === failedKey)).toMatchObject({
+      key: failedKey,
+      ok: false,
+      state: "failed",
+      error: `rate limited (${failedKey}-retry-2)`,
+    });
+  });
+
+  test("keeps a genuine receipt when one retry throws and still retries other lenses", async () => {
+    const throwingKey = "code-reviewer";
+    const recoveringKey = "comment-analyzer";
+    const calls: WorkflowTask[][] = [];
+    let initialFanout = true;
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (initialFanout) {
+          initialFanout = false;
+          return tasks.map(({ key }) => key === throwingKey || key === recoveringKey
+            ? { key, ok: false, state: "failed", error: `initial failure ${key}` }
+            : { key, ok: true, state: "completed", output: `output:${key}` });
+        }
+        if (tasks[0]?.key?.startsWith(throwingKey)) throw new Error("provider unavailable");
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as WorkflowResult[];
+
+    // Round 1: throwing lens throws, the other failed lens is still retried.
+    // Round 2: only the throwing lens is still failed, and its genuine
+    // first-attempt receipt survives the second throw.
+    expect(calls.slice(1).map(([task]) => task?.key)).toEqual([
+      `${throwingKey}-retry-1`,
+      `${recoveringKey}-retry-1`,
+      `${throwingKey}-retry-2`,
+    ]);
+    expect(result).toHaveLength(7);
+    expect(result.find((receipt) => receipt.key === throwingKey)).toMatchObject({
+      key: throwingKey,
+      ok: false,
+      state: "failed",
+      error: `initial failure ${throwingKey}`,
+    });
+    expect(result.find((receipt) => receipt.key === recoveringKey)?.output).toBe(`output:${recoveringKey}-retry-1`);
+  });
+
+  test("waits retryBackoffMs before each retry round and skips waits when all lenses succeed", async () => {
+    const failingKey = "comment-analyzer";
+    const calls: WorkflowTask[][] = [];
+    let initialFanout = true;
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (initialFanout) {
+          initialFanout = false;
+          return tasks.map(({ key }) => key === failingKey
+            ? { key, ok: false, state: "failed", error: "rate limited" }
+            : { key, ok: true, state: "completed", output: `output:${key}` });
+        }
+        return tasks.map(({ key }) => key === `${failingKey}-retry-1`
+          ? { key, ok: false, state: "failed", error: "rate limited" }
+          : { key, ok: true, state: "completed", output: `output:${key}` });
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+    const selectionArgs = {
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    };
+
+    const startedAt = Date.now();
+    await runWorkflow({ ...selectionArgs, retryBackoffMs: [10, 20] }, runs);
+    const elapsed = Date.now() - startedAt;
+
+    expect(calls).toHaveLength(3);
+    expect(elapsed).toBeGreaterThanOrEqual(25);
+
+    const noRetryCalls: WorkflowTask[][] = [];
+    const noRetryRuns: WorkflowRuns = {
+      all: async (tasks) => {
+        noRetryCalls.push(tasks);
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+      },
+    };
+    const noRetryStart = Date.now();
+    await runWorkflow({ ...selectionArgs, retryBackoffMs: [1000, 1000] }, noRetryRuns);
+
+    expect(noRetryCalls).toHaveLength(1);
+    expect(Date.now() - noRetryStart).toBeLessThan(500);
+  });
+
   test("preserves duplicate expected reviewer receipts", async () => {
     const duplicateKey = "comment-analyzer";
     const runs: WorkflowRuns = {
