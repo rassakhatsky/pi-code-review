@@ -18,7 +18,7 @@ import {
 
 const REPORT = "## Findings\n1. issue (blocking): fix the leak\n";
 
-async function runSettlement(repoRoot: string, settingsFix: { landing: ReviewFixLanding; autoFix: boolean }, args: string, report?: string) {
+async function runSettlement(repoRoot: string, settingsFix: { landing: ReviewFixLanding; autoFix: boolean }, args: string, report?: string, options?: { hasUI?: boolean; custom?: () => Promise<never> }) {
   writeReviewSettingsFile(repoRoot, { fix: settingsFix });
   const { createReviewTodoState, finalizeReviewTodoState } = await import("../internal/review-todos.ts");
   const dummyScope = { repoRoot, branch: "review-b", mainSha: "m", headSha: "h", changedFiles: ["b.txt"] } as never;
@@ -30,6 +30,11 @@ async function runSettlement(repoRoot: string, settingsFix: { landing: ReviewFix
   const activeState = harness.appendedStates.at(-1);
   if (!activeState) throw new Error("No active checklist was persisted.");
   const settleContext = createReviewContext(repoRoot, harness, activeState, () => true, report ? [report] : []);
+  if (options?.hasUI) {
+    (settleContext as unknown as { hasUI: boolean }).hasUI = true;
+    (settleContext.ui as unknown as { custom: () => Promise<never> }).custom = options.custom
+      ?? (async () => { throw new Error("autoFix must not prompt for finding selection"); });
+  }
   // Patch the branch to include the report before the latest todo, mirroring a published report.
   const branch = settleContext.sessionManager.getBranch();
   (settleContext as unknown as { sessionManager: { getBranch: () => unknown[] } }).sessionManager = {
@@ -52,6 +57,20 @@ describe("auto-fix settlement dispatch", () => {
     const { harness, sentBefore } = await runSettlement(repoRoot, { landing: "unstaged", autoFix: true }, "", REPORT);
     const dispatched = harness.sentMessages.slice(sentBefore);
     expect(dispatched.some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
+  });
+
+  test("autoFix applies all findings without opening the selection picker", async () => {
+    const { repoRoot } = createReviewRepository();
+    let customCalls = 0;
+    const { harness, sentBefore } = await runSettlement(repoRoot, { landing: "unstaged", autoFix: true }, "", REPORT, {
+      hasUI: true,
+      custom: async () => {
+        customCalls += 1;
+        throw new Error("autoFix must not prompt for finding selection");
+      },
+    });
+    expect(customCalls).toBe(0);
+    expect(harness.sentMessages.slice(sentBefore).some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
   });
 
   test("--no-auto-fix skips settlement fix", async () => {

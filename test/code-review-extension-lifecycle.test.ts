@@ -3331,7 +3331,7 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      const answers: Array<string | undefined> = ["inherit", "Follow session (/thinking)", "Leave fixes unstaged", "Off"];
+      const answers: Array<string | undefined> = ["inherit", "Follow session (/thinking)", "Leave fixes unstaged", "Off", "Select findings interactively"];
       context.ui.select = async () => answers.shift();
       context.ui.confirm = async () => true;
       const command = harness.commands.get("code-review");
@@ -3431,9 +3431,11 @@ describe("code review extension foreground lifecycle", () => {
     const savedFix = {
       PI_REVIEW_FIX_LANDING: process.env.PI_REVIEW_FIX_LANDING,
       PI_REVIEW_FIX_AUTO: process.env.PI_REVIEW_FIX_AUTO,
+      PI_REVIEW_FIX_SELECTION: process.env.PI_REVIEW_FIX_SELECTION,
     };
     process.env.PI_REVIEW_FIX_LANDING = "unstaged";
     process.env.PI_REVIEW_FIX_AUTO = "0";
+    process.env.PI_REVIEW_FIX_SELECTION = "all";
     try {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
@@ -3509,7 +3511,7 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       (context as unknown as { hasUI: boolean }).hasUI = true;
-      const answers: Array<string | undefined> = ["Update values", "inherit", "Follow session (/thinking)", "Leave fixes unstaged", "Off"];
+      const answers: Array<string | undefined> = ["Update values", "inherit", "Follow session (/thinking)", "Leave fixes unstaged", "Off", "Select findings interactively"];
       context.ui.select = async () => answers.shift();
       context.ui.confirm = async () => true;
       await harness.commands.get("code-review")!.handler("--config", context);
@@ -3519,7 +3521,7 @@ describe("code review extension foreground lifecycle", () => {
       expect(JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"))).toEqual({
         reviewer: {},
         light: {},
-        fix: { landing: "unstaged", autoFix: false },
+        fix: { landing: "unstaged", autoFix: false, selection: "select" },
       });
     } finally {
       restoreReviewEnv(saved);
@@ -3655,6 +3657,7 @@ describe("code review extension foreground lifecycle", () => {
       context.ui.select = async (title: string) => {
         if (title === "Review fix landing") return "Leave fixes unstaged";
         if (title === "Review auto-fix after review") return "Off";
+        if (title === "Review --fix finding selection") return "Select findings interactively";
         return "inherit";
       };
       context.ui.confirm = async () => false;
