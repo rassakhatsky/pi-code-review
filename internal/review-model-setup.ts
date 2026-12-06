@@ -627,8 +627,10 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   const where = source === "env" ? "environment" : source === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
   const fixDefaults = resolveReviewFixDefaults(process.env, file, tracking);
   const fixSource = reviewFixSource(process.env, file, tracking);
+  const fixCoverage = reviewFixEnvCoverage(process.env);
+  const fixEnvPinned = fixCoverage.landing || fixCoverage.auto || fixCoverage.selection;
   const fixWhere =
-    fixSource === "environment" ? "environment" : fixSource === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : fixSource === "mixed" ? "mixed sources (see pins below)" : "safe defaults";
+    fixSource === "environment" ? "environment" : fixSource === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : fixSource === "mixed" ? (fixEnvPinned ? "mixed sources (see pins below)" : "mixed sources") : "safe defaults";
   const lines = [
     `Review models (${where}): reviewer ${reviewer.model} / ${reviewer.thinking}, light ${light.model} / ${light.thinking}.`,
     `File: ${REVIEW_SETTINGS_RELATIVE_PATH} (${status.status}${status.status === "ok" ? `, reviewer ${file?.reviewer?.model ?? "inherit"} / ${file?.reviewer?.thinking ?? "follow-session"}, light ${file?.light?.model ?? "inherit"} / ${file?.light?.thinking ?? "follow-session"}` : ""}).`,
@@ -649,7 +651,6 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   if (envPinned.length > 0) {
     lines.push(`Env overrides file for: ${envPinned.join(", ")}. Unset PI_REVIEW_* to let the file apply.`);
   }
-  const fixCoverage = reviewFixEnvCoverage(process.env);
   const fixPinned: string[] = [];
   if (fixCoverage.landing) fixPinned.push("landing");
   if (fixCoverage.auto) fixPinned.push("auto-fix");
