@@ -16,6 +16,7 @@
   "files": [
     "extensions",
     "internal",
+    "CHANGELOG.md",
     "README.md",
     "LICENSE"
   ],
