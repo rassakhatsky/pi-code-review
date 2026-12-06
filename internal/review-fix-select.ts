@@ -155,6 +155,9 @@ export async function promptReviewFixSelection(
   entries: readonly ReviewFixFindingEntry[],
 ): Promise<ReviewFixFindingEntry[] | undefined> {
   if (ctx.mode !== "tui" || !ctx.hasUI || typeof ctx.ui.custom !== "function") {
+    if (ctx.mode === "tui") {
+      ctx.ui.notify("Finding selection unavailable; applying all findings from the report.", "warning");
+    }
     return [...entries];
   }
   return ctx.ui.custom<ReviewFixFindingEntry[] | undefined>((tui, theme, keybindings, done) =>
