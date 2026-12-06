@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REVIEW_AGENT_SPECS } from "../extensions/code-review/index.ts";
 import { assertReviewAgentPath, ensureReviewAgentDirectory } from "../internal/review-agent-assets.ts";
+import { renderReviewAgentMarkdown } from "../internal/review-agent-settings.ts";
 import { parseReviewCommandArgs } from "../internal/review-command-args.ts";
 import { renderReviewScopeGuardBridge, REVIEW_GIT_SCOPE_GUARD_PATH } from "../internal/review-generated-agents.ts";
 import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
@@ -136,7 +137,12 @@ describe("review agent assets", () => {
         changedFiles: ["src/example.ts"],
       });
       writeFileSync(bridgePath, bridgeSource, "utf8");
-      const mod = await import(pathToFileURL(bridgePath).href);
+      const agentMd = renderReviewAgentMarkdown("pcr-test-code-reviewer", "test", "body", { model: "test/model", thinking: "low" }, bridgePath);
+      const extLine = agentMd.split("\n").find((line) => line.startsWith("subagentOnlyExtensions: "));
+      expect(extLine).toBeDefined();
+      const embeddedPath = JSON.parse(extLine!.slice("subagentOnlyExtensions: ".length)) as string;
+      expect(existsSync(embeddedPath)).toBe(true);
+      const mod = await import(pathToFileURL(embeddedPath).href);
       const registeredTools: string[] = [];
       const activeTools: string[] = [];
       const handlers = new Map<string, () => void>();
