@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import reviewerConfig from "./review-reviewer-config.json" with { type: "json" };
@@ -72,13 +73,7 @@ const REVIEW_TODO_DETAIL = Type.String({ maxLength: 500 });
 // The block detail keeps no pattern constraint (whitespace is rejected at
 // runtime) to stay within the Copilot-to-Gemini translator subset.
 export const REVIEW_TODO_PARAMS = Type.Object({
-  action: Type.Union([
-    Type.Literal("list"),
-    Type.Literal("start"),
-    Type.Literal("complete"),
-    Type.Literal("skip"),
-    Type.Literal("block"),
-  ]),
+  action: StringEnum(["list", "start", "complete", "skip", "block"] as const),
   id: Type.Optional(REVIEW_TODO_ID),
   detail: Type.Optional(REVIEW_TODO_DETAIL),
 });
