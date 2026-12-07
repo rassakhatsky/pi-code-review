@@ -336,6 +336,10 @@ export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] 
     const [flagName, argHint] = option.flag.split(" ");
     if (!flagName || usedFlags.has(flagName)) continue;
     if (!flagName.startsWith(currentToken)) continue;
+    // Probe the parser with a placeholder value for argument flags so the
+    // completion never offers a combination that parseReviewCommandArgs rejects.
+    const probe = argHint ? `${lead}${flagName} ${flagName === "--pr" ? "1" : REVIEW_AGENT_NAMES[0]}` : `${lead}${flagName}`;
+    if (parseReviewCommandArgs(probe).kind === "error") continue;
     items.push({
       value: argHint ? `${lead}${flagName} ` : `${lead}${flagName}`,
       label: option.flag,

@@ -187,11 +187,17 @@ describe("review command args", () => {
 });
 
 describe("getReviewCommandCompletions", () => {
-  test("completes all flags for an empty prefix and filters by flag prefix", () => {
+  test("completes parser-compatible flags for an empty prefix and filters by flag prefix", () => {
     const all = getReviewCommandCompletions("");
-    expect(all?.length).toBe(REVIEW_COMMAND_OPTIONS.length);
+    expect(all?.length).toBe(REVIEW_COMMAND_OPTIONS.length - 3);
     expect(all?.find((item) => item.label === "--only <agent>")?.value).toBe("--only ");
     expect(all?.find((item) => item.label === "--quick")?.value).toBe("--quick");
+    expect(all?.some((item) => item.label === "--all")).toBe(false);
+    expect(all?.some((item) => item.label === "--commit")).toBe(false);
+    expect(all?.some((item) => item.label === "--leave-unstaged")).toBe(false);
+
+    const fixFlags = getReviewCommandCompletions("--fix ");
+    expect(fixFlags?.map((item) => item.label)).toEqual(["--all", "--commit", "--leave-unstaged", "--no-auto-fix", "--help"]);
 
     const filtered = getReviewCommandCompletions("--re");
     expect(filtered).toEqual([
@@ -218,6 +224,7 @@ describe("getReviewCommandCompletions", () => {
 
     const afterNits = getReviewCommandCompletions("--nits ");
     expect(afterNits?.some((item) => item.label === "--nits")).toBe(false);
+    expect(afterNits?.some((item) => item.label === "--all")).toBe(false);
     expect(afterNits?.find((item) => item.label === "--full")?.value).toBe("--nits --full");
   });
 });
