@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [0.2.0]
+## [Unreleased]
 
 - Allow `/code-review --fix` to warn and proceed when `HEAD` or local `main` moved since the last review instead of refusing, instructing the fixer to verify each finding against the current working tree.
 - Set `isError: true` on `review_todo` error returns, add `promptSnippet`, and switch `action` parameter to `StringEnum` from `@earendil-works/pi-ai` for cross-provider schema compatibility.

@@ -1,6 +1,6 @@
 {
   "name": "pi-code-review",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "Pi package that reviews the current branch against local main via a Pi command.",
   "repository": {
     "type": "git",
