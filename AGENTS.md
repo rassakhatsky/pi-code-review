@@ -51,6 +51,7 @@ bun run pack-check
 - **Testing**: Manual testing is done by installing this package in a Pi instance or testing the extension locally.
 - **CI**: Push/PR runs `.github/workflows/ci.yml` (install frozen, typecheck, fast tests). No extra CI command needed locally.
 - **Docs (required per feature)**: Every user-facing feature or behavior change ships with a matching `README.md` update in the same commit. Pure refactors and fixes with no user-visible change need no docs update.
+- **Changelog**: Update `CHANGELOG.md` for user-facing features and notable fixes. Write concise, human-readable entries explaining what changed for users (not a raw list of PRs, commits, or internal refactors). Keep version headings in Pi-compatible format (`## [x.y.z]`).
 - **README validation**: Before committing, verify new/changed flags, commands, and file paths against the implementation (`internal/review-command-args.ts`, `extensions/code-review/index.ts`). README examples must run as written.
 
 ## Planning
