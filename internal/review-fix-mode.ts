@@ -231,8 +231,10 @@ export async function runReviewFixMode(
   const fixScope = completed.scope;
   // Warn when HEAD or local main moved since the review, but proceed so local
   // workflows (such as committing unrelated WIP or manual fixes before --fix)
-  // are not blocked. The fix prompt includes the current SHAs so the fixer
-  // verifies each finding against the current working tree.
+  // are not blocked. The warning is emitted after the remaining gates so it
+  // cannot promise a dispatch that a later check refuses. The fix prompt
+  // includes the current SHAs so the fixer verifies each finding against the
+  // current working tree.
   let fixRepoRoot: string | undefined;
   try {
     fixRepoRoot = fixScope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
@@ -251,12 +253,6 @@ export async function runReviewFixMode(
   }
   const headMoved = fixBaseline.headSha !== fixScope.headSha;
   const mainMoved = fixBaseline.mainSha !== fixScope.mainSha;
-  if (headMoved) {
-    ctx.ui.notify(`HEAD moved since the last review (reviewed ${fixScope.headSha}, now ${fixBaseline.headSha}); proceeding with --fix against current HEAD.`, "warning");
-  }
-  if (mainMoved) {
-    ctx.ui.notify(`Local main moved since the last review (reviewed ${fixScope.mainSha}, now ${fixBaseline.mainSha}); proceeding with --fix against current local main.`, "warning");
-  }
   // A fresh or compacted session has no report in model context;
   // refuse rather than let fix mode guess from the checklist alone.
   // security: never trust the persisted count alone — a lying `report`
@@ -398,6 +394,13 @@ export async function runReviewFixMode(
     } else if (treeStatus.trim().length > 0) {
       ctx.ui.notify("Working tree has unrelated changes; stash or commit them before --fix, or review `git diff` carefully afterwards to separate fixes from WIP.", "warning");
     }
+  }
+  // Only now, after every refusal gate, is "proceeding" accurate.
+  if (headMoved) {
+    ctx.ui.notify(`HEAD moved since the last review (reviewed ${fixScope.headSha}, now ${fixBaseline.headSha}); proceeding with --fix against current HEAD.`, "warning");
+  }
+  if (mainMoved) {
+    ctx.ui.notify(`Local main moved since the last review (reviewed ${fixScope.mainSha}, now ${fixBaseline.mainSha}); proceeding with --fix against current local main.`, "warning");
   }
   const fixCommitInstruction = fixCommitPerFinding
     ? "Commit each Finding as you fix it: immediately after a Finding's fix is in place, create one commit for it before starting the next one. Use the Finding's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings plus `suggestion` and `nitpick` entries alike, dropping any list marker or bold wrapping) as the commit message. Commit only that Finding's hunks when they are separable; when two Findings share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave unrelated edits unstaged. Report each commit SHA and message, and every Finding left uncommitted with the reason; never fold or drop a Finding silently. Re-run the targeted checks after each per-Finding commit so every commit is verified on its own, not just the combined tree."
