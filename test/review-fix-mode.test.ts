@@ -427,6 +427,9 @@ describe("review fix mode baseline guard", () => {
     const { root, git } = makeRepo();
     try {
       const state = repoState(root, git);
+      writeFileSync(join(root, "extra.txt"), "extra\n");
+      git("add", "extra.txt");
+      git("commit", "-m", "extra");
       const { pi, ctx, notifications, sent } = fixModeHarness();
       ctx.cwd = root;
       const calls: boolean[] = [];
@@ -435,6 +438,7 @@ describe("review fix mode baseline guard", () => {
       });
       expect(sent).toHaveLength(0);
       expect(notifications.some((n) => n.message.includes("No published review report"))).toBe(true);
+      expect(notifications.some((n) => n.message.includes("HEAD moved") || n.message.includes("proceeding"))).toBe(false);
       expect(calls).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
