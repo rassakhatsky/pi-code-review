@@ -52,6 +52,7 @@ import {
   isReviewAgentName,
   type ReviewAgentName,
   type ReviewTodoMode,
+  type ReviewTodoParams,
   type ReviewTodoState,
 } from "../../internal/review-todos.js";
 import {
@@ -1022,7 +1023,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     promptSnippet: "Update or list the active code-review checklist (list, start, complete, skip, block)",
     parameters: REVIEW_TODO_PARAMS,
     executionMode: "sequential",
-    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+    async execute(_toolCallId, params: ReviewTodoParams, _signal, _onUpdate, ctx) {
       const state = lifecycle.reviewTodoState;
       if (!state || !state.active) {
         return {
