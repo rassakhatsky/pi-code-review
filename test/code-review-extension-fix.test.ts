@@ -124,7 +124,7 @@ describe("code review extension --fix command", () => {
     expect(harness.sentMessages[0]).toContain("rename for clarity");
   });
 
-  test("/code-review --fix refuses when HEAD moved since the review", async () => {
+  test("/code-review --fix warns and proceeds when HEAD moved since the review", async () => {
     const { repoRoot } = createReviewRepository();
     const completed = completedScopeState(repoRoot, 1);
     commitFile(repoRoot, "c.txt");
@@ -136,11 +136,11 @@ describe("code review extension --fix command", () => {
 
     await runFixCommand(harness, context);
 
-    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.sentMessages).toHaveLength(1);
     expect(harness.notifications.some(({ message }) => message.includes("HEAD moved since the last review"))).toBe(true);
   });
 
-  test("/code-review --fix refuses when main moved since the review", async () => {
+  test("/code-review --fix warns and proceeds when main moved since the review", async () => {
     const { repoRoot } = createReviewRepository();
     const completed = completedScopeState(repoRoot, 1);
     runGit(repoRoot, "switch", "main");
@@ -154,7 +154,7 @@ describe("code review extension --fix command", () => {
 
     await runFixCommand(harness, context);
 
-    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.sentMessages).toHaveLength(1);
     expect(harness.notifications.some(({ message }) => message.includes("Local main moved since the last review"))).toBe(true);
   });
 

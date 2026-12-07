@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Allow `/code-review --fix` to warn and proceed when `HEAD` or local `main` moved since the last review instead of refusing, instructing the fixer to verify each finding against the current working tree.
 - Set `isError: true` on `review_todo` error returns, add `promptSnippet`, and switch `action` parameter to `StringEnum` from `@earendil-works/pi-ai` for cross-provider schema compatibility.
 - Align `peerDependencies` and `devDependencies` with Pi 1.8.0 host-provided packages (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai`, `@earendil-works/pi-tui`, `typebox`).
 - Add TUI tab-completion (`getArgumentCompletions`) for `/code-review` and `/code-review-feedback`.

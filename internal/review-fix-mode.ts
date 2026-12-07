@@ -229,9 +229,10 @@ export async function runReviewFixMode(
     ctx.ui.notify("Last review ended incomplete; applying validated fixes from the published report.", "warning");
   }
   const fixScope = completed.scope;
-  // The report describes the pinned review HEAD. Refuse to fix when
-  // the branch or local main moved since, so validated fixes never
-  // land on code the report did not describe.
+  // Warn when HEAD or local main moved since the review, but proceed so local
+  // workflows (such as committing unrelated WIP or manual fixes before --fix)
+  // are not blocked. The fix prompt includes the current SHAs so the fixer
+  // verifies each finding against the current working tree.
   let fixRepoRoot: string | undefined;
   try {
     fixRepoRoot = fixScope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
@@ -248,13 +249,13 @@ export async function runReviewFixMode(
     ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");
     return false;
   }
-  if (fixBaseline.headSha !== fixScope.headSha) {
-    ctx.ui.notify(`HEAD moved since the last review (reviewed ${fixScope.headSha}, now ${fixBaseline.headSha}); rerun /code-review before --fix.`, "warning");
-    return false;
+  const headMoved = fixBaseline.headSha !== fixScope.headSha;
+  const mainMoved = fixBaseline.mainSha !== fixScope.mainSha;
+  if (headMoved) {
+    ctx.ui.notify(`HEAD moved since the last review (reviewed ${fixScope.headSha}, now ${fixBaseline.headSha}); proceeding with --fix against current HEAD.`, "warning");
   }
-  if (fixBaseline.mainSha !== fixScope.mainSha) {
-    ctx.ui.notify(`Local main moved since the last review (reviewed ${fixScope.mainSha}, now ${fixBaseline.mainSha}); rerun /code-review before --fix.`, "warning");
-    return false;
+  if (mainMoved) {
+    ctx.ui.notify(`Local main moved since the last review (reviewed ${fixScope.mainSha}, now ${fixBaseline.mainSha}); proceeding with --fix against current local main.`, "warning");
   }
   // A fresh or compacted session has no report in model context;
   // refuse rather than let fix mode guess from the checklist alone.
@@ -403,7 +404,12 @@ export async function runReviewFixMode(
     : "Keep fixes unstaged; do not commit.";
   const fixMessage = [
     "[pi-code-review] Apply review fixes.",
-    `Branch ${fixScope.branch || "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
+    headMoved || mainMoved
+      ? `Branch ${fixScope.branch || "(detached)"} reviewed at ${fixScope.headSha} (local main ${fixScope.mainSha}), now at ${fixBaseline.headSha} (local main ${fixBaseline.mainSha}).`
+      : `Branch ${fixScope.branch || "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
+    ...(headMoved || mainMoved
+      ? ["Note: HEAD or local main moved since the review; verify each finding against the current working tree before editing and skip any finding that is already resolved or no longer applies (report it as skipped with the reason)."]
+      : []),
     // security: same display sanitizer as review prompts; fixer still edits raw paths.
     // A truncated single-lens review covers only the first files; name the
     // remainder so the fixer never claims full-branch coverage.
