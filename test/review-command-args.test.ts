@@ -221,6 +221,10 @@ describe("getReviewCommandCompletions", () => {
 
     expect(getReviewCommandCompletions("--only nope")).toBeNull();
     expect(getReviewCommandCompletions("--pr ")).toBeNull();
+    // Lens values go through the same parser probe as flags.
+    expect(getReviewCommandCompletions("--fix --only ")).toBeNull();
+    expect(getReviewCommandCompletions("--quick --only ")).toBeNull();
+    expect(getReviewCommandCompletions("--only code-reviewer --only ")).toBeNull();
 
     const afterNits = getReviewCommandCompletions("--nits ");
     expect(afterNits?.some((item) => item.label === "--nits")).toBe(false);

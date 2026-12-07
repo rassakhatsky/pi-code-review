@@ -322,7 +322,8 @@ export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] 
   if (previousToken === "--only") {
     const items = REVIEW_AGENT_NAMES
       .filter((name) => name.startsWith(currentToken))
-      .map((name) => ({ value: `${lead}${name} `, label: name }));
+      .map((name) => ({ value: `${lead}${name} `, label: name }))
+      .filter((item) => parseReviewCommandArgs(item.value).kind !== "error");
     return items.length > 0 ? items : null;
   }
 
