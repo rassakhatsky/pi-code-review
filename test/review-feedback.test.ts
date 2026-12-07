@@ -187,6 +187,7 @@ describe("getReviewFeedbackCompletions", () => {
       { value: "3 wontfix", label: "wontfix" },
     ]);
 
+    expect(getReviewFeedbackCompletions("bogus ")).toBeNull();
     expect(getReviewFeedbackCompletions("code-reviewer fixed ")).toBeNull();
     expect(getReviewFeedbackCompletions("code-reviewer bogus")).toBeNull();
   });

@@ -161,6 +161,8 @@ export function getReviewFeedbackCompletions(prefix: string): AutocompleteItem[]
 
   if (priorTokens.length === 1) {
     const lensToken = priorTokens[0]!;
+    // Never complete outcomes for a lens the parser would reject.
+    if (!(REVIEW_FEEDBACK_LENSES as readonly string[]).includes(lensToken.toLowerCase()) && !/^[1-9]\d*$/.test(lensToken)) return null;
     const items = REVIEW_FEEDBACK_OUTCOMES
       .filter((outcome) => outcome.startsWith(normalized))
       .map((outcome) => ({ value: `${lensToken} ${outcome}`, label: outcome }));
