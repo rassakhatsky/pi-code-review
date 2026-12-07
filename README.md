@@ -12,7 +12,7 @@ Inspired by the excellent [Claude Code](https://claude.ai/code) `code-review` pl
 - `/code-review --only <agent>` — run a single named review lens against the same local baseline
 - `/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>` — record finding outcomes for per-lens accuracy tuning
 
-Both commands support TUI tab-completion for flags, lens names, and feedback outcomes.
+`/code-review` tab-completes its flags and the `--only` lens names; `/code-review-feedback` tab-completes lens names and feedback outcomes.
 
 
 ## Why this split exists
