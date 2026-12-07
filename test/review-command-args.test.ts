@@ -191,7 +191,7 @@ describe("getReviewCommandCompletions", () => {
     const all = getReviewCommandCompletions("");
     expect(all?.length).toBe(REVIEW_COMMAND_OPTIONS.length - 3);
     expect(all?.find((item) => item.label === "--only <agent>")?.value).toBe("--only ");
-    expect(all?.find((item) => item.label === "--quick")?.value).toBe("--quick");
+    expect(all?.find((item) => item.label === "--quick")?.value).toBe("--quick ");
     expect(all?.some((item) => item.label === "--all")).toBe(false);
     expect(all?.some((item) => item.label === "--commit")).toBe(false);
     expect(all?.some((item) => item.label === "--leave-unstaged")).toBe(false);
@@ -201,7 +201,7 @@ describe("getReviewCommandCompletions", () => {
 
     const filtered = getReviewCommandCompletions("--re");
     expect(filtered).toEqual([
-      expect.objectContaining({ value: "--reviewer", label: "--reviewer" }),
+      expect.objectContaining({ value: "--reviewer ", label: "--reviewer" }),
     ]);
 
     expect(getReviewCommandCompletions("--nope")).toBeNull();
@@ -211,12 +211,12 @@ describe("getReviewCommandCompletions", () => {
     const lenses = getReviewCommandCompletions("--only ");
     expect(lenses?.length).toBe(7);
     expect(lenses?.map((item) => item.label)).toContain("code-reviewer");
-    expect(lenses?.find((item) => item.label === "code-reviewer")?.value).toBe("--only code-reviewer");
+    expect(lenses?.find((item) => item.label === "code-reviewer")?.value).toBe("--only code-reviewer ");
 
     const filteredLenses = getReviewCommandCompletions("--nits --only code-");
     expect(filteredLenses).toEqual([
-      { value: "--nits --only code-reviewer", label: "code-reviewer" },
-      { value: "--nits --only code-simplifier", label: "code-simplifier" },
+      { value: "--nits --only code-reviewer ", label: "code-reviewer" },
+      { value: "--nits --only code-simplifier ", label: "code-simplifier" },
     ]);
 
     expect(getReviewCommandCompletions("--only nope")).toBeNull();
@@ -225,6 +225,6 @@ describe("getReviewCommandCompletions", () => {
     const afterNits = getReviewCommandCompletions("--nits ");
     expect(afterNits?.some((item) => item.label === "--nits")).toBe(false);
     expect(afterNits?.some((item) => item.label === "--all")).toBe(false);
-    expect(afterNits?.find((item) => item.label === "--full")?.value).toBe("--nits --full");
+    expect(afterNits?.find((item) => item.label === "--full")?.value).toBe("--nits --full ");
   });
 });

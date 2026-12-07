@@ -322,7 +322,7 @@ export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] 
   if (previousToken === "--only") {
     const items = REVIEW_AGENT_NAMES
       .filter((name) => name.startsWith(currentToken))
-      .map((name) => ({ value: `${lead}${name}`, label: name }));
+      .map((name) => ({ value: `${lead}${name} `, label: name }));
     return items.length > 0 ? items : null;
   }
 
@@ -341,7 +341,7 @@ export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] 
     const probe = argHint ? `${lead}${flagName} ${flagName === "--pr" ? "1" : REVIEW_AGENT_NAMES[0]}` : `${lead}${flagName}`;
     if (parseReviewCommandArgs(probe).kind === "error") continue;
     items.push({
-      value: argHint ? `${lead}${flagName} ` : `${lead}${flagName}`,
+      value: `${lead}${flagName} `,
       label: option.flag,
       description: option.help,
     });
