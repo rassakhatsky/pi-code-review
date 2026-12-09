@@ -132,7 +132,12 @@ describe("code review workflow delegation", () => {
     expect(workflow).toContain("BEGIN NEW COMMITS DIFF");
     expect(workflow).toContain("prioritize that new-commits diff");
     expect(workflow).toContain("re-report earlier findings only if still present");
+    expect(workflow).toContain("explicitly name the new-commit files and what changed since `lastReviewedHead`");
+    expect(workflow).toContain("technical permutation, sub-branch, matrix-variant, or trivial wiring test requests");
     expect(workflow).toContain("pass `detail` as the decimal count of all comments listed under **Findings**");
+    expect(workflowScript).toContain("return no findings rather than inventing low-value suggestions or extra permutation tests");
+    expect(workflowScript).toContain("If the Change summary marks this run as an incremental re-review, prioritize the newly changed files and hunks");
+    expect(workflowScript).not.toContain("You may also return at most one unusually useful");
   });
 
   test("keeps every actionable comment in a single Findings section", () => {

@@ -84,9 +84,9 @@ const sharedContext = [
   "All Git history queries must stay scoped to local main and HEAD; never use --all, remote refs, or unbounded history. If a history lookup is necessary, use git log main..HEAD ... .",
   "The following project-specific topics are explicitly out of scope for findings: literal git branch forms such as -a, -r, -D, and -m; repository-writing git config writes, unsets, and renames including --local; git stash mutations such as push and pop; ordinary shell redirections such as 2>&1 and &>file; and whether the README enumerates every workflow-level guard block. Do not report these as issues. Do not request expanding the guard to block them.",
   "Subagent findings arrive through the subagent tool result; do not inspect Pi session, artifact, output, or transcript paths.",
-  "Report ALL findings with confidence >= 80. Do not collapse multiple issues into one.",
+  "Report ALL findings with confidence >= 80. Do not collapse multiple issues into one. If no issue meets confidence >= 80, return no findings rather than inventing low-value suggestions or extra permutation tests.",
   "For each candidate, recommend a Conventional Comments label and whether it is blocking or non-blocking. Use issue for a defect, suggestion for an improvement, nitpick for a trivial preference, and todo for a small required change. Nitpicks are always non-blocking. Never soften a real defect into a nitpick.",
-  "You may also return at most one unusually useful, concrete non-blocking suggestion or nitpick about changed code; omit routine style preferences.",
+  "If the Change summary marks this run as an incremental re-review, prioritize the newly changed files and hunks; do not manufacture new nitpicks, suggestions, or sub-branch test permutations on untouched files.",
 ].join(String.fromCharCode(10));
 
 // Single source of truth is the parent extension (REVIEW_AGENT_SPECS): it
