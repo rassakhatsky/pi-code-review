@@ -415,6 +415,9 @@ export async function runReviewFixMode(
   const fixCommitInstruction = fixCommitPerFinding
     ? "Commit each Finding as you fix it: immediately after a Finding's fix is in place, create one commit for it before starting the next one. Use the Finding's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings plus `suggestion` and `nitpick` entries alike, dropping any list marker or bold wrapping) as the commit message. Commit only that Finding's hunks when they are separable; when two Findings share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave unrelated edits unstaged. Report each commit SHA and message, and every Finding left uncommitted with the reason; never fold or drop a Finding silently. Re-run the targeted checks after each per-Finding commit so every commit is verified on its own, not just the combined tree."
     : "Keep fixes unstaged; do not commit.";
+  const movedCarveOut = headMoved || mainMoved
+    ? "Except any finding you verified against the current working tree as already resolved or no longer applies; list each skipped finding with the verifying evidence. "
+    : "";
   const fixMessage = [
     "[pi-code-review] Apply review fixes.",
     headMoved || mainMoved
@@ -432,8 +435,8 @@ export async function runReviewFixMode(
     ...(omittedFixEntries > 0 ? [`Note: ${omittedFixEntries} report entries were omitted for length; list each as left unapplied with its subject, never as fixed.`] : []),
     ...(fixReportUnparsed ? ["Note: the omitted middle could not be parsed into entries; do not claim fixes beyond the entries shown."] : []),
     partialSelection
-      ? `Apply ONLY the selected validated findings listed above to the working tree (blocking issue/todo first, then non-blocking; skip any unselected findings from the original report). ${fixCommitInstruction}`
-      : `Apply each validated fix from the last completed review report (every entry under Findings: blocking issue/todo first, then non-blocking issue/todo/suggestion/nitpick) to the working tree. ${fixCommitInstruction}`,
+      ? `Apply ONLY the selected validated findings listed above to the working tree (blocking issue/todo first, then non-blocking; skip any unselected findings from the original report). ${movedCarveOut}${fixCommitInstruction}`
+      : `Apply each validated fix from the last completed review report (every entry under Findings: blocking issue/todo first, then non-blocking issue/todo/suggestion/nitpick) to the working tree. ${movedCarveOut}${fixCommitInstruction}`,
     "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
     fixCommitPerFinding
       ? "Review the result with plain `git diff` (unstaged leftovers) and `git log` (fix commits) before finishing."
