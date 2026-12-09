@@ -119,21 +119,37 @@ pi install git:github.com/rassakhatsky/pi-code-review
 /code-review --help
 ```
 
-`--help` prints the full option list, every lens with its focus, the review scope (committed `main...HEAD` only, no staged/unstaged/untracked files), and examples. Unknown flags still error even with `--help`.
+`--help` prints all options, every lens and its focus, the review scope (committed `main...HEAD` only, no staged, unstaged, or untracked files), and examples. Unknown flags still error even with `--help`.
 
-`--only <agent>` runs a single named lens (for example `--only silent-failure-hunter`, case-insensitive) instead of the full set. Use `--only` and `--pr` at most once per run. `--quick` is shorthand for `--only code-reviewer`. `--deep` runs the full seven-lens set and, for each candidate finding, requires a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it. `--quick`, `--deep`, and `--only` are mutually exclusive; `--full` cannot be combined with `--quick` or `--only`.
+### Selecting lenses and scope
 
-`--pr <n>` fetches the pull request's title, body, and base ref with `gh pr view` and injects them as author-intent context (not ground truth). Titles/refs are single-lined and bodies control-stripped for prompt display (raw `gh` output never reaches the model). If `gh` is missing, unauthenticated, or the PR is not found, the command warns and continues with the local diff only. The PR base ref is cross-checked against local `main`, and a mismatch is flagged in the review scope.
+- `--only <agent>` runs a single named lens (for example `--only silent-failure-hunter`, case-insensitive). Use `--only` and `--pr` at most once per run.
+- `--quick` is shorthand for `--only code-reviewer`.
+- `--deep` runs all seven lenses and requires a bounded history lookup (such as `git log main..HEAD --oneline -S'<term>' -- <path>`) for each candidate finding to confirm the committed diff introduced it.
+- `--full` forces a whole-diff re-review even when nothing changed since the last review.
+- `--nits` re-enables `nitpick` comments, which are dropped by default because nitpicks on agent-authored commits mostly cost a round. `--full` and `--nits` can be combined in either order.
+- Mutual exclusions: `--quick`, `--deep`, and `--only` cannot be combined; `--full` cannot be combined with `--quick` or `--only`.
 
-`--nits` re-enables the `nitpick` feedback lane, which is dropped from reports by default (nitpicks on an agent-authored commit mostly cost the author a round). `--full` and `--nits` can be combined in either order.
+`--pr <n>` fetches the pull request's title, body, and base ref via `gh pr view` and adds them as author-intent context (not ground truth). Titles and refs are collapsed to a single line and bodies have control characters stripped before reaching the model. If `gh` is missing, unauthenticated, or cannot find the PR, the command warns and continues with the local diff only. If the PR base ref differs from local `main`, the mismatch is flagged in the review scope.
 
-Every validated comment — blocking `issue`/`todo` and non-blocking `issue`/`todo`/`suggestion`/`nitpick` — appears under a single `## Findings` section, with blocking comments first. A report with only non-blocking suggestions or nitpicks is still a non-zero Findings report for `--fix`, `--reviewer`, and `--loop`.
+Every validated comment — blocking `issue`/`todo` and non-blocking `issue`/`todo`/`suggestion`/`nitpick` — appears under a single `## Findings` section, with blocking comments first. A report with only non-blocking suggestions or nitpicks still counts as having findings for `--fix`, `--reviewer`, and `--loop`.
 
-`--reviewer` appends a `## Comments for the author` section after the standard report: one compact per-issue comment (`#### path/file.ext:Lstart` header, what is wrong, a `Check:` verification step, and a `Fix:` line only when the fix is self-contained and near-certain). Applies to every entry under `Findings` (blocking and non-blocking `issue`, `todo`, `suggestion`, and `nitpick`); omitted when there are no findings. Combinable with `--quick`, `--deep`, `--full`, `--nits`, `--pr`, and `--only`; cannot be combined with `--fix`. Run bare `/code-review --reviewer` after a completed or non-truncation incomplete review with a published report to generate that section from the last report without re-running the reviewers (HEAD and local main must be unchanged, Findings non-empty, no existing Comments section); zero Findings or an existing Comments section reports nothing to do, while a missing report, moved HEAD/main, unusable count, truncation-incomplete coverage, non-git working tree, or unverifiable HEAD/main runs a full review with comments enabled.
+### Reviewer comments (`--reviewer`)
 
-`--fix` applies each validated fix from the last completed or incomplete review with a published report (every entry under `Findings` — blocking first, then non-blocking, plus the concrete fix directions, folding test additions into existing cohesive user/business-flow tests instead of appending standalone single-permutation micro-tests) to the working tree and verifies without `review_diff` (targeted checks such as `bun run typecheck` when available). When committing, it commits each Finding as it fixes it (finding subject as message, a shared hunk grouped under the blocking finding's subject, unrelated edits left unstaged), re-runs targeted checks after each per-Finding commit so every commit is green on its own, and reports each SHA and message. It runs alone after a completed or incomplete review and cannot be combined with review flags (`--quick`, `--deep`, `--full`, `--nits`, `--reviewer`, `--config`, `--only`, `--pr`), and stops with a no-findings message when the report lists none. A review counts as complete for `--fix` when the model closes the `report` checklist row or when its final message is the structured report, so a missed checklist update does not block `--fix`. `--fix` re-derives the findings count from that report text and ignores a mismatched checklist count. Reviews that ended `incomplete` with truncated `review_diff` coverage are refused; rerun `/code-review` with full coverage first. If `HEAD` or local `main` moved since the last review, `--fix` warns and proceeds against the current tree (telling the fixer to verify each finding before editing). Unstaged fixes run with `git commit` blocked for the fix turn, so the fixer cannot commit unexpectedly; per-fix-commit runs allow commits.
+`--reviewer` appends a `## Comments for the author` section after the standard report. Each finding gets one compact comment: a `#### path/file.ext:Lstart` header, what is wrong, a `Check:` verification step, and a `Fix:` line only when the fix is self-contained and near-certain. It covers every entry under `Findings` and is omitted when there are none.
 
-Fix answers are remembered per repo so repeat runs stop asking. By default, manual `/code-review --fix` opens an interactive multi-select checklist (all findings pre-checked: arrows to move, `Space` to toggle, `a` for all/none, `Enter` to apply, `Esc` to cancel) before asking how fixes should land (`Leave fixes unstaged` or `Commit each fix as you go`); `--loop` and `autoFix` always apply all findings without prompting. `/code-review --config` Update saves landing, auto-fix, and finding selection (`select` or `all`) to `.pi/code-review-settings.json` so you can opt into always applying all findings. Missing keys follow safe defaults: unstaged, no auto-fix, interactive selection. One-shot overrides do not change the saved file: `--all` skips the selection menu once (only with `--fix`), `--commit` / `--leave-unstaged` pick a landing once (only with `--fix`, mutually exclusive), and `--no-auto-fix` skips auto-fix once on a normal review run (ignored with `--fix`).
+- Combinable with `--quick`, `--deep`, `--full`, `--nits`, `--pr`, and `--only`; cannot be combined with `--fix`.
+- Run bare `/code-review --reviewer` after a completed or non-truncation incomplete review to generate comments from the last report without re-running reviewers (requires unchanged `HEAD` and local `main`, non-empty `Findings`, and no existing comments section).
+- If there are zero findings or comments already exist, it reports nothing to do. If the report is missing, `HEAD`/`main` moved, the count is unreadable, coverage was truncated, or the working tree is not a verifiable git repo, it falls back to a full review with comments enabled.
+
+### Applying fixes (`--fix`)
+
+`--fix` applies each validated finding from the last completed or incomplete review with a published report — blocking first, then non-blocking. When adding tests, it folds assertions into existing user/business-flow tests instead of appending standalone single-permutation micro-tests, then runs targeted checks (such as `bun run typecheck`) without `review_diff`.
+
+- **Landing modes:** Unstaged runs block `git commit` for the fix turn so nothing commits unexpectedly. Per-fix-commit runs commit each finding as it is fixed (using the finding subject as the commit message, grouping shared hunks under the blocking finding's subject, leaving unrelated edits unstaged), re-run targeted checks after each commit, and report every SHA and message.
+- **Eligibility and safety:** `--fix` cannot be combined with review flags (`--quick`, `--deep`, `--full`, `--nits`, `--reviewer`, `--config`, `--only`, `--pr`), stops when the report has no findings, and refuses reviews that ended `incomplete` with truncated `review_diff` coverage. A review counts as complete when the model closes the `report` checklist row or publishes the structured report as its final message; `--fix` re-derives the findings count from the report text. If `HEAD` or local `main` moved since the review, `--fix` warns and tells the fixer to verify each finding before editing.
+- **Selection and saved defaults:** By default, manual `/code-review --fix` opens a multi-select checklist (all pre-checked: arrows to move, `Space` to toggle, `a` for all/none, `Enter` to apply, `Esc` to cancel) before asking how fixes should land (`Leave fixes unstaged` or `Commit each fix as you go`). `--loop` and `autoFix` always apply all findings without prompting.
+- **Saving and overriding:** `/code-review --config` Update saves landing, auto-fix, and finding selection (`select` or `all`) to `.pi/code-review-settings.json`; missing keys default to unstaged, no auto-fix, and interactive selection. One-shot flags do not change the saved file: `--all` skips the selection menu (`--fix` only), `--commit` / `--leave-unstaged` pick a landing (`--fix` only, mutually exclusive), and `--no-auto-fix` skips auto-fix once on a normal review (ignored with `--fix`).
 
 ```text
 /code-review --fix
@@ -142,9 +158,15 @@ Fix answers are remembered per repo so repeat runs stop asking. By default, manu
 /code-review --fix --leave-unstaged
 ```
 
-Loop until clean in-process with `/code-review --loop`: one process reviews, auto-fixes, and re-reviews until clean (max 3 rounds). It forces auto-fix on with per-fix-commit landing for the loop duration (one notice, never prompts, so headless runs behave the same), advancing HEAD each round so re-reviews run incrementally. It stops on zero findings, on incomplete/truncated coverage, when fixes do not advance HEAD, or when the 3-round budget is exhausted. Incompatible with `--fix`, `--config`, `--no-auto-fix`, and bare `--reviewer`; compatible with `--only`/`--quick`/`--deep`/`--nits`/`--pr` (`--full` applies to round 1 only, re-reviews stay incremental). Single-lens loops re-run the lens fresh each round.
+### Looping until clean (`--loop`)
 
-Loop until clean from bash for cross-session work. Each run is independent (no `--session-id` needed): with auto-fix on, one `/code-review` reviews and commits fixes in the same session, and the next run sees the new `HEAD`. Start with a clean tree; `--commit` refuses on dirty trees.
+`/code-review --loop` reviews, auto-fixes, and re-reviews in one process until clean (max 3 rounds). It forces auto-fix on with per-fix-commit landing for the loop duration without prompting (so headless runs behave the same), advancing `HEAD` each round so re-reviews stay incremental.
+
+- Stops on zero findings, incomplete/truncated coverage, fixes that do not advance `HEAD`, or when the 3-round budget runs out.
+- Incompatible with `--fix`, `--config`, `--no-auto-fix`, and bare `--reviewer`.
+- Compatible with `--only`, `--quick`, `--deep`, `--nits`, and `--pr` (`--full` applies to round 1 only; single-lens loops re-run the lens fresh each round).
+
+For cross-session loops from bash, each run is independent (no `--session-id` needed): with auto-fix on, `/code-review` reviews and commits fixes in the same session, and the next run sees the new `HEAD`. Start with a clean tree; `--commit` refuses dirty trees.
 
 ```bash
 export PI_REVIEW_FIX_AUTO="1" PI_REVIEW_FIX_LANDING="per-fix-commit"
@@ -157,13 +179,19 @@ done
 
 Stop on clean, on incomplete/truncated coverage, or after 5 rounds. (`--fix` alone still needs the same session as its review; the loop above avoids that by fixing inside each run.)
 
-When auto-fix is on, a completed review with actionable findings applies fixes without a second `--fix` invocation. Enable it via `/code-review --config` Update, or `export PI_REVIEW_FIX_AUTO="1"`; pass `--no-auto-fix` once to skip it for a single run.
+When auto-fix is enabled (via `/code-review --config` Update or `export PI_REVIEW_FIX_AUTO="1"`), a completed review with actionable findings applies fixes automatically. Pass `--no-auto-fix` to skip it for a single run.
 
-Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same `main`/`HEAD`/changed-file set, the command reports `No changes since last review at <headSha>; N findings stand.` instead of re-running; a completed single-lens review never satisfies the skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review.
+### Incremental re-reviews
+
+Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same `main`, `HEAD`, and changed-file set, `/code-review` reports `No changes since last review at <headSha>; N findings stand.` instead of re-running. A single-lens review never satisfies this skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review.
 
 ### Reviewer model and thinking level
 
-First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (including `--only`) prompts for that tier's model (from the same catalogue `/models` shows) and thinking level, saves both to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`, same as the feedback log), and never asks again. The thinking choices are filtered by the chosen model: each model supports different levels, and non-reasoning models offer `off` only. Delete that file to get prompted again. Cancelling the prompt runs the review on the session model and thinking level instead and asks again next time. There is no per-run model override flag; `/code-review --config` prints the current model and fix configuration and offers Keep / Update / Reset-to-inherit (deleting the file so model keys follow the session and fix keys fall back to safe defaults) without starting a review. Update re-prompts unpinned tiers plus unpinned fix landing, auto-fix, and finding selection; pinned keys are skipped and the untouched section is preserved; Reset deletes the file so models follow the session again and fix answers fall back to safe defaults.
+First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (including `--only`) prompts for that tier's model (from the `/models` catalogue) and thinking level, then saves both to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`).
+
+- Thinking choices are filtered by the chosen model; non-reasoning models offer `off` only.
+- Cancelling the prompt runs on the session model and thinking level and asks again next time. Delete `.pi/code-review-settings.json` to trigger setup again.
+- There is no per-run model override flag. `/code-review --config` prints the current model and fix settings and offers **Keep**, **Update**, or **Reset** without starting a review: **Update** re-prompts unpinned tiers and unpinned fix settings while preserving untouched sections; **Reset** deletes the file so models follow the session and fix settings fall back to safe defaults.
 
 Every run prints one line saying what the reviewers use and where it came from, for example `Review models (.pi/code-review-settings.json): reviewer inherit / xhigh, light inherit / low.`
 

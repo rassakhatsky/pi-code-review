@@ -160,17 +160,19 @@ export function assistantMessageText(message: Record<string, unknown> | undefine
     .join("\n");
 }
 
-export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): string | undefined {
-  const entries = ctx.sessionManager.getBranch();
-  let todoIndex = -1;
+/** Index of the newest persisted review checklist, or -1 when absent. */
+export function findLatestReviewTodoIndex(entries: readonly unknown[]): number {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     // SAFETY: session entries are untyped at the boundary; narrow to custom type shape before use.
-    const entry = entries[index] as unknown as { type?: string; customType?: string };
-    if (entry.type === "custom" && entry.customType === REVIEW_TODO_ENTRY) {
-      todoIndex = index;
-      break;
-    }
+    const entry = entries[index] as { type?: string; customType?: string } | null | undefined;
+    if (entry?.type === "custom" && entry.customType === REVIEW_TODO_ENTRY) return index;
   }
+  return -1;
+}
+
+export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): string | undefined {
+  const entries = ctx.sessionManager.getBranch();
+  const todoIndex = findLatestReviewTodoIndex(entries);
   for (let index = todoIndex - 1; index >= 0; index -= 1) {
     // SAFETY: session entries are untyped at the boundary; narrow to message shape before use.
     const entry = entries[index] as unknown as { type?: string; message?: unknown };

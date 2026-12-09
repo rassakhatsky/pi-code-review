@@ -4,7 +4,7 @@ const execFileAsync = promisify(execFile);
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { sweepStaleTempFiles, writeAtomicFile } from "./review-atomic-file.js";
+import { assertNotSymlink, sweepStaleTempFiles, writeAtomicFile } from "./review-atomic-file.js";
 
 export const REVIEW_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ReviewThinkingLevel = (typeof REVIEW_THINKING_LEVELS)[number];
@@ -418,8 +418,10 @@ function findInvalidReviewFixFields(fixValue: unknown): string[] {
 
 export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettingsFile): void {
   const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
-  mkdirSync(dirname(path), { recursive: true });
   const dir = dirname(path);
+  assertNotSymlink(dir, "review settings");
+  assertNotSymlink(path, "review settings");
+  mkdirSync(dir, { recursive: true });
   sweepStaleTempFiles(dir, `${basename(path)}.tmp-`);
   writeAtomicFile(path, `${JSON.stringify(settings, null, 2)}\n`);
 }

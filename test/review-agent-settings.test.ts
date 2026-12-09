@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -314,6 +314,32 @@ describe("review agent settings", () => {
     expect(() => writeReviewSettingsFile(repoRoot, { reviewer: { model: "m" } })).toThrow();
     expect(readdirSync(join(repoRoot, ".pi")).filter((file) => file.includes(".tmp-"))).toEqual([]);
     rmSync(filePath, { recursive: true, force: true });
+  });
+
+  test("refuses to write through a symlinked settings file", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    const outsideDir = mkdtempSync(join(tmpdir(), "pi-code-review-settings-outside-"));
+    const outside = join(outsideDir, "settings.json");
+    writeFileSync(outside, "sentinel\n");
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    symlinkSync(outside, join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH));
+
+    expect(() => writeReviewSettingsFile(repoRoot, { reviewer: { model: "m" } })).toThrow();
+    expect(readFileSync(outside, "utf8")).toBe("sentinel\n");
+    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
+  });
+
+  test("refuses to write through a symlinked .pi directory", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    const outsideDir = mkdtempSync(join(tmpdir(), "pi-code-review-settings-outside-"));
+    symlinkSync(outsideDir, join(repoRoot, ".pi"));
+
+    expect(() => writeReviewSettingsFile(repoRoot, { reviewer: { model: "m" } })).toThrow();
+    expect(existsSync(join(outsideDir, "code-review-settings.json"))).toBe(false);
+    expect(readdirSync(outsideDir)).toEqual([]);
+    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
   });
 
   test("honors repo model pins and lets env override them", () => {

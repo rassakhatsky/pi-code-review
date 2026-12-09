@@ -53,6 +53,7 @@ bun run pack-check
 - **Docs (required per feature)**: Every user-facing feature or behavior change ships with a matching `README.md` update in the same commit. Pure refactors and fixes with no user-visible change need no docs update.
 - **Changelog & Releases**: Update `CHANGELOG.md` under `## [Unreleased]` for user-facing features and notable fixes. Write concise, human-readable entries explaining what changed for users (not a raw list of PRs, commits, or internal refactors). Never modify already-released version sections (heading-format alignment to `## [x.y.z]` for Pi compatibility is the one exception). Only when cutting a new release, promote `## [Unreleased]` to a Pi-compatible version heading (`## [x.y.z]`) and bump `package.json` to match; do not flag `## [Unreleased]` on unreleased branches as a defect.
 - **README validation**: Before committing, verify new/changed flags, commands, and file paths against the implementation (`internal/review-command-args.ts`, `extensions/code-review/index.ts`). README examples must run as written.
+- **Commit finished work**: Always commit your changes once verified (`bun run typecheck`, `bun run lint`, and relevant tests passing) before finishing a task, unless the user explicitly asks not to commit.
 
 ## Planning
 

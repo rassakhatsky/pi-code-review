@@ -19,9 +19,11 @@ import {
 } from "./review-agent-settings.js";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import type { ReviewDiffScope } from "./review-git-scope.js";
-import { REVIEW_AGENT_NAMES, type ReviewAgentName } from "./review-todos.js";
+import { REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoState } from "./review-todos.js";
 
 export const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
+// Fallback staging root when the repo `.pi` blocks writes; teardown prunes it too.
+export const FALLBACK_GENERATED_AGENT_BASE_DIR = join(tmpdir(), "pi-code-review-fallback-agents");
 export const REVIEW_SCOPE_GUARD_BRIDGE_FILENAME = "review-git-scope-guard.ts";
 export const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("./review-git-scope-guard.ts", import.meta.url));
 
@@ -93,6 +95,23 @@ export function reviewGenerationRuntimeAgents(generation: string | undefined): R
   );
 }
 
+export function reviewGenerationForState(state: ReviewTodoState | undefined) {
+  // Stateless identity: legacy checklists without a generation derive one
+  // from their persisted review identity.
+  if (!state) return undefined;
+  if (typeof state.generation === "string" && state.generation.trim().length > 0) return state.generation.trim();
+  const scope = state.scope;
+  return [
+    "legacy",
+    state.startedAt,
+    state.mode,
+    state.agent ?? "",
+    scope?.mainSha ?? "",
+    scope?.headSha ?? "",
+    ...(scope?.changedFiles ?? []),
+  ].join("\u0000");
+}
+
 
 export function renderReviewScopeGuardBridge(scopeGuardPath: string, scope: ReviewDiffScope) {
   const scopeGuardModuleUrl = pathToFileURL(scopeGuardPath).href;
@@ -135,7 +154,7 @@ export async function ensureProjectReviewAgents(
     ensureReviewAgentDirectory(repoRoot, agentDir);
   } catch (error) {
     if (isReviewAgentSymlinkRefusal(error)) throw error;
-    const fallbackBase = join(tmpdir(), "pi-code-review-fallback-agents");
+    const fallbackBase = FALLBACK_GENERATED_AGENT_BASE_DIR;
     ensureReviewAgentDirectory(tmpdir(), fallbackBase);
     agentDir = join(fallbackBase, generationKey);
     ensureReviewAgentDirectory(fallbackBase, agentDir);
