@@ -1958,7 +1958,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         const exclude = await ensureGitExcludeAsync(repoRoot);
         if (!exclude.ok) {
           const detail = exclude.reason ? ` (${exclude.reason})` : "";
-          ctx.ui.notify(`Unable to update git exclude${detail}: .pi/code-review-settings.json may not stay local-only.`, "warning");
+          ctx.ui.notify(`Unable to update git exclude${detail}: ${REVIEW_FEEDBACK_RELATIVE_PATH} may not stay local-only.`, "warning");
         }
         const tuningNote = entry.lens.startsWith("finding-")
           ? " Finding-number entries are log-only and do not tune per-lens accuracy; use a lens name to influence future reviews."
