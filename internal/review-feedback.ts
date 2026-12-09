@@ -1,6 +1,7 @@
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
+import { assertNotSymlink } from "./review-atomic-file.js";
 import { splitCompletionPrefix } from "./review-completion-prefix.js";
 import { REVIEW_AGENT_NAMES } from "./review-todos.js";
 
@@ -48,16 +49,6 @@ export function parseReviewFeedbackArgs(args: string):
   };
 }
 
-function assertNotSymlink(path: string): void {
-  try {
-    if (lstatSync(path).isSymbolicLink()) {
-      throw new Error(`Refusing to write review feedback through symlink: ${path}`);
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-}
-
 export function appendReviewFeedback(
   repoRoot: string,
   lens: string,
@@ -66,9 +57,8 @@ export function appendReviewFeedback(
 ): ReviewFeedbackEntry {
   const entry: ReviewFeedbackEntry = { at: now, lens, outcome };
   const path = join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH);
-  // A symlinked .pi or log file would redirect the write outside the repo.
-  assertNotSymlink(dirname(path));
-  assertNotSymlink(path);
+  assertNotSymlink(dirname(path), "review feedback");
+  assertNotSymlink(path, "review feedback");
   mkdirSync(dirname(path), { recursive: true });
   appendFileSync(path, `${JSON.stringify(entry)}\n`, "utf8");
   return entry;

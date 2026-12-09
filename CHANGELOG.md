@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- Refuse to write `.pi/code-review-settings.json` through a symlinked `.pi` directory or file.
+
 ## [0.2.1]
 
 - Refuse to write `.pi/code-review-feedback.jsonl` through a symlinked `.pi` directory or file and point the feedback git-exclude warning at the feedback log instead of the settings file.
