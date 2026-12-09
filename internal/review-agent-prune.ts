@@ -45,7 +45,11 @@ function pruneStaleGenerationDirectories(root: string, keepKey: string): void {
         continue;
       }
       if (now - latest < STALE_REVIEW_AGENT_DIR_MS) continue;
-      rmSync(dirPath, { recursive: true, force: true });
+      try {
+        rmSync(dirPath, { recursive: true, force: true });
+      } catch {
+        continue;
+      }
     }
   } catch {
     // Best-effort: never let stale-directory cleanup break review teardown.
