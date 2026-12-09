@@ -323,7 +323,7 @@ export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] 
     const items = REVIEW_AGENT_NAMES
       .filter((name) => name.startsWith(currentToken.toLowerCase()))
       .map((name) => ({ value: `${lead}${name} `, label: name }))
-      .filter((item) => parseReviewCommandArgs(item.value).kind !== "error");
+      .filter((item) => parseReviewCommandArgs(item.value).kind === "run");
     return items.length > 0 ? items : null;
   }
 
@@ -339,8 +339,12 @@ export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] 
     if (!flagName.startsWith(currentToken)) continue;
     // Probe the parser with a placeholder value for argument flags so the
     // completion never offers a combination that parseReviewCommandArgs rejects.
+    // A `help` result only counts for --help itself: with --help already in
+    // the prefix the parser short-circuits before exclusion checks, so
+    // accepting `help` there would offer every incompatible combination.
     const probe = argHint ? `${lead}${flagName} ${flagName === "--pr" ? "1" : REVIEW_AGENT_NAMES[0]}` : `${lead}${flagName}`;
-    if (parseReviewCommandArgs(probe).kind === "error") continue;
+    const probeKind = parseReviewCommandArgs(probe).kind;
+    if (probeKind === "error" || (probeKind === "help" && flagName !== "--help")) continue;
     items.push({
       value: `${lead}${flagName} `,
       label: option.flag,

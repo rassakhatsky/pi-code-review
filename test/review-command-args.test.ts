@@ -231,4 +231,17 @@ describe("getReviewCommandCompletions", () => {
     expect(afterNits?.some((item) => item.label === "--all")).toBe(false);
     expect(afterNits?.find((item) => item.label === "--full")?.value).toBe("--nits --full ");
   });
+
+  test("does not let --help in the prefix defeat the parser probe", () => {
+    // Parser returns `help` before exclusion checks, so `--help` must not
+    // unlock incompatible flags or lenses.
+    expect(getReviewCommandCompletions("--help --fix --commit ")).toBeNull();
+    expect(getReviewCommandCompletions("--help --fix --only ")).toBeNull();
+    expect(getReviewCommandCompletions("--help ")).toBeNull();
+    // Same combinations without --help stay parser-valid and offered.
+    expect(getReviewCommandCompletions("--fix ")?.map((item) => item.label)).toContain("--leave-unstaged");
+    expect(getReviewCommandCompletions("--help --fix ")).toBeNull();
+    // --help itself is still offered when the probe result is `help`.
+    expect(getReviewCommandCompletions("--fix ")?.map((item) => item.label)).toContain("--help");
+  });
 });
