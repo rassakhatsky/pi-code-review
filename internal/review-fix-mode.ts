@@ -62,22 +62,23 @@ export function extractFixReportOverview(report: string): string | undefined {
   return Array.from(overview).length > MAX_FIX_OVERVIEW_CHARS ? `${truncateTextByCodePoints(overview, MAX_FIX_OVERVIEW_CHARS)}\n…` : overview;
 }
 
-export async function readCurrentFixBaseline(repoRoot: string): Promise<{ headSha?: string; mainSha?: string }> {
-  let headSha: string | undefined;
-  let mainSha: string | undefined;
+async function readGitRevision(repoRoot: string, args: readonly string[]): Promise<string | undefined> {
   try {
     // Async so slow local git never freezes the TUI event loop.
-    const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
-    headSha = stdout.trim() || undefined;
+    const { stdout } = await execFileAsync("git", args, { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
+    return stdout.trim() || undefined;
   } catch {
-    headSha = undefined;
+    return undefined;
   }
-  try {
-    const { stdout } = await execFileAsync("git", ["rev-parse", "--verify", "refs/heads/main^{commit}"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
-    mainSha = stdout.trim() || undefined;
-  } catch {
-    mainSha = undefined;
-  }
+}
+
+export async function readCurrentFixBaseline(repoRoot: string): Promise<{ headSha?: string; mainSha?: string }> {
+  // The two reads are independent, so run them concurrently; each failure
+  // still maps to an absent SHA instead of failing the other read.
+  const [headSha, mainSha] = await Promise.all([
+    readGitRevision(repoRoot, ["rev-parse", "HEAD"]),
+    readGitRevision(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]),
+  ]);
   return { headSha, mainSha };
 }
 
