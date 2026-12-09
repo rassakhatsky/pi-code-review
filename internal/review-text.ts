@@ -46,10 +46,7 @@ export function sanitizeDiffStatForPrompt(text: string): string {
  * so `Title: a\nBody:` breakout cannot forge a second prompt line.
  */
 export function sanitizePromptSingleLine(text: string, maxChars = 300): string {
-  // eslint-disable-next-line no-control-regex -- intentional: single-line breakout guard.
-  const single = text.replace(/[\r\n]+/g, " ").replace(/[\x00-\x1F\x7F]+/g, "\uFFFD");
-  const collapsed = single.replace(/ {2,}/g, " ").trim();
-  return truncateTextByCodePoints(collapsed, maxChars);
+  return truncateTextByCodePoints(sanitizeDiffStatForPrompt(text), maxChars);
 }
 
 /**

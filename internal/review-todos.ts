@@ -89,7 +89,7 @@ export type ReviewTodoParams = Omit<Static<typeof REVIEW_TODO_PARAMS>, "action">
 // Strict internal shape: wire schema stays loose for Gemini/Copilot compat,
 // but validated params narrow to this so invalid states are unrepresentable
 // past the handler boundary.
-export type ValidReviewTodoParams =
+type ValidReviewTodoParams =
   | { action: "list" }
   | { action: "start" | "complete" | "skip"; id: string; detail?: string }
   | { action: "block"; id: string; detail: string };

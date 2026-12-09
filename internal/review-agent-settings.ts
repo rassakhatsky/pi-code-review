@@ -32,10 +32,10 @@ export type ReviewTierFileSettings = {
   thinking?: ReviewThinkingLevel;
 };
 
-export const REVIEW_FIX_LANDINGS = ["unstaged", "per-fix-commit"] as const;
+const REVIEW_FIX_LANDINGS = ["unstaged", "per-fix-commit"] as const;
 export type ReviewFixLanding = (typeof REVIEW_FIX_LANDINGS)[number];
 
-export const REVIEW_FIX_SELECTIONS = ["select", "all"] as const;
+const REVIEW_FIX_SELECTIONS = ["select", "all"] as const;
 export type ReviewFixSelection = (typeof REVIEW_FIX_SELECTIONS)[number];
 
 export type ReviewFixSettings = {
@@ -131,7 +131,7 @@ export function normalizeReviewFixLanding(value: unknown): ReviewFixLanding | un
     : undefined;
 }
 
-export function normalizeReviewFixSelection(value: unknown): ReviewFixSelection | undefined {
+function normalizeReviewFixSelection(value: unknown): ReviewFixSelection | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return (REVIEW_FIX_SELECTIONS as readonly string[]).includes(trimmed)
@@ -421,7 +421,7 @@ export function findInvalidReviewFileThinking(repoRoot: string): string[] {
 }
 
 /** Fix field names whose saved value no fix normalizer accepts. */
-export function findInvalidReviewFixFields(fixValue: unknown): string[] {
+function findInvalidReviewFixFields(fixValue: unknown): string[] {
   if (fixValue === undefined) return [];
   if (typeof fixValue !== "object" || fixValue === null || Array.isArray(fixValue)) return ["fix"];
   const record = fixValue as Record<string, unknown>;
