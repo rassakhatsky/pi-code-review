@@ -22,6 +22,8 @@ import type { ReviewDiffScope } from "./review-git-scope.js";
 import { REVIEW_AGENT_NAMES, type ReviewAgentName } from "./review-todos.js";
 
 export const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
+// Fallback staging root when the repo `.pi` blocks writes; teardown prunes it too.
+export const FALLBACK_GENERATED_AGENT_BASE_DIR = join(tmpdir(), "pi-code-review-fallback-agents");
 export const REVIEW_SCOPE_GUARD_BRIDGE_FILENAME = "review-git-scope-guard.ts";
 export const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("./review-git-scope-guard.ts", import.meta.url));
 
@@ -135,7 +137,7 @@ export async function ensureProjectReviewAgents(
     ensureReviewAgentDirectory(repoRoot, agentDir);
   } catch (error) {
     if (isReviewAgentSymlinkRefusal(error)) throw error;
-    const fallbackBase = join(tmpdir(), "pi-code-review-fallback-agents");
+    const fallbackBase = FALLBACK_GENERATED_AGENT_BASE_DIR;
     ensureReviewAgentDirectory(tmpdir(), fallbackBase);
     agentDir = join(fallbackBase, generationKey);
     ensureReviewAgentDirectory(fallbackBase, agentDir);

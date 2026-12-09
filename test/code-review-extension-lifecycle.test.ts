@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS, REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS, sweepReviewAgentTempFiles, writeReviewAgentAssetIfChanged } from "../extensions/code-review/index.ts";
+import { FALLBACK_GENERATED_AGENT_BASE_DIR } from "../internal/review-generated-agents.ts";
 import { createReviewTodoState, finalizeReviewTodoState, REVIEW_TODO_ENTRY, REVIEW_TODO_STATUS_KEY, type ReviewTodoState } from "../internal/review-todos.ts";
 import {
   REVIEW_LOOP_MAX_ROUNDS,
@@ -741,6 +742,42 @@ describe("code review extension foreground lifecycle", () => {
     // The finished generation is removed on release: unique keys per review
     // keep concurrent sessions safe without retaining every run for 7 days.
     expect(readdirSync(agentRoot)).not.toContain(generationKey);
+  });
+
+  test("cleans finished and stale fallback agent directories when the repo .pi is blocked", async () => {
+    const { repoRoot } = createReviewRepository();
+    // A regular file blocks .pi, so agent staging falls back to the temp root.
+    writeFileSync(join(repoRoot, ".pi"), "blocked");
+    const staleKey = "e".repeat(64);
+    const freshKey = "f".repeat(64);
+    const staleFallback = join(FALLBACK_GENERATED_AGENT_BASE_DIR, staleKey);
+    const freshFallback = join(FALLBACK_GENERATED_AGENT_BASE_DIR, freshKey);
+    mkdirSync(staleFallback, { recursive: true });
+    writeFileSync(join(staleFallback, "stale.md"), "stale");
+    mkdirSync(freshFallback, { recursive: true });
+    writeFileSync(join(freshFallback, "fresh.md"), "fresh");
+    const oldTime = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    utimesSync(join(staleFallback, "stale.md"), oldTime, oldTime);
+    utimesSync(staleFallback, oldTime, oldTime);
+
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+    await startReviewTurn(harness, "code-review", "", context);
+
+    const state = harness.appendedStates.at(-1);
+    if (!state?.generation || !state.scope) throw new Error("The review state did not retain its generation and scope.");
+    const generationKey = createHash("sha256").update(state.generation).digest("hex");
+    const activeFallback = join(FALLBACK_GENERATED_AGENT_BASE_DIR, generationKey);
+    expect(existsSync(activeFallback)).toBe(true);
+
+    await finishReviewTurn(harness, context);
+
+    // The finished generation is gone and a stale temp generation is pruned;
+    // a fresh concurrent generation in the same temp root survives.
+    expect(existsSync(activeFallback)).toBe(false);
+    expect(existsSync(staleFallback)).toBe(false);
+    expect(existsSync(freshFallback)).toBe(true);
+    rmSync(freshFallback, { recursive: true, force: true });
   });
 
   test("sweeps only stale crash-leftover temps before writing fresh prompts", async () => {

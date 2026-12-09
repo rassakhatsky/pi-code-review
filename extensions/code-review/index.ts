@@ -27,6 +27,7 @@ import { collectChangedFileList, collectCommittedDiff, resolveReviewScope, revie
 import { sanitizePromptSingleLine } from "../../internal/review-text.js";
 import {
   ensureProjectReviewAgents,
+  FALLBACK_GENERATED_AGENT_BASE_DIR,
   GENERATED_AGENT_DIR,
   reviewGenerationAssets,
   reviewGenerationRuntimeAgents,
@@ -208,16 +209,11 @@ const REVIEWER_MODE_ON = 'Reviewer-comment mode is enabled for this review (--re
 export default function codeReviewExtension(pi: ExtensionAPI) {
   const lifecycle = createReviewLifecycleState();
 
-  const pruneStaleReviewAgentDirectories = (state: ReviewTodoState | undefined) => {
-    const repoRoot = state?.scope?.repoRoot;
-    const generation = state ? reviewGenerationForState(state) : undefined;
-    if (!repoRoot || !generation) return;
-    const keepKey = reviewGenerationAssets(generation).generationKey;
-    const root = join(repoRoot, GENERATED_AGENT_DIR);
-    // Never delete directories from concurrent sessions: only prune
-    // package-owned generation directories (64-hex keys) idle longer than
-    // STALE_REVIEW_AGENT_DIR_MS. Anything else under this root is not ours.
-    // The active generation is always kept regardless of age.
+  // Never delete directories from concurrent sessions: only prune
+  // package-owned generation directories (64-hex keys) idle longer than
+  // STALE_REVIEW_AGENT_DIR_MS. Anything else under this root is not ours.
+  // The active generation is always kept regardless of age.
+  const pruneStaleGenerationDirectories = (root: string, keepKey: string) => {
     const now = Date.now();
     try {
       const entries = readdirSync(root, { withFileTypes: true });
@@ -250,6 +246,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     } catch {
       // Best-effort: never let stale-directory cleanup break review teardown.
     }
+  };
+
+  const pruneStaleReviewAgentDirectories = (state: ReviewTodoState | undefined) => {
+    const repoRoot = state?.scope?.repoRoot;
+    const generation = state ? reviewGenerationForState(state) : undefined;
+    if (!repoRoot || !generation) return;
+    const keepKey = reviewGenerationAssets(generation).generationKey;
+    pruneStaleGenerationDirectories(join(repoRoot, GENERATED_AGENT_DIR), keepKey);
+    pruneStaleGenerationDirectories(FALLBACK_GENERATED_AGENT_BASE_DIR, keepKey);
   };
 
   const reviewWorkflowPromptForState = (state: ReviewTodoState | undefined) => {
@@ -572,10 +577,12 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (!repoRoot || !generation) return;
     const keepKey = reviewGenerationAssets(generation).generationKey;
     if (!/^[0-9a-f]{64}$/.test(keepKey)) return;
-    try {
-      rmSync(join(repoRoot, GENERATED_AGENT_DIR, keepKey), { recursive: true, force: true });
-    } catch {
-      // Best-effort: the stale-directory sweep retries later.
+    for (const root of [join(repoRoot, GENERATED_AGENT_DIR), FALLBACK_GENERATED_AGENT_BASE_DIR]) {
+      try {
+        rmSync(join(root, keepKey), { recursive: true, force: true });
+      } catch {
+        // Best-effort: the stale-directory sweep retries later.
+      }
     }
   };
 
