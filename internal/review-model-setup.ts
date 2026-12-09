@@ -3,9 +3,8 @@ import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import {
   collectInvalidReviewFixEnvWarnings,
   deleteReviewSettingsFile,
+  findInvalidReviewFields,
   findInvalidReviewFileFix,
-  findInvalidReviewFileModel,
-  findInvalidReviewFileThinking,
   getReviewSettingsTrackingAsync,
   isTrustedReviewModel,
   normalizeReviewThinking,
@@ -297,21 +296,22 @@ export async function ensureReviewModelSetup(
       "warning",
     );
   }
-  const invalidThinking = findInvalidReviewFileThinking(repoRoot);
+  const invalid = findInvalidReviewFields(settingsStatus.record);
+  const invalidThinking = invalid.thinking;
   if (invalidThinking.length > 0 && ctx.hasUI) {
     ctx.ui.notify(
       `Review settings file has an unrecognized thinking level for ${invalidThinking.join(", ")}; falling back to the session level until fixed.`,
       "warning",
     );
   }
-  const invalidModel = findInvalidReviewFileModel(repoRoot);
+  const invalidModel = invalid.model;
   if (invalidModel.length > 0 && ctx.hasUI) {
     ctx.ui.notify(
       `Review settings file has an unrecognized model for ${invalidModel.join(", ")}; setup will re-prompt for it.`,
       "warning",
     );
   }
-  const invalidFix = findInvalidReviewFileFix(repoRoot);
+  const invalidFix = invalid.fix;
   if (invalidFix.length > 0) {
     ctx.ui.notify(
       `Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`,
