@@ -172,6 +172,8 @@ export function hasReviewDiffCachePage(cacheKey: string): boolean {
 }
 
 export function setReviewDiffCachePage(cacheKey: string, page: { text: string; truncated: boolean; nextOffset?: number; totalChars: number }): void {
+  const prev = reviewDiffCache.get(cacheKey);
+  if (prev !== undefined) reviewDiffCacheChars -= prev.chars;
   reviewDiffCache.delete(cacheKey);
   const pageChars = Array.from(page.text).length;
   reviewDiffCache.set(cacheKey, { ...page, chars: pageChars });
@@ -210,6 +212,8 @@ export function deleteReviewDiffRawInflight(rawKey: string): void {
 
 export function setReviewDiffRawEntry(rawKey: string, text: string): { text: string; chars: string[] } {
   const entry = { text, chars: Array.from(text) };
+  const prev = reviewDiffRawCache.get(rawKey);
+  if (prev !== undefined) reviewDiffRawChars -= prev.chars.length;
   reviewDiffRawCache.delete(rawKey);
   reviewDiffRawCache.set(rawKey, entry);
   reviewDiffRawChars += entry.chars.length;
