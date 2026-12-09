@@ -435,6 +435,7 @@ export async function runReviewFixMode(
     partialSelection
       ? `Apply ONLY the selected validated findings listed above to the working tree (blocking issue/todo first, then non-blocking; skip any unselected findings from the original report). ${movedCarveOut}${fixCommitInstruction}`
       : `Apply each validated fix from the last completed review report (every entry under Findings: blocking issue/todo first, then non-blocking issue/todo/suggestion/nitpick) to the working tree. ${movedCarveOut}${fixCommitInstruction}`,
+    "When adding or updating tests for a fix, fold assertions into an existing cohesive user/business-flow test where that flow already lives (and combine redundant single-permutation tests when flagged) instead of appending standalone single-permutation micro-tests with duplicated setup.",
     "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
     fixCommitPerFinding
       ? "Review the result with plain `git diff` (unstaged leftovers) and `git log` (fix commits) before finishing."

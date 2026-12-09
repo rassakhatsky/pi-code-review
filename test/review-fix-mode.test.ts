@@ -212,6 +212,8 @@ describe("review fix mode baseline guard", () => {
       await runReviewFixMode(pi as never, ctx as never, state);
       expect(sent).toHaveLength(1);
       expect(sent[0]).toContain("topic.txt (+2 more files beyond the reviewed scope)");
+      expect(sent[0]).toContain("fold assertions into an existing cohesive user/business-flow test");
+      expect(sent[0]).toContain("instead of appending standalone single-permutation micro-tests");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
