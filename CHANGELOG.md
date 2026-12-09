@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.2.0]
 
 - Focus `pr-test-analyzer`, finding validation, and `--fix` on cohesive user/business-flow test coverage rather than narrow branch/input permutations, flag newly added redundant permutation test bloat, and keep incremental re-reviews focused on newly changed files so repeated review cycles converge cleanly.
 - Allow `/code-review --fix` to warn and proceed when `HEAD` or local `main` moved since the last review instead of refusing, instructing the fixer to verify each finding against the current working tree.
