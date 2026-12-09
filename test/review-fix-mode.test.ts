@@ -692,6 +692,33 @@ describe("runReviewFixMode interactive selection", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  test("re-reads baseline after selection prompt when HEAD commits during prompting", async () => {
+    const { root, git } = makeRepo();
+    const state = makeState(root, git, 3);
+    let headDuringPrompt = "";
+    const { pi, ctx, dispatched, notices } = makeFixCtx(root, state, SAMPLE_REPORT, {
+      custom: async (factory) => {
+        writeFileSync(join(root, "during.txt"), "during\n");
+        git("add", "during.txt");
+        git("commit", "-m", "during prompt");
+        headDuringPrompt = git("rev-parse", "HEAD");
+        return drivePicker(["\r"])(factory);
+      },
+    });
+
+    const ok = await runReviewFixMode(pi, ctx, state, undefined, {
+      env: {},
+      fileResolution: { kind: "absent" },
+      tracking: trusted,
+    });
+    expect(ok).toBe(true);
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toContain(headDuringPrompt);
+    expect(dispatched[0]).toContain("HEAD or local main moved since the review");
+    expect(notices.some((message) => message.includes("HEAD moved since the last review"))).toBe(true);
+    rmSync(root, { recursive: true, force: true });
+  });
+
   test("keeps entry-capped truncation when the selected subset exceeds the fix report cap", async () => {
     const { root, git } = makeRepo();
     const state = makeState(root, git, 12);
