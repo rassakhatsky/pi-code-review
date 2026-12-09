@@ -116,7 +116,6 @@ export function createReviewTodoPersistence({
   };
 
   return {
-    notifyReviewTodoPersistenceFailure,
     updateReviewTodoStateInMemory,
     setReviewTodoState,
     retryPendingReviewTodoPersistence,
