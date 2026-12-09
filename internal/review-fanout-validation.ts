@@ -48,14 +48,13 @@ export function diagnosticText(value: unknown): string | undefined {
 const MAX_FAILURE_DETAIL_CHARS = 450;
 const FAILURE_DETAIL_HEAD_CHARS = 240;
 const FAILURE_DETAIL_TAIL_CHARS = 200;
-const FAILURE_DETAIL_TRUNCATED_CHARS = 400;
 export function boundReviewFailureDetail(detail: string): string {
   const chars = Array.from(detail);
   if (chars.length <= MAX_FAILURE_DETAIL_CHARS) return detail;
-  const omitted = chars.length - FAILURE_DETAIL_TRUNCATED_CHARS;
   const headRaw = truncateWithSeparatorBackup(chars.slice(0, FAILURE_DETAIL_HEAD_CHARS).join(""), 221, 150);
   const head = headRaw.endsWith("…") ? headRaw.slice(0, -1) : headRaw;
   const tail = chars.slice(chars.length - FAILURE_DETAIL_TAIL_CHARS).join("");
+  const omitted = chars.length - Array.from(head).length - FAILURE_DETAIL_TAIL_CHARS;
   return `${head}…[+${omitted} chars]…${tail}`;
 }
 
