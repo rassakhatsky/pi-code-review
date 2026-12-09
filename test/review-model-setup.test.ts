@@ -31,6 +31,7 @@ type Model = { id: string; provider: string; reasoning: boolean; thinkingLevelMa
 type CtxOptions = {
   models?: Model[] | (() => Model[]);
   scopedModels?: Array<{ model: unknown }>;
+  hasUI?: boolean;
   select: (title: string, options: string[]) => Promise<string | undefined>;
   confirm?: () => Promise<boolean>;
   notify?: (message: string, level: string) => void;
@@ -38,7 +39,7 @@ type CtxOptions = {
 
 function makeCtx(options: CtxOptions): ExtensionContext {
   const ctx: Record<string, unknown> = {
-    hasUI: true,
+    hasUI: options.hasUI ?? true,
     ui: {
       select: options.select,
       confirm: options.confirm ?? (async () => false),
@@ -992,6 +993,25 @@ describe("review model setup", () => {
       expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("saved");
       expect(warnings.some((w) => w.includes("unable to update git exclude"))).toBe(true);
     });
+  });
+
+  test("headless setup does not notify about invalid fix config", async () => {
+    await withRepo(async (repoRoot) => {
+      process.env.PI_REVIEW_FIX_LANDING = "bogus";
+      try {
+        const warnings: string[] = [];
+        const ctx = makeCtx({
+          models: [],
+          hasUI: false,
+          select: async () => { throw new Error("headless setup must not prompt"); },
+          notify: (message) => { warnings.push(message); },
+        });
+        expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("no-change");
+        expect(warnings).toEqual([]);
+      } finally {
+        delete process.env.PI_REVIEW_FIX_LANDING;
+      }
+    }, { reviewer: { model: "inherit", thinking: "low" }, fix: { includeOptional: true } });
   });
 
   test("uncertain tracking warns and ignores saved model but keeps thinking", async () => {

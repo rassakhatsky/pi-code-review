@@ -312,7 +312,7 @@ export async function ensureReviewModelSetup(
     );
   }
   const invalidFix = invalid.fix;
-  if (invalidFix.length > 0) {
+  if (invalidFix.length > 0 && ctx.hasUI) {
     ctx.ui.notify(
       `Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`,
       "warning",
@@ -325,11 +325,13 @@ export async function ensureReviewModelSetup(
     ctx.ui.notify(trackingWarning, "warning");
   }
   const fixTrackingWarning = reviewTrackedFixWarning(tracking, existing);
-  if (fixTrackingWarning) {
+  if (fixTrackingWarning && ctx.hasUI) {
     ctx.ui.notify(fixTrackingWarning, "warning");
   }
-  for (const warning of collectInvalidReviewFixEnvWarnings(env)) {
-    ctx.ui.notify(warning, "warning");
+  if (ctx.hasUI) {
+    for (const warning of collectInvalidReviewFixEnvWarnings(env)) {
+      ctx.ui.notify(warning, "warning");
+    }
   }
   // --config with a readable file offers Keep / Update / Reset first so a
   // re-run never clobbers a good config and reset (delete file) restores
