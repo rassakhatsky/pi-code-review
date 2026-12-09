@@ -6,19 +6,15 @@ import {
   buildTruncatedFixReport,
   findLatestReviewTodoIndex,
   isTruncationIncompleteReview,
-  lastAssistantMessageBeforeLatestTodo,
+  loadReusableReviewReport,
+  MAX_FIX_REPORT_CHARS,
   readCurrentFixBaseline,
 } from "./review-fix-mode.js";
-import {
-  findPublishedReviewFindingsHeader,
-  publishedReviewFindingsCount,
-} from "./review-report-parse.js";
 import { isRecord, type ReviewTodoState } from "./review-todos.js";
 
 // Post-hoc reviewer comments reuse the last published report so a bare
 // `/code-review --reviewer` after a run does not re-run the reviewer fan-out.
 // Same fire-and-forget dispatch shape as --fix: no turn lease, no timers.
-const MAX_REVIEWER_REPORT_CHARS = 8_000;
 
 const REVIEWER_COMMENTS_HEADER_PATTERN = /^#{1,6}[ \t]+Comments for the author/im;
 
@@ -88,25 +84,15 @@ export async function runReviewReviewerMode(
     ctx.ui.notify(`Local main moved since the last review (reviewed ${reviewerScope.mainSha}, now ${baseline.mainSha}); running a fresh review with comments instead.`, "warning");
     return false;
   }
-  // A fresh or compacted session has no report in model context; refuse
-  // rather than guess comments from the checklist alone.
-  const lastReport = lastAssistantMessageBeforeLatestTodo(ctx);
-  if (lastReport === undefined) {
-    ctx.ui.notify("No published review report found in this session; running a fresh review with comments instead.", "warning");
-    return false;
-  }
-  const textFindingsCount = publishedReviewFindingsCount(lastReport);
-  if (textFindingsCount === undefined && completed.findingsCount !== undefined && findPublishedReviewFindingsHeader(lastReport) !== null) {
-    ctx.ui.notify("Review report Findings count could not be parsed; running a fresh review with comments instead.", "warning");
-    return false;
-  }
-  if (textFindingsCount !== undefined && textFindingsCount !== completed.findingsCount) {
-    ctx.ui.notify(
-      `Review findings count mismatch (checklist says ${completed.findingsCount ?? "unknown"}, report text has ${textFindingsCount}); using the report text.`,
-      "warning",
-    );
-  }
-  const effectiveFindingsCount = textFindingsCount ?? completed.findingsCount;
+  // A fresh or compacted session has no report in model context; fall
+  // through rather than guess comments from the checklist alone.
+  const reusable = loadReusableReviewReport(ctx, completed, {
+    noReport: "No published review report found in this session; running a fresh review with comments instead.",
+    unparsableFindingsCount: "Review report Findings count could not be parsed; running a fresh review with comments instead.",
+  });
+  if (!reusable) return false;
+  const lastReport = reusable.report;
+  const effectiveFindingsCount = reusable.effectiveFindingsCount;
   if (effectiveFindingsCount === undefined) {
     ctx.ui.notify("Review report Findings count could not be parsed; running a fresh review with comments instead.", "warning");
     return false;
@@ -121,14 +107,14 @@ export async function runReviewReviewerMode(
   }
   let reviewerReport = lastReport;
   let reviewerOmissionNote: string | undefined;
-  if (Array.from(lastReport).length > MAX_REVIEWER_REPORT_CHARS) {
+  if (Array.from(lastReport).length > MAX_FIX_REPORT_CHARS) {
     const truncated = buildTruncatedFixReport(lastReport, {
       omittedTrailer: "no comments generated for omitted entries",
     });
     reviewerReport = truncated.text;
     if (truncated.unparsed) {
       ctx.ui.notify(
-        `Review report exceeds ${MAX_REVIEWER_REPORT_CHARS} chars and its entries could not be parsed; the reviewer prompt keeps head plus tail with the Code overview when present.`,
+        `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars and its entries could not be parsed; the reviewer prompt keeps head plus tail with the Code overview when present.`,
         "warning",
       );
       reviewerOmissionNote =
@@ -136,7 +122,7 @@ export async function runReviewReviewerMode(
     } else {
       const totalKept = truncated.keptEntries + truncated.omittedEntries;
       ctx.ui.notify(
-        `Review report exceeds ${MAX_REVIEWER_REPORT_CHARS} chars; the reviewer prompt keeps the Code overview when present plus ${truncated.keptEntries} of ${totalKept} finding entries.`,
+        `Review report exceeds ${MAX_FIX_REPORT_CHARS} chars; the reviewer prompt keeps the Code overview when present plus ${truncated.keptEntries} of ${totalKept} finding entries.`,
         "warning",
       );
       if (truncated.omittedEntries > 0) {

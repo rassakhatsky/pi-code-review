@@ -38,7 +38,7 @@ const execFileAsync = promisify(execFile);
 
 // Fix mode embeds the last published report so a fresh or compacted session
 // does not guess fixes from the checklist alone.
-const MAX_FIX_REPORT_CHARS = 8_000;
+export const MAX_FIX_REPORT_CHARS = 8_000;
 const MAX_FIX_OVERVIEW_CHARS = 2_000;
 
 // Truncated review_diff coverage settles as `incomplete` with the partial
@@ -187,6 +187,46 @@ export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): str
   return undefined;
 }
 
+export type ReusableReviewReportRefusals = {
+  noReport: string;
+  unparsableFindingsCount: string;
+};
+
+// Shared gate for --fix and --reviewer: both reuse the last published report
+// and must agree on when it is unusable, so the checks cannot drift.
+export function loadReusableReviewReport(
+  ctx: ExtensionContext,
+  completed: Pick<ReviewTodoState, "findingsCount">,
+  refusals: ReusableReviewReportRefusals,
+): { report: string; effectiveFindingsCount: number | undefined } | undefined {
+  // A fresh or compacted session has no report in model context; refuse
+  // rather than let the caller guess from the checklist alone.
+  // security: never trust the persisted count alone — a lying `report`
+  // detail could otherwise suppress real blockers with "no findings".
+  const report = lastAssistantMessageBeforeLatestTodo(ctx);
+  if (report === undefined) {
+    ctx.ui.notify(refusals.noReport, "warning");
+    return undefined;
+  }
+  // Single source of truth is the report text the caller sees. Re-derive
+  // the count and refuse to let a mismatched checklist count drive branches.
+  const textFindingsCount = publishedReviewFindingsCount(report);
+  if (textFindingsCount === undefined && completed.findingsCount !== undefined && findPublishedReviewFindingsHeader(report) !== null) {
+    // A Findings header with an unparsable count leaves a claimed checklist
+    // count unconfirmed: it may be lying, so stop instead of trusting it.
+    // A fully unknown count still proceeds for the caller to decide.
+    ctx.ui.notify(refusals.unparsableFindingsCount, "warning");
+    return undefined;
+  }
+  if (textFindingsCount !== undefined && textFindingsCount !== completed.findingsCount) {
+    ctx.ui.notify(
+      `Review findings count mismatch (checklist says ${completed.findingsCount ?? "unknown"}, report text has ${textFindingsCount}); using the report text.`,
+      "warning",
+    );
+  }
+  return { report, effectiveFindingsCount: textFindingsCount ?? completed.findingsCount };
+}
+
 export type ReviewFixCliOverrides = {
   landing?: ReviewFixLanding;
   selection?: ReviewFixSelection;
@@ -263,32 +303,13 @@ export async function runReviewFixMode(
     ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");
     return false;
   }
-  // A fresh or compacted session has no report in model context;
-  // refuse rather than let fix mode guess from the checklist alone.
-  // security: never trust the persisted count alone — a lying `report`
-  // detail could otherwise suppress real blockers with "no findings".
-  const lastReport = lastAssistantMessageBeforeLatestTodo(ctx);
-  if (lastReport === undefined) {
-    ctx.ui.notify("No published review report found in this session; rerun /code-review before --fix.", "warning");
-    return false;
-  }
-  // Single source of truth is the report text the fixer sees. Re-derive
-  // the count and refuse to let a mismatched checklist count drive branches.
-  const textFindingsCount = publishedReviewFindingsCount(lastReport);
-  if (textFindingsCount === undefined && completed.findingsCount !== undefined && findPublishedReviewFindingsHeader(lastReport) !== null) {
-    // A Findings header with an unparsable count leaves a claimed checklist
-    // count unconfirmed: it may be lying, so stop instead of trusting it.
-    // A fully unknown count still proceeds below.
-    ctx.ui.notify("Review report Findings count could not be parsed; rerun /code-review before --fix.", "warning");
-    return false;
-  }
-  if (textFindingsCount !== undefined && textFindingsCount !== completed.findingsCount) {
-    ctx.ui.notify(
-      `Review findings count mismatch (checklist says ${completed.findingsCount ?? "unknown"}, report text has ${textFindingsCount}); using the report text.`,
-      "warning",
-    );
-  }
-  const effectiveFindingsCount = textFindingsCount ?? completed.findingsCount;
+  const reusable = loadReusableReviewReport(ctx, completed, {
+    noReport: "No published review report found in this session; rerun /code-review before --fix.",
+    unparsableFindingsCount: "Review report Findings count could not be parsed; rerun /code-review before --fix.",
+  });
+  if (!reusable) return false;
+  const lastReport = reusable.report;
+  const effectiveFindingsCount = reusable.effectiveFindingsCount;
   // Effective landing is CLI once, then env, then repo file, then the
   // safe default (unstaged). Configured answers skip their prompts;
   // unconfigured paths keep the ask/stop behavior.
