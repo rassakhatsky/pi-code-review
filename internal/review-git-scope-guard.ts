@@ -70,6 +70,9 @@ export {
 };
 
 const INTERNAL_SUBAGENT_PATH_PATTERN = /(?:^|[\\/])(?:\.pi[\\/]agent[\\/]sessions|subagent-artifacts)(?:[\\/]|$)/i;
+// Built-in tools that take a single path; all four share the artifact check.
+const ARTIFACT_PATH_TOOL_NAMES = ["read", "find", "grep", "ls"] as const;
+type ArtifactPathToolName = (typeof ARTIFACT_PATH_TOOL_NAMES)[number];
 const REVIEW_DIFF_PARAMETERS = Type.Object({
   path: Type.String({ description: "Repository-relative path of a file in the resolved review scope." }),
   offset: Type.Optional(Type.Integer({ minimum: 0, description: "Character offset for paginated per-file diff retrieval; use details.nextOffset when details.truncated is true." })),
@@ -210,36 +213,14 @@ export function registerReviewGitScopeGuard(
       return undefined;
     }
 
-    if (isToolCallEventType("read", event)) {
+    for (const toolName of ARTIFACT_PATH_TOOL_NAMES) {
+      if (!isToolCallEventType<ArtifactPathToolName, { path: string }>(toolName, event)) continue;
       const reason = reviewSubagentArtifactViolation(event.input.path);
       if (reason) {
         ctx.abort();
         return { block: true, reason };
       }
-    }
-
-    if (isToolCallEventType("find", event)) {
-      const reason = reviewSubagentArtifactViolation(event.input.path);
-      if (reason) {
-        ctx.abort();
-        return { block: true, reason };
-      }
-    }
-
-    if (isToolCallEventType("grep", event)) {
-      const reason = reviewSubagentArtifactViolation(event.input.path);
-      if (reason) {
-        ctx.abort();
-        return { block: true, reason };
-      }
-    }
-
-    if (isToolCallEventType("ls", event)) {
-      const reason = reviewSubagentArtifactViolation(event.input.path);
-      if (reason) {
-        ctx.abort();
-        return { block: true, reason };
-      }
+      break;
     }
 
     return undefined;
