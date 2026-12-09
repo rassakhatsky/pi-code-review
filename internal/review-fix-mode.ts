@@ -133,6 +133,14 @@ export function buildTruncatedFixReport(report: string, options?: { omittedTrail
       omitted += 1;
     }
   }
+  if (kept.length === 0) {
+    // Never dispatch a 0-finding --fix prompt: keep a truncated head of the
+    // first finding so the fix turn still sees the report's top entry.
+    const firstChars = Array.from(blocks[0]!);
+    const prefixLength = Math.max(0, MAX_FIX_REPORT_CHARS - used - 1);
+    kept.push(`${firstChars.slice(0, prefixLength).join("")}…`);
+    omitted = blocks.length - 1;
+  }
   const omittedNote = omitted > 0 ? `\n\n…(${omitted} of ${blocks.length} entries omitted for length; ${omittedTrailer})` : "";
   return {
     text: `${overviewText}${kept.join("\n\n")}${omittedNote}\n\n(truncated from ${totalChars} chars)`,

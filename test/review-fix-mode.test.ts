@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { writeReviewSettingsFile } from "../internal/review-agent-settings.ts";
 import { reviewSettingsTrackingForTest } from "../internal/review-agent-settings.ts";
-import { runReviewFixMode } from "../internal/review-fix-mode.ts";
+import { buildTruncatedFixReport, runReviewFixMode } from "../internal/review-fix-mode.ts";
 import {
   createFixSelectionComponent,
   parseFixFindingEntries,
@@ -747,6 +747,15 @@ describe("runReviewFixMode interactive selection", () => {
     expect(refused.ok).toBe(false);
     expect(refused.dispatched).toHaveLength(0);
     expect(refused.notices.some((message) => message.includes("Could not verify HEAD and local main"))).toBe(true);
+  });
+
+  test("keeps a truncated first finding when every block exceeds the fix report cap", () => {
+    const huge = `- **issue (blocking):** Oversized finding\n  Check: ${"y".repeat(9000)}`;
+    const truncated = buildTruncatedFixReport(`## Findings (1)\n${huge}\n`);
+    expect(truncated.keptEntries).toBe(1);
+    expect(truncated.omittedEntries).toBe(0);
+    expect(truncated.text).toContain("Oversized finding");
+    expect(truncated.text.length).toBeLessThanOrEqual(8_000);
   });
 
   test("keeps entry-capped truncation when the selected subset exceeds the fix report cap", async () => {
