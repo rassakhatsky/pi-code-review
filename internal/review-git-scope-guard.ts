@@ -214,7 +214,7 @@ export function registerReviewGitScopeGuard(
     }
 
     for (const toolName of ARTIFACT_PATH_TOOL_NAMES) {
-      if (!isToolCallEventType<ArtifactPathToolName, { path: string }>(toolName, event)) continue;
+      if (!isToolCallEventType<ArtifactPathToolName, { path?: string }>(toolName, event)) continue;
       const reason = reviewSubagentArtifactViolation(event.input.path);
       if (reason) {
         ctx.abort();

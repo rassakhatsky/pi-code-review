@@ -164,8 +164,8 @@ export function assistantMessageText(message: Record<string, unknown> | undefine
 export function findLatestReviewTodoIndex(entries: readonly unknown[]): number {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     // SAFETY: session entries are untyped at the boundary; narrow to custom type shape before use.
-    const entry = entries[index] as { type?: string; customType?: string };
-    if (entry.type === "custom" && entry.customType === REVIEW_TODO_ENTRY) return index;
+    const entry = entries[index] as { type?: string; customType?: string } | null | undefined;
+    if (entry?.type === "custom" && entry.customType === REVIEW_TODO_ENTRY) return index;
   }
   return -1;
 }

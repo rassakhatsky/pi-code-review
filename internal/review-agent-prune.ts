@@ -1,4 +1,4 @@
-import { readdirSync, rmSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
   FALLBACK_GENERATED_AGENT_BASE_DIR,
@@ -13,11 +13,20 @@ import type { ReviewTodoState } from "./review-todos.js";
 // session A's live review assets.
 export const STALE_REVIEW_AGENT_DIR_MS = 7 * 24 * 60 * 60 * 1000;
 
+function isRealDirectory(path: string): boolean {
+  try {
+    return lstatSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 // Never delete directories from concurrent sessions: only prune
 // package-owned generation directories (64-hex keys) idle longer than
 // STALE_REVIEW_AGENT_DIR_MS. Anything else under this root is not ours.
 // The active generation is always kept regardless of age.
 function pruneStaleGenerationDirectories(root: string, keepKey: string): void {
+  if (!isRealDirectory(root)) return;
   const now = Date.now();
   try {
     const entries = readdirSync(root, { withFileTypes: true });
@@ -75,8 +84,11 @@ export function removeFinishedReviewAgentDirectory(state: ReviewTodoState | unde
   const keepKey = reviewGenerationAssets(generation).generationKey;
   if (!/^[0-9a-f]{64}$/.test(keepKey)) return;
   for (const root of [join(repoRoot, GENERATED_AGENT_DIR), FALLBACK_GENERATED_AGENT_BASE_DIR]) {
+    if (!isRealDirectory(root)) continue;
+    const dirPath = join(root, keepKey);
+    if (!isRealDirectory(dirPath)) continue;
     try {
-      rmSync(join(root, keepKey), { recursive: true, force: true });
+      rmSync(dirPath, { recursive: true, force: true });
     } catch {
       // Best-effort: the stale-directory sweep retries later.
     }
