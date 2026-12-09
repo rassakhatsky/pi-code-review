@@ -4,6 +4,7 @@ import { sanitizeReviewPathForPrompt } from "./review-text.js";
 import {
   assistantMessageText,
   buildTruncatedFixReport,
+  findLatestReviewTodoIndex,
   isTruncationIncompleteReview,
   lastAssistantMessageBeforeLatestTodo,
   readCurrentFixBaseline,
@@ -12,7 +13,7 @@ import {
   findPublishedReviewFindingsHeader,
   publishedReviewFindingsCount,
 } from "./review-report-parse.js";
-import { REVIEW_TODO_ENTRY, isRecord, type ReviewTodoState } from "./review-todos.js";
+import { isRecord, type ReviewTodoState } from "./review-todos.js";
 
 // Post-hoc reviewer comments reuse the last published report so a bare
 // `/code-review --reviewer` after a run does not re-run the reviewer fan-out.
@@ -23,14 +24,7 @@ const REVIEWER_COMMENTS_HEADER_PATTERN = /^#{1,6}[ \t]+Comments for the author/i
 
 function hasPostTodoReviewerComments(ctx: ExtensionContext): boolean {
   const entries = ctx.sessionManager.getBranch();
-  let todoIndex = -1;
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index] as unknown as { type?: string; customType?: string };
-    if (entry.type === "custom" && entry.customType === REVIEW_TODO_ENTRY) {
-      todoIndex = index;
-      break;
-    }
-  }
+  const todoIndex = findLatestReviewTodoIndex(entries);
   if (todoIndex < 0) return false;
   for (let index = todoIndex + 1; index < entries.length; index += 1) {
     const entry = entries[index] as unknown as { type?: string; message?: unknown };
