@@ -1302,6 +1302,58 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     lifecycle.reviewTodoState = correctPublishedReportTodoCount(lifecycle.reviewTodoState, assistantMessageText(message)).state;
   };
 
+  // Shared start-and-dispatch flow for first reviews and loop re-reviews:
+  // persist the checklist, bind the prompt to its generation, then dispatch.
+  // Every failure exit notifies with the caller's label and disarms any loop.
+  const startAndDispatchReview = (
+    ctx: ExtensionContext,
+    prepared: { message: string; state: ReviewTodoState },
+    options: { startErrorLabel: string; beforeDispatch?: () => void },
+  ): void => {
+    try {
+      beginReviewTodo(ctx, prepared.state);
+    } catch (error) {
+      lifecycle.reviewScopeGuardActive = false;
+      lifecycle.activeReviewScope = undefined;
+      disarmReviewLoop(lifecycle);
+      restoreReviewTools();
+      ctx.ui.notify(`Unable to ${options.startErrorLabel}: ${error instanceof Error ? error.message : String(error)}`, "error");
+      return;
+    }
+    const generation = reviewGenerationForState(prepared.state);
+    if (!generation) {
+      disarmReviewLoop(lifecycle);
+      finishReviewAfterTerminalFailure(ctx, "review generation identity was unavailable");
+      return;
+    }
+    lifecycle.pendingReviewPrompt = {
+      generation,
+      inputObserved: false,
+      candidateInvalidated: false,
+    };
+    options.beforeDispatch?.();
+    try {
+      // Reviewer fan-out is intentionally foreground-only. The review prompt is
+      // claimed by the matching before_agent_start event.
+      // SAFETY: the cast only probes for a thenable and never assumes one; a void return stays undefined.
+      const dispatch = pi.sendUserMessage(prepared.message) as unknown as Promise<void> | undefined;
+      // Pi 1.0.2 can discard this dispatch promise in both its ExtensionAPI
+      // wrapper and bound runtime action. That runtime has no extension-visible
+      // error lifecycle, so the original asynchronous failure cannot be
+      // preserved here. Observe a returned promise when available, but always
+      // retain the intentional bounded cleanup fallback.
+      reviewDispatch.scheduleReviewPromptDispatchTimeout(ctx, generation);
+      if (typeof dispatch?.then === "function") {
+        reviewDispatch.observeReviewPromptDispatch(ctx, generation, dispatch);
+      }
+    } catch (error) {
+      lifecycle.pendingReviewPrompt = undefined;
+      lifecycle.reviewTurnActive = false;
+      disarmReviewLoop(lifecycle);
+      finishReviewAfterTerminalFailure(ctx, `review prompt dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
   // Loop re-review for a settled fix turn, extracted from the agent_settled
   // handler so the settlement flow stays readable. Every failure exit disarms
   // the loop with its own stop message; the stale-entry guard below returns
@@ -1404,41 +1456,12 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       ctx.ui.notify(loopPrepared.message, "info");
       return;
     }
-    try {
-      beginReviewTodo(ctx, loopPrepared.state);
-    } catch (error) {
-      lifecycle.reviewScopeGuardActive = false;
-      lifecycle.activeReviewScope = undefined;
-      disarmReviewLoop(lifecycle);
-      restoreReviewTools();
-      ctx.ui.notify(`Unable to start loop re-review: ${error instanceof Error ? error.message : String(error)}`, "error");
-      return;
-    }
-    const loopGeneration = reviewGenerationForState(loopPrepared.state);
-    if (!loopGeneration) {
-      disarmReviewLoop(lifecycle);
-      finishReviewAfterTerminalFailure(ctx, "review generation identity was unavailable");
-      return;
-    }
-    lifecycle.pendingReviewPrompt = {
-      generation: loopGeneration,
-      inputObserved: false,
-      candidateInvalidated: false,
-    };
-    lifecycle.reviewLoopState = { remaining: loopAtEntry.remaining - 1, maxRounds: loopAtEntry.maxRounds, phase: "review" };
-    try {
-      // SAFETY: the cast only probes for a thenable and never assumes one; a void return stays undefined.
-      const dispatch = pi.sendUserMessage(loopPrepared.message) as unknown as Promise<void> | undefined;
-      reviewDispatch.scheduleReviewPromptDispatchTimeout(ctx, loopGeneration);
-      if (typeof dispatch?.then === "function") {
-        reviewDispatch.observeReviewPromptDispatch(ctx, loopGeneration, dispatch);
-      }
-    } catch (error) {
-      lifecycle.pendingReviewPrompt = undefined;
-      lifecycle.reviewTurnActive = false;
-      disarmReviewLoop(lifecycle);
-      finishReviewAfterTerminalFailure(ctx, `review prompt dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    startAndDispatchReview(ctx, loopPrepared, {
+      startErrorLabel: "start loop re-review",
+      beforeDispatch: () => {
+        lifecycle.reviewLoopState = { remaining: loopAtEntry.remaining - 1, maxRounds: loopAtEntry.maxRounds, phase: "review" };
+      },
+    });
   };
 
   // Settlement auto-fix, extracted from the agent_settled handler. Returns
@@ -1886,50 +1909,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(warning, "warning");
         }
 
-        try {
-          beginReviewTodo(ctx, preparedReview.state);
-        } catch (error) {
-          lifecycle.reviewScopeGuardActive = false;
-          lifecycle.activeReviewScope = undefined;
-          disarmReviewLoop(lifecycle);
-          restoreReviewTools();
-          ctx.ui.notify(
-            `Unable to start code review: ${error instanceof Error ? error.message : String(error)}`,
-            "error",
-          );
-          return;
-        }
-
-        const generation = reviewGenerationForState(preparedReview.state);
-        if (!generation) {
-          disarmReviewLoop(lifecycle);
-          finishReviewAfterTerminalFailure(ctx, "review generation identity was unavailable");
-          return;
-        }
-        lifecycle.pendingReviewPrompt = {
-          generation,
-          inputObserved: false,
-          candidateInvalidated: false,
-        };
-        try {
-          // Reviewer fan-out is intentionally foreground-only. The review
-          // prompt is claimed by the matching before_agent_start event.
-          // SAFETY: the cast only probes for a thenable (`typeof dispatch?.then`) and never assumes one; a void return stays undefined.
-          const dispatch = pi.sendUserMessage(preparedReview.message) as unknown as Promise<void> | undefined;
-          // Pi 1.0.2 can discard this dispatch promise in both its
-          // ExtensionAPI wrapper and bound runtime action. That runtime has no
-          // extension-visible error lifecycle, so the original asynchronous
-          // failure cannot be preserved here. Observe a returned promise when
-          // available, but always retain the intentional bounded cleanup fallback.
-          reviewDispatch.scheduleReviewPromptDispatchTimeout(ctx, generation);
-          if (typeof dispatch?.then === "function") {
-            reviewDispatch.observeReviewPromptDispatch(ctx, generation, dispatch);
-          }
-        } catch (error) {
-          lifecycle.pendingReviewPrompt = undefined;
-          lifecycle.reviewTurnActive = false;
-          finishReviewAfterTerminalFailure(ctx, `review prompt dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
-        }
+        startAndDispatchReview(ctx, preparedReview, { startErrorLabel: "start code review" });
       },
     });
 
