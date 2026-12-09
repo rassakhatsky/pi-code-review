@@ -621,6 +621,7 @@ describe("runReviewFixMode interactive selection", () => {
       mode?: string;
       hasUI?: boolean;
       custom?: (factory: CustomFactory) => Promise<unknown>;
+      select?: () => Promise<string>;
     } = {},
   ) {
     const dispatched: string[] = [];
@@ -643,7 +644,7 @@ describe("runReviewFixMode interactive selection", () => {
         notify: (message: string) => { notices.push(message); },
         select: async () => {
           counts.select += 1;
-          return "Leave fixes unstaged";
+          return options.select ? await options.select() : "Leave fixes unstaged";
         },
         custom: async (factory: CustomFactory) => {
           counts.custom += 1;
@@ -756,6 +757,56 @@ describe("runReviewFixMode interactive selection", () => {
       custom: async (factory) => {
         git("update-ref", "-d", "refs/heads/main");
         return drivePicker(["\r"])(factory);
+      },
+    });
+
+    const ok = await runReviewFixMode(pi, ctx, state, undefined, {
+      env: {},
+      fileResolution: { kind: "absent" },
+      tracking: trusted,
+    });
+    expect(ok).toBe(false);
+    expect(dispatched).toHaveLength(0);
+    expect(notices.some((message) => message.includes("Could not verify HEAD and local main"))).toBe(true);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test("re-reads baseline after landing prompt when HEAD commits during prompting", async () => {
+    const { root, git } = makeRepo();
+    const state = makeState(root, git, 3);
+    let headDuringLanding = "";
+    const { pi, ctx, dispatched, notices } = makeFixCtx(root, state, SAMPLE_REPORT, {
+      custom: drivePicker(["\r"]),
+      select: async () => {
+        writeFileSync(join(root, "landing.txt"), "landing\n");
+        git("add", "landing.txt");
+        git("commit", "-m", "during landing prompt");
+        headDuringLanding = git("rev-parse", "HEAD");
+        return "Leave fixes unstaged";
+      },
+    });
+
+    const ok = await runReviewFixMode(pi, ctx, state, undefined, {
+      env: {},
+      fileResolution: { kind: "absent" },
+      tracking: trusted,
+    });
+    expect(ok).toBe(true);
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toContain(headDuringLanding);
+    expect(dispatched[0]).toContain("HEAD or local main moved since the review");
+    expect(notices.some((message) => message.includes("HEAD moved since the last review"))).toBe(true);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test("refuses when baseline becomes unverifiable during landing prompt", async () => {
+    const { root, git } = makeRepo();
+    const state = makeState(root, git, 3);
+    const { pi, ctx, dispatched, notices } = makeFixCtx(root, state, SAMPLE_REPORT, {
+      custom: drivePicker(["\r"]),
+      select: async () => {
+        git("update-ref", "-d", "refs/heads/main");
+        return "Leave fixes unstaged";
       },
     });
 
