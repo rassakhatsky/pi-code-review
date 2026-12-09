@@ -491,16 +491,10 @@ export function renderReviewTodo(ctx: ExtensionContext, state: ReviewTodoState |
   const completed = state.items.filter((item) => item.status === "completed" || item.status === "skipped").length;
   const blocked = state.items.filter((item) => item.status === "blocked").length;
   const progress = `${completed}/${state.items.length}`;
-  const statusLabel = state.active
-    ? `review ${progress}`
-    : state.outcome === "complete"
-      ? `review ✓ ${progress}`
-      : `review ! ${progress}`;
-  const statusLine = state.outcome === "incomplete" || blocked > 0
-    ? ctx.ui.theme.fg("warning", statusLabel)
-    : state.active
-      ? ctx.ui.theme.fg("accent", statusLabel)
-      : ctx.ui.theme.fg("success", statusLabel);
+  const statusLabel = state.active ? `review ${progress}` : `review ! ${progress}`;
+  const statusLine = state.active && blocked === 0
+    ? ctx.ui.theme.fg("accent", statusLabel)
+    : ctx.ui.theme.fg("warning", statusLabel);
 
   ctx.ui.setStatus(REVIEW_TODO_STATUS_KEY, statusLine);
 }
