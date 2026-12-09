@@ -3092,22 +3092,29 @@ describe("code review extension foreground lifecycle", () => {
     const head = await reviewDiff.execute("tool-call", { path: "big.txt" }, undefined, undefined, context) as { details?: { truncated?: boolean; nextOffset?: number } };
     expect(head.details?.truncated).toBe(true);
 
-    const blockedDiff = await reviewTodo.execute("tool-call", { action: "complete", id: "diff" }, undefined, undefined, context) as { content: Array<{ text: string }>; details: { error?: string } };
+    const blockedDiff = await reviewTodo.execute("tool-call", { action: "complete", id: "diff" }, undefined, undefined, context) as { content: Array<{ text: string }>; details: { error?: string }; isError?: boolean };
+    expect(blockedDiff.isError).toBe(true);
     expect(blockedDiff.details.error).toContain("Partial review_diff coverage");
     expect(blockedDiff.content[0]?.text).toContain("big.txt");
-    const blockedValidate = await reviewTodo.execute("tool-call", { action: "complete", id: "validate" }, undefined, undefined, context) as { details: { error?: string } };
+    const blockedValidate = await reviewTodo.execute("tool-call", { action: "complete", id: "validate" }, undefined, undefined, context) as { details: { error?: string }; isError?: boolean };
+    expect(blockedValidate.isError).toBe(true);
     expect(blockedValidate.details.error).toContain("Partial review_diff coverage");
-    const blockedSkip = await reviewTodo.execute("tool-call", { action: "skip", id: "diff" }, undefined, undefined, context) as { details: { error?: string } };
+    const blockedSkip = await reviewTodo.execute("tool-call", { action: "skip", id: "diff" }, undefined, undefined, context) as { details: { error?: string }; isError?: boolean };
+    expect(blockedSkip.isError).toBe(true);
     expect(blockedSkip.details.error).toContain("Partial review_diff coverage");
-    const blockedReport = await reviewTodo.execute("tool-call", { action: "complete", id: "report" }, undefined, undefined, context) as { details: { error?: string } };
+    const blockedReport = await reviewTodo.execute("tool-call", { action: "complete", id: "report" }, undefined, undefined, context) as { details: { error?: string }; isError?: boolean };
+    expect(blockedReport.isError).toBe(true);
     expect(blockedReport.details.error).toContain("Partial review_diff coverage");
-    const blockedSkipValidate = await reviewTodo.execute("tool-call", { action: "skip", id: "validate" }, undefined, undefined, context) as { details: { error?: string } };
+    const blockedSkipValidate = await reviewTodo.execute("tool-call", { action: "skip", id: "validate" }, undefined, undefined, context) as { details: { error?: string }; isError?: boolean };
+    expect(blockedSkipValidate.isError).toBe(true);
     expect(blockedSkipValidate.details.error).toContain("Partial review_diff coverage");
-    const blockedSkipReport = await reviewTodo.execute("tool-call", { action: "skip", id: "report" }, undefined, undefined, context) as { details: { error?: string } };
+    const blockedSkipReport = await reviewTodo.execute("tool-call", { action: "skip", id: "report" }, undefined, undefined, context) as { details: { error?: string }; isError?: boolean };
+    expect(blockedSkipReport.isError).toBe(true);
     expect(blockedSkipReport.details.error).toContain("Partial review_diff coverage");
     // Non-guarded ids must still succeed while a tail is unfetched; otherwise
     // an over-broad guard would block unrelated todos without test failure.
-    const unrelated = await reviewTodo.execute("tool-call", { action: "complete", id: "checks" }, undefined, undefined, context) as { details: { error?: string } };
+    const unrelated = await reviewTodo.execute("tool-call", { action: "complete", id: "checks" }, undefined, undefined, context) as { details: { error?: string }; isError?: boolean };
+    expect(unrelated.isError).toBeUndefined();
     expect(unrelated.details.error).toBeUndefined();
 
     let offset = head.details?.nextOffset;
@@ -3121,8 +3128,39 @@ describe("code review extension foreground lifecycle", () => {
     }
     expect(offset).toBeUndefined();
 
-    const done = await reviewTodo.execute("tool-call", { action: "complete", id: "diff" }, undefined, undefined, context) as { details: { error?: string } };
+    const done = await reviewTodo.execute("tool-call", { action: "complete", id: "diff" }, undefined, undefined, context) as { details: { error?: string }; isError?: boolean };
+    expect(done.isError).toBeUndefined();
     expect(done.details.error).toBeUndefined();
+  });
+
+  test("review_todo defines promptSnippet and sets isError on inactive and invalid-action returns", async () => {
+    const { harness, context } = startLifecycleTurn();
+    const reviewTodo = harness.tools.get("review_todo") as {
+      promptSnippet?: string;
+      execute: (...args: unknown[]) => Promise<{ content: Array<{ text: string }>; details: { error?: string; state?: unknown }; isError?: boolean }>;
+    } | undefined;
+    if (!reviewTodo) throw new Error("review_todo was not registered.");
+
+    expect(typeof reviewTodo.promptSnippet).toBe("string");
+    expect(reviewTodo.promptSnippet?.trim().length).toBeGreaterThan(0);
+
+    const inactive = await reviewTodo.execute("tool-call", { action: "list" }, undefined, undefined, context);
+    expect(inactive.isError).toBe(true);
+    expect(inactive.details).toEqual({ error: "review checklist is not active" });
+
+    await startReviewTurn(harness, "code-review", "", context);
+    const invalid = await reviewTodo.execute("tool-call", { action: "complete", id: "nonexistent-id" }, undefined, undefined, context);
+    expect(invalid.isError).toBe(true);
+    expect(invalid.details.error).toBeDefined();
+    expect(invalid.details.state).toBeDefined();
+  });
+
+  test("registered commands expose getArgumentCompletions wired to their helpers", () => {
+    const { harness } = startLifecycleTurn();
+    const review = harness.commands.get("code-review");
+    const feedback = harness.commands.get("code-review-feedback");
+    expect(review?.getArgumentCompletions?.("--only ")?.map((item) => item.label)).toContain("code-reviewer");
+    expect(feedback?.getArgumentCompletions?.("code-reviewer ")?.map((item) => item.label)).toEqual(["fixed", "wrong", "intentional", "wontfix"]);
   });
 
   test("retries failed terminal persistence during session shutdown", async () => {

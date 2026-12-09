@@ -125,24 +125,28 @@ describe("review fix mode baseline guard", () => {
     });
   }
 
-  test("refuses when HEAD moved since review", async () => {
+  test("warns and proceeds when HEAD moved since review", async () => {
     const { root, git } = makeRepo();
     try {
       const state = repoState(root, git);
       const { pi, ctx, notifications, sent } = fixModeHarness();
       ctx.cwd = root;
+      withReport(ctx, state, REPORT_ONE);
       writeFileSync(join(root, "extra.txt"), "extra\n");
       git("add", "extra.txt");
       git("commit", "-m", "extra");
+      const newHead = git("rev-parse", "HEAD");
       await runReviewFixMode(pi as never, ctx as never, state);
-      expect(sent).toHaveLength(0);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain(newHead);
+      expect(sent[0]).toContain("HEAD or local main moved since the review");
       expect(notifications.some((n) => n.message.includes("HEAD moved"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  test("refuses when local main moved since review", async () => {
+  test("warns and proceeds when local main moved since review", async () => {
     const { root, git } = makeRepo();
     try {
       const state = repoState(root, git);
@@ -150,11 +154,15 @@ describe("review fix mode baseline guard", () => {
       writeFileSync(join(root, "main-extra.txt"), "main extra\n");
       git("add", "main-extra.txt");
       git("commit", "-m", "main extra");
+      const newMain = git("rev-parse", "--verify", "refs/heads/main^{commit}");
       git("switch", "topic");
       const { pi, ctx, notifications, sent } = fixModeHarness();
       ctx.cwd = root;
+      withReport(ctx, state, REPORT_ONE);
       await runReviewFixMode(pi as never, ctx as never, state);
-      expect(sent).toHaveLength(0);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain(newMain);
+      expect(sent[0]).toContain("HEAD or local main moved since the review");
       expect(notifications.some((n) => n.message.includes("Local main moved"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -204,6 +212,8 @@ describe("review fix mode baseline guard", () => {
       await runReviewFixMode(pi as never, ctx as never, state);
       expect(sent).toHaveLength(1);
       expect(sent[0]).toContain("topic.txt (+2 more files beyond the reviewed scope)");
+      expect(sent[0]).toContain("fold assertions into an existing cohesive user/business-flow test");
+      expect(sent[0]).toContain("instead of appending standalone single-permutation micro-tests");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -381,7 +391,7 @@ describe("review fix mode baseline guard", () => {
     }
   });
 
-  test("refuses incomplete review when HEAD moved since review", async () => {
+  test("warns and proceeds for incomplete review when HEAD moved since review", async () => {
     const { root, git } = makeRepo();
     try {
       const state = completedState(repoState(root, git).scope!, { outcome: "incomplete" });
@@ -392,7 +402,7 @@ describe("review fix mode baseline guard", () => {
       ctx.cwd = root;
       withReport(ctx, state, REPORT_ONE);
       await runReviewFixMode(pi as never, ctx as never, state);
-      expect(sent).toHaveLength(0);
+      expect(sent).toHaveLength(1);
       expect(notifications.some((n) => n.message.includes("HEAD moved"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -429,7 +439,8 @@ describe("review fix mode baseline guard", () => {
         calls.push(unstaged);
       });
       expect(sent).toHaveLength(0);
-      expect(notifications.some((n) => n.message.includes("HEAD moved"))).toBe(true);
+      expect(notifications.some((n) => n.message.includes("No published review report"))).toBe(true);
+      expect(notifications.some((n) => n.message.includes("HEAD moved") || n.message.includes("proceeding"))).toBe(false);
       expect(calls).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -612,6 +623,7 @@ describe("runReviewFixMode interactive selection", () => {
       mode?: string;
       hasUI?: boolean;
       custom?: (factory: CustomFactory) => Promise<unknown>;
+      select?: () => Promise<string>;
     } = {},
   ) {
     const dispatched: string[] = [];
@@ -634,7 +646,7 @@ describe("runReviewFixMode interactive selection", () => {
         notify: (message: string) => { notices.push(message); },
         select: async () => {
           counts.select += 1;
-          return "Leave fixes unstaged";
+          return options.select ? await options.select() : "Leave fixes unstaged";
         },
         custom: async (factory: CustomFactory) => {
           counts.custom += 1;
@@ -681,6 +693,60 @@ describe("runReviewFixMode interactive selection", () => {
     expect(dispatched[0]).not.toContain("Rename `tmp` variable to `buffer`");
     expect(dispatched[0]).toContain("Apply ONLY the selected validated findings");
     rmSync(root, { recursive: true, force: true });
+  });
+
+  // One cohesive refreshed-baseline flow: HEAD may move at either prompt
+  // (selection picker or landing select) and an unverifiable baseline must
+  // refuse dispatch. Main-moved during prompting is covered by the
+  // pre-prompt HEAD/main tests in the baseline-guard describe above.
+  async function runBaselineRefreshScenario(at: "selection" | "landing", kind: "head" | "unverifiable") {
+    const { root, git } = makeRepo();
+    try {
+      const state = makeState(root, git, 3);
+      let movedSha = "";
+      const applyMutation = () => {
+        if (kind === "head") {
+          const name = `during-${at}.txt`;
+          writeFileSync(join(root, name), "during\n");
+          git("add", name);
+          git("commit", "-m", `during ${at} prompt`);
+          movedSha = git("rev-parse", "HEAD");
+        } else {
+          git("update-ref", "-d", "refs/heads/main");
+        }
+      };
+      const { pi, ctx, dispatched, notices } = makeFixCtx(root, state, SAMPLE_REPORT, at === "selection"
+        ? { custom: async (factory) => { applyMutation(); return drivePicker(["\r"])(factory); } }
+        : {
+            custom: drivePicker(["\r"]),
+            select: async () => { applyMutation(); return "Leave fixes unstaged"; },
+          });
+      const ok = await runReviewFixMode(pi, ctx, state, undefined, {
+        env: {},
+        fileResolution: { kind: "absent" },
+        tracking: trusted,
+      });
+      return { ok, dispatched, notices, movedSha };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  test("re-reads baseline after prompting: HEAD commits at selection or landing, unverifiable refuses", async () => {
+    for (const at of ["selection", "landing"] as const) {
+      const { ok, dispatched, notices, movedSha } = await runBaselineRefreshScenario(at, "head");
+      expect(ok).toBe(true);
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0]).toContain(movedSha);
+      expect(dispatched[0]).toContain("HEAD or local main moved since the review");
+      expect(dispatched[0]).toContain("verify each finding against the current working tree before editing and skip any finding that is already resolved or no longer applies (report it as skipped with the reason)");
+      expect(notices.some((message) => message.includes("HEAD moved since the last review"))).toBe(true);
+    }
+
+    const refused = await runBaselineRefreshScenario("selection", "unverifiable");
+    expect(refused.ok).toBe(false);
+    expect(refused.dispatched).toHaveLength(0);
+    expect(refused.notices.some((message) => message.includes("Could not verify HEAD and local main"))).toBe(true);
   });
 
   test("keeps entry-capped truncation when the selected subset exceeds the fix report cap", async () => {

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import reviewerConfig from "./review-reviewer-config.json" with { type: "json" };
@@ -67,23 +68,23 @@ const MAX_TUI_DETAIL_CHARS = 500;
 const REVIEW_TODO_ID = Type.String({ minLength: 1, maxLength: 64 });
 const REVIEW_TODO_DETAIL = Type.String({ maxLength: 500 });
 
+const REVIEW_TODO_ACTIONS = ["list", "start", "complete", "skip", "block"] as const;
+export type ReviewTodoAction = (typeof REVIEW_TODO_ACTIONS)[number];
+
 // Single object schema: Gemini/Copilot rejects root-level anyOf, so per-action
 // id/detail requirements are enforced at runtime in applyReviewTodoAction.
 // The block detail keeps no pattern constraint (whitespace is rejected at
 // runtime) to stay within the Copilot-to-Gemini translator subset.
 export const REVIEW_TODO_PARAMS = Type.Object({
-  action: Type.Union([
-    Type.Literal("list"),
-    Type.Literal("start"),
-    Type.Literal("complete"),
-    Type.Literal("skip"),
-    Type.Literal("block"),
-  ]),
+  action: StringEnum(REVIEW_TODO_ACTIONS),
   id: Type.Optional(REVIEW_TODO_ID),
   detail: Type.Optional(REVIEW_TODO_DETAIL),
 });
 
-export type ReviewTodoParams = Static<typeof REVIEW_TODO_PARAMS>;
+// TypeBox's Static does not recognize pi-schema's StringEnum brand, so it
+// would widen action to unknown. Keep the literal union explicit so a typo in
+// an action comparison stays a compile error.
+export type ReviewTodoParams = Omit<Static<typeof REVIEW_TODO_PARAMS>, "action"> & { action: ReviewTodoAction };
 
 // Strict internal shape: wire schema stays loose for Gemini/Copilot compat,
 // but validated params narrow to this so invalid states are unrepresentable

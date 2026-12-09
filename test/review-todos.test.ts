@@ -37,6 +37,10 @@ describe("review todo tool schema", () => {
     // never anyOf. Per-action id/detail requirements are runtime-enforced.
     expect((REVIEW_TODO_PARAMS as { type?: unknown }).type).toBe("object");
     expect((REVIEW_TODO_PARAMS as { anyOf?: unknown }).anyOf).toBeUndefined();
+    const actionSchema = (REVIEW_TODO_PARAMS.properties as { action?: { type?: unknown; enum?: unknown; anyOf?: unknown } }).action;
+    expect(actionSchema?.type).toBe("string");
+    expect(actionSchema?.enum).toEqual(["list", "start", "complete", "skip", "block"]);
+    expect(actionSchema?.anyOf).toBeUndefined();
     expect(Value.Check(REVIEW_TODO_PARAMS, { action: "list" })).toBe(true);
     // Loose wire shape stays valid so Gemini/Copilot translators accept
     // incomplete calls; per-action requirements are runtime-enforced below.

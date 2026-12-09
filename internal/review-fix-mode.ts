@@ -229,9 +229,12 @@ export async function runReviewFixMode(
     ctx.ui.notify("Last review ended incomplete; applying validated fixes from the published report.", "warning");
   }
   const fixScope = completed.scope;
-  // The report describes the pinned review HEAD. Refuse to fix when
-  // the branch or local main moved since, so validated fixes never
-  // land on code the report did not describe.
+  // Warn when HEAD or local main moved since the review, but proceed so local
+  // workflows (such as committing unrelated WIP or manual fixes before --fix)
+  // are not blocked. The warning is emitted after the remaining gates so it
+  // cannot promise a dispatch that a later check refuses. The fix prompt
+  // includes the current SHAs so the fixer verifies each finding against the
+  // current working tree.
   let fixRepoRoot: string | undefined;
   try {
     fixRepoRoot = fixScope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
@@ -243,17 +246,9 @@ export async function runReviewFixMode(
     ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "warning");
     return false;
   }
-  const fixBaseline = await readCurrentFixBaseline(fixRepoRoot);
+  let fixBaseline = await readCurrentFixBaseline(fixRepoRoot);
   if (fixBaseline.headSha === undefined || fixBaseline.mainSha === undefined) {
     ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");
-    return false;
-  }
-  if (fixBaseline.headSha !== fixScope.headSha) {
-    ctx.ui.notify(`HEAD moved since the last review (reviewed ${fixScope.headSha}, now ${fixBaseline.headSha}); rerun /code-review before --fix.`, "warning");
-    return false;
-  }
-  if (fixBaseline.mainSha !== fixScope.mainSha) {
-    ctx.ui.notify(`Local main moved since the last review (reviewed ${fixScope.mainSha}, now ${fixBaseline.mainSha}); rerun /code-review before --fix.`, "warning");
     return false;
   }
   // A fresh or compacted session has no report in model context;
@@ -398,12 +393,37 @@ export async function runReviewFixMode(
       ctx.ui.notify("Working tree has unrelated changes; stash or commit them before --fix, or review `git diff` carefully afterwards to separate fixes from WIP.", "warning");
     }
   }
+  // Prompts above can take unbounded user time; re-read so the warnings
+  // and prompt SHAs describe HEAD/main at dispatch, not at invocation.
+  const refreshedBaseline = await readCurrentFixBaseline(fixRepoRoot);
+  if (refreshedBaseline.headSha === undefined || refreshedBaseline.mainSha === undefined) {
+    ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");
+    return false;
+  }
+  fixBaseline = refreshedBaseline;
+  const headMoved = fixBaseline.headSha !== fixScope.headSha;
+  const mainMoved = fixBaseline.mainSha !== fixScope.mainSha;
+  // Only now, after every refusal gate, is "proceeding" accurate.
+  if (headMoved) {
+    ctx.ui.notify(`HEAD moved since the last review (reviewed ${fixScope.headSha}, now ${fixBaseline.headSha}); proceeding with --fix against current HEAD.`, "warning");
+  }
+  if (mainMoved) {
+    ctx.ui.notify(`Local main moved since the last review (reviewed ${fixScope.mainSha}, now ${fixBaseline.mainSha}); proceeding with --fix against current local main.`, "warning");
+  }
   const fixCommitInstruction = fixCommitPerFinding
     ? "Commit each Finding as you fix it: immediately after a Finding's fix is in place, create one commit for it before starting the next one. Use the Finding's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings plus `suggestion` and `nitpick` entries alike, dropping any list marker or bold wrapping) as the commit message. Commit only that Finding's hunks when they are separable; when two Findings share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave unrelated edits unstaged. Report each commit SHA and message, and every Finding left uncommitted with the reason; never fold or drop a Finding silently. Re-run the targeted checks after each per-Finding commit so every commit is verified on its own, not just the combined tree."
     : "Keep fixes unstaged; do not commit.";
+  const movedCarveOut = headMoved || mainMoved
+    ? "Except any finding you verified against the current working tree as already resolved or no longer applies; list each skipped finding with the verifying evidence. "
+    : "";
   const fixMessage = [
     "[pi-code-review] Apply review fixes.",
-    `Branch ${fixScope.branch || "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
+    headMoved || mainMoved
+      ? `Branch ${fixScope.branch || "(detached)"} reviewed at ${fixScope.headSha} (local main ${fixScope.mainSha}), now at ${fixBaseline.headSha} (local main ${fixBaseline.mainSha}).`
+      : `Branch ${fixScope.branch || "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
+    ...(headMoved || mainMoved
+      ? ["Note: HEAD or local main moved since the review; verify each finding against the current working tree before editing and skip any finding that is already resolved or no longer applies (report it as skipped with the reason)."]
+      : []),
     // security: same display sanitizer as review prompts; fixer still edits raw paths.
     // A truncated single-lens review covers only the first files; name the
     // remainder so the fixer never claims full-branch coverage.
@@ -413,8 +433,9 @@ export async function runReviewFixMode(
     ...(omittedFixEntries > 0 ? [`Note: ${omittedFixEntries} report entries were omitted for length; list each as left unapplied with its subject, never as fixed.`] : []),
     ...(fixReportUnparsed ? ["Note: the omitted middle could not be parsed into entries; do not claim fixes beyond the entries shown."] : []),
     partialSelection
-      ? `Apply ONLY the selected validated findings listed above to the working tree (blocking issue/todo first, then non-blocking; skip any unselected findings from the original report). ${fixCommitInstruction}`
-      : `Apply each validated fix from the last completed review report (every entry under Findings: blocking issue/todo first, then non-blocking issue/todo/suggestion/nitpick) to the working tree. ${fixCommitInstruction}`,
+      ? `Apply ONLY the selected validated findings listed above to the working tree (blocking issue/todo first, then non-blocking; skip any unselected findings from the original report). ${movedCarveOut}${fixCommitInstruction}`
+      : `Apply each validated fix from the last completed review report (every entry under Findings: blocking issue/todo first, then non-blocking issue/todo/suggestion/nitpick) to the working tree. ${movedCarveOut}${fixCommitInstruction}`,
+    "When adding or updating tests for a fix, fold assertions into an existing cohesive user/business-flow test where that flow already lives (and combine redundant single-permutation tests when flagged) instead of appending standalone single-permutation micro-tests with duplicated setup.",
     "Then verify without review_diff: run targeted checks (bun run typecheck when available) and report files changed plus verification run.",
     fixCommitPerFinding
       ? "Review the result with plain `git diff` (unstaged leftovers) and `git log` (fix commits) before finishing."

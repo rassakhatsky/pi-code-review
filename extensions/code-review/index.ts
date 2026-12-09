@@ -52,6 +52,7 @@ import {
   isReviewAgentName,
   type ReviewAgentName,
   type ReviewTodoMode,
+  type ReviewTodoParams,
   type ReviewTodoState,
 } from "../../internal/review-todos.js";
 import {
@@ -67,7 +68,7 @@ import {
   REVIEW_SUBAGENT_FAILURE_STATES,
   REVIEW_SUBAGENT_SUCCESS_STATES,
 } from "../../internal/review-fanout-validation.js";
-import { formatReviewCommandOption, formatReviewCommandOptions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
+import { formatReviewCommandOption, formatReviewCommandOptions, getReviewCommandCompletions, parseReviewCommandArgs } from "../../internal/review-command-args.js";
 import {
   collectInvalidReviewFixEnvWarnings,
   currentReviewThinking,
@@ -81,6 +82,7 @@ import {
 } from "../../internal/review-agent-settings.js";
 import {
   appendReviewFeedback,
+  getReviewFeedbackCompletions,
   parseReviewFeedbackArgs,
   readReviewFeedbackSummary,
   REVIEW_FEEDBACK_RELATIVE_PATH,
@@ -1018,14 +1020,16 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     label: "Review todo",
     defaultActive: false,
     description: "Update the persistent code-review checklist. Use { action: \"list\" } to show it; use start, complete, or skip with one checklist id; use block with an id and diagnostic detail.",
+    promptSnippet: "Update or list the active code-review checklist (list, start, complete, skip, block)",
     parameters: REVIEW_TODO_PARAMS,
     executionMode: "sequential",
-    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+    async execute(_toolCallId, params: ReviewTodoParams, _signal, _onUpdate, ctx) {
       const state = lifecycle.reviewTodoState;
       if (!state || !state.active) {
         return {
           content: [{ type: "text", text: "No code review checklist is active." }],
           details: { error: "review checklist is not active" },
+          isError: true,
         };
       }
 
@@ -1034,6 +1038,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         return {
           content: [{ type: "text", text: result.message }],
           details: { state: result.state, error: result.error },
+          isError: true,
         };
       }
       if (params.action === "list") {
@@ -1055,6 +1060,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           return {
             content: [{ type: "text", text: message }],
             details: { state, error: message },
+            isError: true,
           };
         }
       }
@@ -1689,6 +1695,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
   pi.registerCommand("code-review", {
       description: "Review the current branch against local main",
+      getArgumentCompletions: getReviewCommandCompletions,
       handler: async (args, ctx) => {
         // Arg rules live in internal/review-command-args.ts so they can be
         // unit-tested without a Pi harness; the handler only reacts.
@@ -1928,6 +1935,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
   pi.registerCommand("code-review-feedback", {
     description: "Record whether a review finding was fixed, wrong, intentional, or wontfix",
+    getArgumentCompletions: getReviewFeedbackCompletions,
     handler: async (args, ctx) => {
       const parsed = parseReviewFeedbackArgs(args);
       if ("error" in parsed) {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatReviewCommandOptions, parseReviewCommandArgs, REVIEW_COMMAND_OPTIONS } from "../internal/review-command-args.ts";
+import { formatReviewCommandOptions, getReviewCommandCompletions, parseReviewCommandArgs, REVIEW_COMMAND_OPTIONS } from "../internal/review-command-args.ts";
 
 describe("review command args", () => {
   test("parses the full review and single-lens forms", () => {
@@ -183,5 +183,82 @@ describe("review command args", () => {
       expect(lines[index]).toMatch(new RegExp(`^  ${flag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}  +`));
       expect(lines[index]).toContain(help);
     }
+  });
+});
+
+describe("getReviewCommandCompletions", () => {
+  test("completes parser-compatible flags for an empty prefix and filters by flag prefix", () => {
+    const all = getReviewCommandCompletions("");
+    expect(all?.length).toBe(REVIEW_COMMAND_OPTIONS.length - 3);
+    expect(all?.find((item) => item.label === "--only <agent>")?.value).toBe("--only ");
+    expect(all?.find((item) => item.label === "--quick")?.value).toBe("--quick ");
+    expect(all?.some((item) => item.label === "--all")).toBe(false);
+    expect(all?.some((item) => item.label === "--commit")).toBe(false);
+    expect(all?.some((item) => item.label === "--leave-unstaged")).toBe(false);
+
+    const fixFlags = getReviewCommandCompletions("--fix ");
+    expect(fixFlags?.map((item) => item.label)).toEqual(["--all", "--commit", "--leave-unstaged", "--no-auto-fix", "--help"]);
+
+    const filtered = getReviewCommandCompletions("--re");
+    expect(filtered).toEqual([
+      expect.objectContaining({ value: "--reviewer ", label: "--reviewer" }),
+    ]);
+
+    expect(getReviewCommandCompletions("--nope")).toBeNull();
+  });
+
+  test("completes lens names after --only and omits already-used flags", () => {
+    const lenses = getReviewCommandCompletions("--only ");
+    expect(lenses?.length).toBe(7);
+    expect(lenses?.map((item) => item.label)).toContain("code-reviewer");
+    expect(lenses?.find((item) => item.label === "code-reviewer")?.value).toBe("--only code-reviewer ");
+
+    const filteredLenses = getReviewCommandCompletions("--nits --only code-");
+    expect(filteredLenses).toEqual([
+      { value: "--nits --only code-reviewer ", label: "code-reviewer" },
+      { value: "--nits --only code-simplifier ", label: "code-simplifier" },
+    ]);
+
+    expect(getReviewCommandCompletions("--only nope")).toBeNull();
+    expect(getReviewCommandCompletions("--pr ")).toBeNull();
+    // Lens values go through the same parser probe as flags.
+    expect(getReviewCommandCompletions("--fix --only ")).toBeNull();
+    expect(getReviewCommandCompletions("--quick --only ")).toBeNull();
+    expect(getReviewCommandCompletions("--only code-reviewer --only ")).toBeNull();
+
+    const afterNits = getReviewCommandCompletions("--nits ");
+    expect(afterNits?.some((item) => item.label === "--nits")).toBe(false);
+    expect(afterNits?.some((item) => item.label === "--all")).toBe(false);
+    expect(afterNits?.find((item) => item.label === "--full")?.value).toBe("--nits --full ");
+  });
+
+  test("completes flags after a completed --only or --pr value", () => {
+    const afterOnly = getReviewCommandCompletions("--only code-reviewer ");
+    expect(afterOnly?.map((item) => item.label)).toEqual(["--nits", "--reviewer", "--pr <n>", "--loop", "--no-auto-fix", "--help"]);
+    expect(afterOnly?.every((item) => item.value.startsWith("--only code-reviewer "))).toBe(true);
+    expect(afterOnly?.some((item) => item.label === "--quick")).toBe(false);
+    expect(afterOnly?.find((item) => item.label === "--nits")?.value).toBe("--only code-reviewer --nits ");
+
+    const filteredAfterOnly = getReviewCommandCompletions("--only code-reviewer --n");
+    expect(filteredAfterOnly?.map((item) => item.label)).toEqual(["--nits", "--no-auto-fix"]);
+    expect(filteredAfterOnly?.every((item) => item.value.startsWith("--only code-reviewer "))).toBe(true);
+
+    const afterPr = getReviewCommandCompletions("--pr 1 ");
+    expect(afterPr?.some((item) => item.label === "--quick")).toBe(true);
+    expect(afterPr?.find((item) => item.label === "--only <agent>")?.value).toBe("--pr 1 --only ");
+    expect(afterPr?.every((item) => item.value.startsWith("--pr 1 "))).toBe(true);
+  });
+
+  test("does not let --help in the prefix defeat the parser probe", () => {
+    // Parser returns `help` before exclusion checks, so `--help` must not
+    // unlock incompatible flags or lenses.
+    expect(getReviewCommandCompletions("--help --fix --commit ")).toBeNull();
+    expect(getReviewCommandCompletions("--help --fix --only ")).toBeNull();
+    expect(getReviewCommandCompletions("--help ")).toBeNull();
+    // Same combinations without --help stay parser-valid and offered.
+    expect(getReviewCommandCompletions("--fix ")?.map((item) => item.label)).toContain("--leave-unstaged");
+    expect(getReviewCommandCompletions("--help --fix ")).toBeNull();
+    // --help itself is still offered when the probe result is `help`.
+    expect(getReviewCommandCompletions("--fix ")?.map((item) => item.label)).toContain("--help");
   });
 });

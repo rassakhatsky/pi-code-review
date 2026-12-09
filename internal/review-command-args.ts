@@ -1,3 +1,5 @@
+import type { AutocompleteItem } from "@earendil-works/pi-tui";
+import { splitCompletionPrefix } from "./review-completion-prefix.js";
 import { isReviewAgentName, REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoMode } from "./review-todos.js";
 import type { ReviewFixLanding } from "./review-agent-settings.js";
 
@@ -296,4 +298,45 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     agent = "code-reviewer";
   }
   return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, mode, agent };
+}
+
+export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] | null {
+  const { priorTokens, currentToken } = splitCompletionPrefix(prefix);
+
+  const lead = priorTokens.length > 0 ? `${priorTokens.join(" ")} ` : "";
+  const previousToken = priorTokens[priorTokens.length - 1];
+
+  if (previousToken === "--only") {
+    const items = REVIEW_AGENT_NAMES
+      .filter((name) => name.startsWith(currentToken.toLowerCase()))
+      .map((name) => ({ value: `${lead}${name} `, label: name }))
+      .filter((item) => parseReviewCommandArgs(item.value).kind === "run");
+    return items.length > 0 ? items : null;
+  }
+
+  if (previousToken === "--pr") {
+    return null;
+  }
+
+  const usedFlags = new Set(priorTokens);
+  const items: AutocompleteItem[] = [];
+  for (const option of REVIEW_COMMAND_OPTIONS) {
+    const [flagName, argHint] = option.flag.split(" ");
+    if (!flagName || usedFlags.has(flagName)) continue;
+    if (!flagName.startsWith(currentToken)) continue;
+    // Probe the parser with a placeholder value for argument flags so the
+    // completion never offers a combination that parseReviewCommandArgs rejects.
+    // A `help` result only counts for --help itself: with --help already in
+    // the prefix the parser short-circuits before exclusion checks, so
+    // accepting `help` there would offer every incompatible combination.
+    const probe = argHint ? `${lead}${flagName} ${flagName === "--pr" ? "1" : REVIEW_AGENT_NAMES[0]}` : `${lead}${flagName}`;
+    const probeKind = parseReviewCommandArgs(probe).kind;
+    if (probeKind === "error" || (probeKind === "help" && flagName !== "--help")) continue;
+    items.push({
+      value: `${lead}${flagName} `,
+      label: option.flag,
+      description: option.help,
+    });
+  }
+  return items.length > 0 ? items : null;
 }

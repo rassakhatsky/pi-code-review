@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   appendReviewFeedback,
+  getReviewFeedbackCompletions,
   parseReviewFeedbackArgs,
   readReviewFeedbackSummary,
   REVIEW_FEEDBACK_RELATIVE_PATH,
@@ -153,5 +154,41 @@ describe("review feedback", () => {
     appendFileSync(join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH), `${lines.join("\n")}\n`);
     // security: only the 3 allowlisted entries survive, below threshold.
     expect(readReviewFeedbackSummary(repoRoot)).toBeUndefined();
+  });
+});
+
+describe("getReviewFeedbackCompletions", () => {
+  test("completes lens names for the first argument", () => {
+    const all = getReviewFeedbackCompletions("");
+    expect(all?.length).toBe(7);
+    expect(all?.find((item) => item.label === "code-reviewer")?.value).toBe("code-reviewer ");
+
+    const filtered = getReviewFeedbackCompletions("code-");
+    expect(filtered).toEqual([
+      { value: "code-reviewer ", label: "code-reviewer" },
+      { value: "code-simplifier ", label: "code-simplifier" },
+    ]);
+
+    expect(getReviewFeedbackCompletions("nonexistent")).toBeNull();
+  });
+
+  test("completes outcomes for the second argument and stops after two arguments", () => {
+    const allOutcomes = getReviewFeedbackCompletions("code-reviewer ");
+    expect(allOutcomes).toEqual([
+      { value: "code-reviewer fixed", label: "fixed" },
+      { value: "code-reviewer wrong", label: "wrong" },
+      { value: "code-reviewer intentional", label: "intentional" },
+      { value: "code-reviewer wontfix", label: "wontfix" },
+    ]);
+
+    const filtered = getReviewFeedbackCompletions("3 w");
+    expect(filtered).toEqual([
+      { value: "3 wrong", label: "wrong" },
+      { value: "3 wontfix", label: "wontfix" },
+    ]);
+
+    expect(getReviewFeedbackCompletions("bogus ")).toBeNull();
+    expect(getReviewFeedbackCompletions("code-reviewer fixed ")).toBeNull();
+    expect(getReviewFeedbackCompletions("code-reviewer bogus")).toBeNull();
   });
 });
