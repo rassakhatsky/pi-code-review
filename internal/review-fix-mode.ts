@@ -251,8 +251,6 @@ export async function runReviewFixMode(
     ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");
     return false;
   }
-  let headMoved = fixBaseline.headSha !== fixScope.headSha;
-  let mainMoved = fixBaseline.mainSha !== fixScope.mainSha;
   // A fresh or compacted session has no report in model context;
   // refuse rather than let fix mode guess from the checklist alone.
   // security: never trust the persisted count alone — a lying `report`
@@ -403,8 +401,8 @@ export async function runReviewFixMode(
     return false;
   }
   fixBaseline = refreshedBaseline;
-  headMoved = fixBaseline.headSha !== fixScope.headSha;
-  mainMoved = fixBaseline.mainSha !== fixScope.mainSha;
+  const headMoved = fixBaseline.headSha !== fixScope.headSha;
+  const mainMoved = fixBaseline.mainSha !== fixScope.mainSha;
   // Only now, after every refusal gate, is "proceeding" accurate.
   if (headMoved) {
     ctx.ui.notify(`HEAD moved since the last review (reviewed ${fixScope.headSha}, now ${fixBaseline.headSha}); proceeding with --fix against current HEAD.`, "warning");
