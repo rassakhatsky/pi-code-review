@@ -108,7 +108,7 @@ function normalizeReviewModelPin(value: unknown): string | undefined {
 }
 
 function normalizeFileTierSettings(value: unknown): ReviewTierFileSettings | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   const settings: ReviewTierFileSettings = {};
   const pin = normalizeReviewModelPin(record.model);

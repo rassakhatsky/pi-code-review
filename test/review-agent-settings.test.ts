@@ -264,6 +264,14 @@ describe("review agent settings", () => {
     });
   });
 
+  test("ignores array tier values in the settings file", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify({ reviewer: [] }));
+    expect(readReviewSettingsFile(repoRoot)).toBeUndefined();
+    expect(readReviewSettingsFileWithStatus(repoRoot).file?.reviewer).toBeUndefined();
+  });
+
   test("leaves no temp files behind and replaces atomically", () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
     writeReviewSettingsFile(repoRoot, { reviewer: { model: "a/model" } });
