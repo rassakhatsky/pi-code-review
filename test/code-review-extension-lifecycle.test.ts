@@ -3581,7 +3581,8 @@ describe("code review extension foreground lifecycle", () => {
     const command = harness.commands.get("code-review-feedback");
     if (!command) throw new Error("code-review-feedback was not registered.");
     await command.handler("code-reviewer fixed", context);
-    expect(harness.notifications.some(({ message }) => message.includes("Unable to update git exclude"))).toBe(true);
+    const warning = harness.notifications.find(({ message }) => message.includes("Unable to update git exclude"));
+    expect(warning?.message).toContain(".pi/code-review-feedback.jsonl may not stay local-only");
   });
 });
 

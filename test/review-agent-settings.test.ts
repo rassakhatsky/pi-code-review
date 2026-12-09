@@ -6,8 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   currentReviewThinking,
-  findInvalidReviewFileThinking,
-  findInvalidReviewFileFix,
+  findInvalidReviewFields,
   getReviewSettingsTrackingAsync,
   hasReviewEnvOverrides,
   isTrustedReviewModel,
@@ -240,7 +239,7 @@ describe("review agent settings", () => {
     // No usable settings survive, but the explicit tier stays a valid empty
     // marker; the bogus thinking level still flags the tier for re-prompt.
     expect(readReviewSettingsFile(repoRoot)).toEqual({ reviewer: {} });
-    expect(findInvalidReviewFileThinking(repoRoot)).toEqual(["reviewer"]);
+    expect(findInvalidReviewFields(readReviewSettingsFileWithStatus(repoRoot).record).thinking).toEqual(["reviewer"]);
   });
 
   test("prefers environment over the settings file over the session", () => {
@@ -262,6 +261,14 @@ describe("review agent settings", () => {
       model: "inherit",
       thinking: "off",
     });
+  });
+
+  test("ignores array tier values in the settings file", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-settings-"));
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    writeFileSync(join(repoRoot, ".pi", "code-review-settings.json"), JSON.stringify({ reviewer: [] }));
+    expect(readReviewSettingsFile(repoRoot)).toBeUndefined();
+    expect(readReviewSettingsFileWithStatus(repoRoot).file?.reviewer).toBeUndefined();
   });
 
   test("leaves no temp files behind and replaces atomically", () => {
@@ -522,7 +529,7 @@ describe("review fix settings", () => {
       join(repoRoot, ".pi", "code-review-settings.json"),
       JSON.stringify({ fix: { landing: "unstaged", includeOptional: true } }),
     );
-    expect(findInvalidReviewFileFix(repoRoot)).toEqual(["includeOptional"]);
+    expect(findInvalidReviewFields(readReviewSettingsFileWithStatus(repoRoot).record).fix).toEqual(["includeOptional"]);
     rmSync(repoRoot, { recursive: true, force: true });
   });
 

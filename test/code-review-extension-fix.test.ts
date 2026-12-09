@@ -631,15 +631,15 @@ describe("fix prompt formatting", () => {
     const bounded = boundReviewFailureDetail(`first part ${sha} ${"y".repeat(500)}`);
     expect(bounded.startsWith(`first part ${sha} `)).toBe(true);
     expect(bounded.endsWith("y".repeat(200))).toBe(true);
-    expect(bounded).toContain("…[+152 chars]…");
+    expect(bounded).toContain("…[+132 chars]…");
     expect(bounded.length).toBeLessThanOrEqual(450);
     expect(bounded).toContain(sha);
-    expect(boundReviewFailureDetail("z".repeat(500))).toBe(`${"z".repeat(220)}…[+100 chars]…${"z".repeat(200)}`);
-    expect(boundReviewFailureDetail(`error: ${"z".repeat(500)}`)).toBe(`error: ${"z".repeat(213)}…[+107 chars]…${"z".repeat(200)}`);
-    expect(boundReviewFailureDetail(`${"a".repeat(420)} ${"b".repeat(200)}`)).toBe(`${"a".repeat(220)}…[+221 chars]…${"b".repeat(200)}`);
+    expect(boundReviewFailureDetail("z".repeat(500))).toBe(`${"z".repeat(220)}…[+80 chars]…${"z".repeat(200)}`);
+    expect(boundReviewFailureDetail(`error: ${"z".repeat(500)}`)).toBe(`error: ${"z".repeat(213)}…[+87 chars]…${"z".repeat(200)}`);
+    expect(boundReviewFailureDetail(`${"a".repeat(420)} ${"b".repeat(200)}`)).toBe(`${"a".repeat(220)}…[+201 chars]…${"b".repeat(200)}`);
     // Emoji run at the cut: a UTF-16 slice would end on a lone surrogate.
     const emojiBounded = boundReviewFailureDetail(`${"🚀".repeat(500)}`);
-    expect(emojiBounded).toBe(`${"🚀".repeat(220)}…[+100 chars]…${"🚀".repeat(200)}`);
+    expect(emojiBounded).toBe(`${"🚀".repeat(220)}…[+80 chars]…${"🚀".repeat(200)}`);
     expect(emojiBounded).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 

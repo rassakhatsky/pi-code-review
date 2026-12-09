@@ -8,7 +8,7 @@ import {
 import { sanitizeDiffStatForPrompt, sanitizePromptSingleLine, sanitizeReviewPathForPrompt } from "./review-text.js";
 
 export const COMMAND_MARKER = "[pi-code-review]";
-export const REVIEW_WORKFLOW_VERSION = "2026-09-24T16:11:10Z";
+const REVIEW_WORKFLOW_VERSION = "2026-09-24T16:11:10Z";
 
 export function formatReviewScope(scope: ReviewScope, token: string) {
   // security: hostile filenames are display-sanitized; review_diff keeps raw paths.

@@ -16,6 +16,7 @@ import {
   REVIEW_AGENT_NAMES,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
+  renderReviewTodo,
   type ReviewTodoParams,
   type ReviewTodoScope,
 } from "../internal/review-todos.ts";
@@ -523,5 +524,33 @@ describe("review todo persistence", () => {
       kind: "corrupt",
       diagnostic: "The newest code-review checklist entry is malformed and no valid predecessor was available.",
     });
+  });
+});
+
+describe("renderReviewTodo status color", () => {
+  function render(state: ReturnType<typeof createReviewTodoState>) {
+    const colors: string[] = [];
+    const statuses: (string | undefined)[] = [];
+    const ctx = {
+      mode: "tui",
+      ui: {
+        theme: { fg: (color: string, text: string) => { colors.push(color); return text; } },
+        setStatus: (_key: string, text: string | undefined) => statuses.push(text),
+      },
+    } as unknown as ExtensionContext;
+    renderReviewTodo(ctx, state);
+    return { colors, statuses };
+  }
+
+  test("warns for an inactive review that never completed", () => {
+    const state = { ...createReviewTodoState("full", undefined, scope, 123), active: false, outcome: undefined };
+    const { colors, statuses } = render(state);
+    expect(colors).toEqual(["warning"]);
+    expect(statuses[0]).toBe(`review ! 0/${state.items.length}`);
+  });
+
+  test("uses accent for an active review", () => {
+    const { colors } = render(createReviewTodoState("full", undefined, scope, 123));
+    expect(colors).toEqual(["accent"]);
   });
 });

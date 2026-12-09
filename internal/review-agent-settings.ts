@@ -32,10 +32,10 @@ export type ReviewTierFileSettings = {
   thinking?: ReviewThinkingLevel;
 };
 
-export const REVIEW_FIX_LANDINGS = ["unstaged", "per-fix-commit"] as const;
+const REVIEW_FIX_LANDINGS = ["unstaged", "per-fix-commit"] as const;
 export type ReviewFixLanding = (typeof REVIEW_FIX_LANDINGS)[number];
 
-export const REVIEW_FIX_SELECTIONS = ["select", "all"] as const;
+const REVIEW_FIX_SELECTIONS = ["select", "all"] as const;
 export type ReviewFixSelection = (typeof REVIEW_FIX_SELECTIONS)[number];
 
 export type ReviewFixSettings = {
@@ -108,7 +108,7 @@ function normalizeReviewModelPin(value: unknown): string | undefined {
 }
 
 function normalizeFileTierSettings(value: unknown): ReviewTierFileSettings | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   const settings: ReviewTierFileSettings = {};
   const pin = normalizeReviewModelPin(record.model);
@@ -131,7 +131,7 @@ export function normalizeReviewFixLanding(value: unknown): ReviewFixLanding | un
     : undefined;
 }
 
-export function normalizeReviewFixSelection(value: unknown): ReviewFixSelection | undefined {
+function normalizeReviewFixSelection(value: unknown): ReviewFixSelection | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return (REVIEW_FIX_SELECTIONS as readonly string[]).includes(trimmed)
@@ -342,7 +342,7 @@ export async function getReviewSettingsTrackingAsync(repoRoot: string): Promise<
 export function readReviewSettingsFileWithStatus(repoRoot: string): {
   status: "missing" | "ok" | "unreadable";
   file?: ReviewSettingsFile;
-  raw?: string;
+  record?: Record<string, unknown>;
 } {
   const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
   let raw: string;
@@ -355,9 +355,9 @@ export function readReviewSettingsFileWithStatus(repoRoot: string): {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { status: "unreadable", raw };
+    return { status: "unreadable" };
   }
-  if (typeof parsed !== "object" || parsed === null) return { status: "unreadable", raw };
+  if (typeof parsed !== "object" || parsed === null) return { status: "unreadable" };
   const record = parsed as Record<string, unknown>;
   const file: ReviewSettingsFile = {};
   const reviewer = normalizeFileTierSettings(record.reviewer);
@@ -366,32 +366,19 @@ export function readReviewSettingsFileWithStatus(repoRoot: string): {
   if (reviewer) file.reviewer = reviewer;
   if (light) file.light = light;
   if (fix) file.fix = fix;
-  if (file.reviewer === undefined && file.light === undefined && file.fix === undefined) return { status: "unreadable", raw };
-  return { status: "ok", file, raw };
+  if (file.reviewer === undefined && file.light === undefined && file.fix === undefined) return { status: "unreadable", record };
+  return { status: "ok", file, record };
 }
 
-function findInvalidReviewFileField(
-  repoRoot: string,
+function findInvalidReviewTierField(
+  record: Readonly<Record<string, unknown>> | undefined,
   field: "model" | "thinking",
   isValid: (value: string) => boolean,
 ): string[] {
-  const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf8");
-  } catch {
-    return [];
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-  if (typeof parsed !== "object" || parsed === null) return [];
+  if (record === undefined) return [];
   const invalid: string[] = [];
   for (const tier of ["reviewer", "light"] as const) {
-    const entry = (parsed as Record<string, unknown>)[tier];
+    const entry = record[tier];
     if (typeof entry !== "object" || entry === null) continue;
     const value = (entry as Record<string, unknown>)[field];
     if (typeof value === "string" && value.trim().length > 0 && !isValid(value)) {
@@ -401,18 +388,21 @@ function findInvalidReviewFileField(
   return invalid;
 }
 
-/** Tier names whose saved model value is a non-empty string no pin normalizes. */
-export function findInvalidReviewFileModel(repoRoot: string): string[] {
-  return findInvalidReviewFileField(repoRoot, "model", (value) => normalizeReviewModelPin(value) !== undefined);
-}
-
-/** Tier names whose saved thinking value is a non-empty string no level normalizes. */
-export function findInvalidReviewFileThinking(repoRoot: string): string[] {
-  return findInvalidReviewFileField(repoRoot, "thinking", (value) => normalizeReviewThinking(value) !== undefined);
+/** Invalid model, thinking, and fix values from one parsed settings record. */
+export function findInvalidReviewFields(record: Readonly<Record<string, unknown>> | undefined): {
+  thinking: string[];
+  model: string[];
+  fix: string[];
+} {
+  return {
+    thinking: findInvalidReviewTierField(record, "thinking", (value) => normalizeReviewThinking(value) !== undefined),
+    model: findInvalidReviewTierField(record, "model", (value) => normalizeReviewModelPin(value) !== undefined),
+    fix: findInvalidReviewFixFields(record?.fix),
+  };
 }
 
 /** Fix field names whose saved value no fix normalizer accepts. */
-export function findInvalidReviewFixFields(fixValue: unknown): string[] {
+function findInvalidReviewFixFields(fixValue: unknown): string[] {
   if (fixValue === undefined) return [];
   if (typeof fixValue !== "object" || fixValue === null || Array.isArray(fixValue)) return ["fix"];
   const record = fixValue as Record<string, unknown>;
@@ -424,25 +414,6 @@ export function findInvalidReviewFixFields(fixValue: unknown): string[] {
     if (key !== "autoFix" && key !== "landing" && key !== "selection") invalid.push(key);
   }
   return invalid;
-}
-
-/** Fix field names with malformed saved values in the repo file. */
-export function findInvalidReviewFileFix(repoRoot: string): string[] {
-  const path = join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH);
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf8");
-  } catch {
-    return [];
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-  if (typeof parsed !== "object" || parsed === null) return [];
-  return findInvalidReviewFixFields((parsed as Record<string, unknown>).fix);
 }
 
 export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettingsFile): void {

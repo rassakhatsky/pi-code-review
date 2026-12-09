@@ -3,9 +3,7 @@ import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import {
   collectInvalidReviewFixEnvWarnings,
   deleteReviewSettingsFile,
-  findInvalidReviewFileFix,
-  findInvalidReviewFileModel,
-  findInvalidReviewFileThinking,
+  findInvalidReviewFields,
   getReviewSettingsTrackingAsync,
   isTrustedReviewModel,
   normalizeReviewThinking,
@@ -297,22 +295,23 @@ export async function ensureReviewModelSetup(
       "warning",
     );
   }
-  const invalidThinking = findInvalidReviewFileThinking(repoRoot);
+  const invalid = findInvalidReviewFields(settingsStatus.record);
+  const invalidThinking = invalid.thinking;
   if (invalidThinking.length > 0 && ctx.hasUI) {
     ctx.ui.notify(
       `Review settings file has an unrecognized thinking level for ${invalidThinking.join(", ")}; falling back to the session level until fixed.`,
       "warning",
     );
   }
-  const invalidModel = findInvalidReviewFileModel(repoRoot);
+  const invalidModel = invalid.model;
   if (invalidModel.length > 0 && ctx.hasUI) {
     ctx.ui.notify(
       `Review settings file has an unrecognized model for ${invalidModel.join(", ")}; setup will re-prompt for it.`,
       "warning",
     );
   }
-  const invalidFix = findInvalidReviewFileFix(repoRoot);
-  if (invalidFix.length > 0) {
+  const invalidFix = invalid.fix;
+  if (invalidFix.length > 0 && ctx.hasUI) {
     ctx.ui.notify(
       `Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`,
       "warning",
@@ -325,11 +324,13 @@ export async function ensureReviewModelSetup(
     ctx.ui.notify(trackingWarning, "warning");
   }
   const fixTrackingWarning = reviewTrackedFixWarning(tracking, existing);
-  if (fixTrackingWarning) {
+  if (fixTrackingWarning && ctx.hasUI) {
     ctx.ui.notify(fixTrackingWarning, "warning");
   }
-  for (const warning of collectInvalidReviewFixEnvWarnings(env)) {
-    ctx.ui.notify(warning, "warning");
+  if (ctx.hasUI) {
+    for (const warning of collectInvalidReviewFixEnvWarnings(env)) {
+      ctx.ui.notify(warning, "warning");
+    }
   }
   // --config with a readable file offers Keep / Update / Reset first so a
   // re-run never clobbers a good config and reset (delete file) restores
@@ -638,7 +639,7 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   if (trackingWarning) lines.push(trackingWarning);
   const fixTrackingWarning = reviewTrackedFixWarning(tracking, file);
   if (fixTrackingWarning) lines.push(fixTrackingWarning);
-  const invalidFix = findInvalidReviewFileFix(repoRoot);
+  const invalidFix = findInvalidReviewFields(status.record).fix;
   if (invalidFix.length > 0) lines.push(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`);
   for (const warning of collectInvalidReviewFixEnvWarnings(process.env)) {
     lines.push(warning);

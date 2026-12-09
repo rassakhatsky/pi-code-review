@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { diagnosticText, reviewWorkflowScopeDiagnostic } from "../internal/review-fanout-validation.ts";
+import { boundReviewFailureDetail, diagnosticText, reviewWorkflowScopeDiagnostic } from "../internal/review-fanout-validation.ts";
 
 describe("review fanout diagnostics", () => {
   test("tags values JSON cannot render instead of leaking source", () => {
@@ -150,5 +150,13 @@ describe("review fanout diagnostics", () => {
       args: { branch: "feat/multi-turn-path", mergeBase: "0bd17483a9724a2d229fa5aa92352b9b9fdaf48c", head: "cc6358cbffa214bd971062484897e5e6a66ee015a", changedFiles: ["b.ts"] },
     };
     expect(reviewWorkflowScopeDiagnostic(typoWrongFiles, scope)).toContain("did not match");
+  });
+
+  test("reports the exact number of omitted chars when bounding a failure detail", () => {
+    const bounded = boundReviewFailureDetail("z".repeat(500));
+    const head = bounded.slice(0, bounded.indexOf("…"));
+    const omitted = Number(/\[\+(\d+) chars\]/.exec(bounded)?.[1]);
+    expect(head).toBe("z".repeat(220));
+    expect(omitted).toBe(500 - head.length - 200);
   });
 });

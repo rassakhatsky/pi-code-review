@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.1]
+
+- Refuse to write `.pi/code-review-feedback.jsonl` through a symlinked `.pi` directory or file and point the feedback git-exclude warning at the feedback log instead of the settings file.
+- Keep a truncated copy of the first finding when every `--fix` report entry exceeds the prompt cap instead of dispatching a prompt with zero findings.
+- Report the exact omitted character count in bounded reviewer failure diagnostics, ignore array tier values in `.pi/code-review-settings.json`, and skip setup fix-config warnings when no UI is attached.
+
 ## [0.2.0]
 
 - Focus `pr-test-analyzer`, finding validation, and `--fix` on cohesive user/business-flow test coverage rather than narrow branch/input permutations, flag newly added redundant permutation test bloat, and keep incremental re-reviews focused on newly changed files so repeated review cycles converge cleanly.

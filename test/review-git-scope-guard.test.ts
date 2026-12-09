@@ -19,6 +19,7 @@ import {
   reviewSubagentArtifactViolation,
   type ReviewDiffScope,
 } from "../internal/review-git-scope-guard.ts";
+import { setReviewDiffCachePage, setReviewDiffRawEntry } from "../internal/review-diff-cache.ts";
 
 const DYNAMIC_EXECUTABLE_REASON = "Blocked unresolved shell executable";
 const OPAQUE_SHELL_REASON = "Blocked opaque shell wrapper or command substitution";
@@ -490,6 +491,19 @@ describe("review Git scope guard", () => {
         expect(second.details.truncated).toBe(true);
       },
     );
+  });
+
+  test("does not double-count replaced diff cache entries", () => {
+    clearReviewDiffCache();
+    setReviewDiffCachePage("page-key", { text: "alpha", truncated: false, totalChars: 5 });
+    setReviewDiffCachePage("page-key", { text: "bravo", truncated: false, totalChars: 5 });
+    expect(reviewDiffCacheStats()).toEqual({ entries: 1, chars: 5, rawEntries: 0, rawChars: 0 });
+
+    setReviewDiffRawEntry("raw-key", "alpha");
+    setReviewDiffRawEntry("raw-key", "bravo");
+    const stats = reviewDiffCacheStats();
+    expect(stats.rawEntries).toBe(1);
+    expect(stats.rawChars).toBe(5);
   });
 
   test("bounds review_diff cache by entries and total bytes", async () => {
