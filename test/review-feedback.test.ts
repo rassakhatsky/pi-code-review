@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -154,6 +154,26 @@ describe("review feedback", () => {
     appendFileSync(join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH), `${lines.join("\n")}\n`);
     // security: only the 3 allowlisted entries survive, below threshold.
     expect(readReviewFeedbackSummary(repoRoot)).toBeUndefined();
+  });
+  test("refuses to append through a symlinked feedback log file", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-"));
+    const outsideDir = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-outside-"));
+    const outside = join(outsideDir, "log.jsonl");
+    writeFileSync(outside, "sentinel\n");
+    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
+    symlinkSync(outside, join(repoRoot, REVIEW_FEEDBACK_RELATIVE_PATH));
+
+    expect(() => appendReviewFeedback(repoRoot, "comment-analyzer", "fixed")).toThrow();
+    expect(readFileSync(outside, "utf8")).toBe("sentinel\n");
+  });
+
+  test("refuses to append through a symlinked .pi directory", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-"));
+    const outsideDir = mkdtempSync(join(tmpdir(), "pi-code-review-feedback-outside-"));
+    symlinkSync(outsideDir, join(repoRoot, ".pi"));
+
+    expect(() => appendReviewFeedback(repoRoot, "comment-analyzer", "fixed")).toThrow();
+    expect(existsSync(join(outsideDir, "code-review-feedback.jsonl"))).toBe(false);
   });
 });
 
