@@ -19,7 +19,7 @@ import {
 } from "./review-agent-settings.js";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import type { ReviewDiffScope } from "./review-git-scope.js";
-import { REVIEW_AGENT_NAMES, type ReviewAgentName } from "./review-todos.js";
+import { REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoState } from "./review-todos.js";
 
 export const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
 // Fallback staging root when the repo `.pi` blocks writes; teardown prunes it too.
@@ -93,6 +93,23 @@ export function reviewGenerationRuntimeAgents(generation: string | undefined): R
   return Object.fromEntries(
     reviewGenerationAssets(generation).agents.map(({ name, runtimeName }) => [name, runtimeName]),
   );
+}
+
+export function reviewGenerationForState(state: ReviewTodoState | undefined) {
+  // Stateless identity: legacy checklists without a generation derive one
+  // from their persisted review identity.
+  if (!state) return undefined;
+  if (typeof state.generation === "string" && state.generation.trim().length > 0) return state.generation.trim();
+  const scope = state.scope;
+  return [
+    "legacy",
+    state.startedAt,
+    state.mode,
+    state.agent ?? "",
+    scope?.mainSha ?? "",
+    scope?.headSha ?? "",
+    ...(scope?.changedFiles ?? []),
+  ].join("\u0000");
 }
 
 
