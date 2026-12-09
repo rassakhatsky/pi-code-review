@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import codeReviewExtension from "../extensions/code-review/index.ts";
 import {
   createReviewTodoState,
@@ -26,6 +27,7 @@ export type RegisteredTool = {
 };
 
 export type RegisteredCommand = {
+  getArgumentCompletions?: (prefix: string) => AutocompleteItem[] | null;
   handler: (args: string, ctx: ExtensionContext) => Promise<unknown>;
 };
 

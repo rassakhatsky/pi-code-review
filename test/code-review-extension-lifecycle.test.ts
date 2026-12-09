@@ -3155,6 +3155,14 @@ describe("code review extension foreground lifecycle", () => {
     expect(invalid.details.state).toBeDefined();
   });
 
+  test("registered commands expose getArgumentCompletions wired to their helpers", () => {
+    const { harness } = startLifecycleTurn();
+    const review = harness.commands.get("code-review");
+    const feedback = harness.commands.get("code-review-feedback");
+    expect(review?.getArgumentCompletions?.("--only ")?.map((item) => item.label)).toContain("code-reviewer");
+    expect(feedback?.getArgumentCompletions?.("code-reviewer ")?.map((item) => item.label)).toEqual(["fixed", "wrong", "intentional", "wontfix"]);
+  });
+
   test("retries failed terminal persistence during session shutdown", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
