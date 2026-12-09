@@ -232,6 +232,23 @@ describe("getReviewCommandCompletions", () => {
     expect(afterNits?.find((item) => item.label === "--full")?.value).toBe("--nits --full ");
   });
 
+  test("completes flags after a completed --only or --pr value", () => {
+    const afterOnly = getReviewCommandCompletions("--only code-reviewer ");
+    expect(afterOnly?.map((item) => item.label)).toEqual(["--nits", "--reviewer", "--pr <n>", "--loop", "--no-auto-fix", "--help"]);
+    expect(afterOnly?.every((item) => item.value.startsWith("--only code-reviewer "))).toBe(true);
+    expect(afterOnly?.some((item) => item.label === "--quick")).toBe(false);
+    expect(afterOnly?.find((item) => item.label === "--nits")?.value).toBe("--only code-reviewer --nits ");
+
+    const filteredAfterOnly = getReviewCommandCompletions("--only code-reviewer --n");
+    expect(filteredAfterOnly?.map((item) => item.label)).toEqual(["--nits", "--no-auto-fix"]);
+    expect(filteredAfterOnly?.every((item) => item.value.startsWith("--only code-reviewer "))).toBe(true);
+
+    const afterPr = getReviewCommandCompletions("--pr 1 ");
+    expect(afterPr?.some((item) => item.label === "--quick")).toBe(true);
+    expect(afterPr?.find((item) => item.label === "--only <agent>")?.value).toBe("--pr 1 --only ");
+    expect(afterPr?.every((item) => item.value.startsWith("--pr 1 "))).toBe(true);
+  });
+
   test("does not let --help in the prefix defeat the parser probe", () => {
     // Parser returns `help` before exclusion checks, so `--help` must not
     // unlock incompatible flags or lenses.
