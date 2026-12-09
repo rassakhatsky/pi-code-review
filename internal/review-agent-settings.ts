@@ -410,16 +410,6 @@ function readReviewSettingsRecord(repoRoot: string): Record<string, unknown> | u
   }
 }
 
-/** Tier names whose saved model value is a non-empty string no pin normalizes. */
-export function findInvalidReviewFileModel(repoRoot: string): string[] {
-  return findInvalidReviewTierField(readReviewSettingsRecord(repoRoot), "model", (value) => normalizeReviewModelPin(value) !== undefined);
-}
-
-/** Tier names whose saved thinking value is a non-empty string no level normalizes. */
-export function findInvalidReviewFileThinking(repoRoot: string): string[] {
-  return findInvalidReviewTierField(readReviewSettingsRecord(repoRoot), "thinking", (value) => normalizeReviewThinking(value) !== undefined);
-}
-
 /** Fix field names whose saved value no fix normalizer accepts. */
 function findInvalidReviewFixFields(fixValue: unknown): string[] {
   if (fixValue === undefined) return [];

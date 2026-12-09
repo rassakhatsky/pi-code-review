@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   currentReviewThinking,
-  findInvalidReviewFileThinking,
+  findInvalidReviewFields,
   findInvalidReviewFileFix,
   getReviewSettingsTrackingAsync,
   hasReviewEnvOverrides,
@@ -240,7 +240,7 @@ describe("review agent settings", () => {
     // No usable settings survive, but the explicit tier stays a valid empty
     // marker; the bogus thinking level still flags the tier for re-prompt.
     expect(readReviewSettingsFile(repoRoot)).toEqual({ reviewer: {} });
-    expect(findInvalidReviewFileThinking(repoRoot)).toEqual(["reviewer"]);
+    expect(findInvalidReviewFields(readReviewSettingsFileWithStatus(repoRoot).record).thinking).toEqual(["reviewer"]);
   });
 
   test("prefers environment over the settings file over the session", () => {

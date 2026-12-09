@@ -1304,7 +1304,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
   // Shared start-and-dispatch flow for first reviews and loop re-reviews:
   // persist the checklist, bind the prompt to its generation, then dispatch.
-  // Every failure exit notifies with the caller's label and disarms any loop.
+  // Every failure exit disarms any loop; only the beginReviewTodo catch
+  // notifies with the caller's startErrorLabel.
   const startAndDispatchReview = (
     ctx: ExtensionContext,
     prepared: { message: string; state: ReviewTodoState },
