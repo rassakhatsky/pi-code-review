@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
+import { splitCompletionPrefix } from "./review-completion-prefix.js";
 import { REVIEW_AGENT_NAMES } from "./review-todos.js";
 
 export const REVIEW_FEEDBACK_RELATIVE_PATH = ".pi/code-review-feedback.jsonl";
@@ -135,21 +136,7 @@ export function readReviewFeedbackSummary(repoRoot: string, minEntries = REVIEW_
 }
 
 export function getReviewFeedbackCompletions(prefix: string): AutocompleteItem[] | null {
-  const trimmedStart = prefix.trimStart();
-  const endsWithSpace = /\s$/.test(prefix);
-  let priorTokens: string[];
-  let currentToken: string;
-  if (trimmedStart.length === 0) {
-    priorTokens = [];
-    currentToken = "";
-  } else if (endsWithSpace) {
-    priorTokens = trimmedStart.trimEnd().split(/\s+/);
-    currentToken = "";
-  } else {
-    const parts = trimmedStart.split(/\s+/);
-    priorTokens = parts.slice(0, -1);
-    currentToken = parts[parts.length - 1] ?? "";
-  }
+  const { priorTokens, currentToken } = splitCompletionPrefix(prefix);
 
   const normalized = currentToken.toLowerCase();
   if (priorTokens.length === 0) {

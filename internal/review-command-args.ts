@@ -1,4 +1,5 @@
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
+import { splitCompletionPrefix } from "./review-completion-prefix.js";
 import { isReviewAgentName, REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoMode } from "./review-todos.js";
 import type { ReviewFixLanding } from "./review-agent-settings.js";
 
@@ -300,21 +301,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
 }
 
 export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] | null {
-  const trimmedStart = prefix.trimStart();
-  const endsWithSpace = /\s$/.test(prefix);
-  let priorTokens: string[];
-  let currentToken: string;
-  if (trimmedStart.length === 0) {
-    priorTokens = [];
-    currentToken = "";
-  } else if (endsWithSpace) {
-    priorTokens = trimmedStart.trimEnd().split(/\s+/);
-    currentToken = "";
-  } else {
-    const parts = trimmedStart.split(/\s+/);
-    priorTokens = parts.slice(0, -1);
-    currentToken = parts[parts.length - 1] ?? "";
-  }
+  const { priorTokens, currentToken } = splitCompletionPrefix(prefix);
 
   const lead = priorTokens.length > 0 ? `${priorTokens.join(" ")} ` : "";
   const previousToken = priorTokens[priorTokens.length - 1];
