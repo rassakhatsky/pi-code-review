@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import {
   currentReviewThinking,
   findInvalidReviewFields,
-  findInvalidReviewFileFix,
   getReviewSettingsTrackingAsync,
   hasReviewEnvOverrides,
   isTrustedReviewModel,
@@ -530,7 +529,7 @@ describe("review fix settings", () => {
       join(repoRoot, ".pi", "code-review-settings.json"),
       JSON.stringify({ fix: { landing: "unstaged", includeOptional: true } }),
     );
-    expect(findInvalidReviewFileFix(repoRoot)).toEqual(["includeOptional"]);
+    expect(findInvalidReviewFields(readReviewSettingsFileWithStatus(repoRoot).record).fix).toEqual(["includeOptional"]);
     rmSync(repoRoot, { recursive: true, force: true });
   });
 

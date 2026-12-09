@@ -401,15 +401,6 @@ export function findInvalidReviewFields(record: Readonly<Record<string, unknown>
   };
 }
 
-function readReviewSettingsRecord(repoRoot: string): Record<string, unknown> | undefined {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(join(repoRoot, REVIEW_SETTINGS_RELATIVE_PATH), "utf8"));
-    return typeof parsed === "object" && parsed !== null ? parsed as Record<string, unknown> : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** Fix field names whose saved value no fix normalizer accepts. */
 function findInvalidReviewFixFields(fixValue: unknown): string[] {
   if (fixValue === undefined) return [];
@@ -423,11 +414,6 @@ function findInvalidReviewFixFields(fixValue: unknown): string[] {
     if (key !== "autoFix" && key !== "landing" && key !== "selection") invalid.push(key);
   }
   return invalid;
-}
-
-/** Fix field names with malformed saved values in the repo file. */
-export function findInvalidReviewFileFix(repoRoot: string): string[] {
-  return findInvalidReviewFixFields(readReviewSettingsRecord(repoRoot)?.fix);
 }
 
 export function writeReviewSettingsFile(repoRoot: string, settings: ReviewSettingsFile): void {

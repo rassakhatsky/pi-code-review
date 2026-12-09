@@ -72,7 +72,7 @@ import { formatReviewCommandOption, formatReviewCommandOptions, getReviewCommand
 import {
   collectInvalidReviewFixEnvWarnings,
   currentReviewThinking,
-  findInvalidReviewFileFix,
+  findInvalidReviewFields,
   getReviewSettingsTrackingAsync,
   readReviewSettingsFileWithStatus,
   resolveReviewFixDefaults,
@@ -1502,7 +1502,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           if (autoStatus.status === "unreadable") {
             ctx.ui.notify(`Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); falling back to safe defaults until fixed.`, "warning");
           } else {
-            const invalidFix = findInvalidReviewFileFix(autoRepoRoot);
+            const invalidFix = findInvalidReviewFields(autoStatus.record).fix;
             if (invalidFix.length > 0) {
               ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
             }

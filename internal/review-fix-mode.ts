@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   collectInvalidReviewFixEnvWarnings,
-  findInvalidReviewFileFix,
+  findInvalidReviewFields,
   getReviewSettingsTrackingAsync,
   readReviewSettingsFileWithStatus,
   resolveReviewFixDefaults,
@@ -95,8 +95,9 @@ async function readWorkingTreeStatus(repoRoot: string, trackedOnly = false): Pro
 }
 
 // Length-capped fix prompt that keeps whole finding entries instead of a
-// halved middle: capped-out entries are counted, so the fixer reports them
-// as unapplied rather than silently dropping a blocking fix.
+// halved middle; capped-out entries are counted so the fixer reports them as
+// unapplied. When no entry fits, keep a truncated head of the first entry
+// instead of dispatching a zero-finding prompt.
 export function buildTruncatedFixReport(report: string, options?: { omittedTrailer?: string }): { text: string; keptEntries: number; omittedEntries: number; unparsed: boolean } {
   // Bound the overview scan: headings live at the head, so the first 64k
   // chars are plenty and the lazy regex never scans a huge tail.
@@ -291,6 +292,7 @@ export async function runReviewFixMode(
   const fixEnv = fixOverrides?.env ?? process.env;
   const fileResolution = fixOverrides?.fileResolution;
   let fixFile: ReviewSettingsFile | undefined;
+  let fixRecord: Readonly<Record<string, unknown>> | undefined;
   if (fileResolution !== undefined && fileResolution.kind !== "disk") {
     if (fileResolution.kind === "snapshot") {
       // Trusted: the settlement snapshot comes from a normalized file read
@@ -305,13 +307,14 @@ export async function runReviewFixMode(
       ctx.ui.notify(`Review settings file ${REVIEW_SETTINGS_RELATIVE_PATH} is unreadable (corrupt or invalid); falling back to safe defaults until fixed.`, "warning");
     }
     fixFile = fixStatus.file;
+    fixRecord = fixStatus.record;
   }
   const fixTracking = fixOverrides?.tracking ?? await getReviewSettingsTrackingAsync(fixRepoRoot);
   for (const warning of collectInvalidReviewFixEnvWarnings(fixEnv)) {
     ctx.ui.notify(warning, "warning");
   }
   if (fileResolution === undefined || fileResolution.kind === "disk") {
-    const invalidFix = findInvalidReviewFileFix(fixRepoRoot);
+    const invalidFix = findInvalidReviewFields(fixRecord).fix;
     if (invalidFix.length > 0) {
       ctx.ui.notify(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`, "warning");
     }

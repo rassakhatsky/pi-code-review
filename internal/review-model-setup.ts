@@ -4,7 +4,6 @@ import {
   collectInvalidReviewFixEnvWarnings,
   deleteReviewSettingsFile,
   findInvalidReviewFields,
-  findInvalidReviewFileFix,
   getReviewSettingsTrackingAsync,
   isTrustedReviewModel,
   normalizeReviewThinking,
@@ -640,7 +639,7 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   if (trackingWarning) lines.push(trackingWarning);
   const fixTrackingWarning = reviewTrackedFixWarning(tracking, file);
   if (fixTrackingWarning) lines.push(fixTrackingWarning);
-  const invalidFix = findInvalidReviewFileFix(repoRoot);
+  const invalidFix = findInvalidReviewFields(status.record).fix;
   if (invalidFix.length > 0) lines.push(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`);
   for (const warning of collectInvalidReviewFixEnvWarnings(process.env)) {
     lines.push(warning);
