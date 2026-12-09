@@ -90,14 +90,10 @@ import {
 } from "../../internal/review-lifecycle-state.js";
 import {
   asyncFanoutPollMs,
-  asyncFanoutWaitMs,
   collectInvalidAsyncEnvWarnings,
-  findAsyncWorkflowCompletion,
-  hasReviewerFanoutStarted,
-  isReviewerFanoutOutstanding,
-  readAsyncWorkflowResults,
+  createReviewAsyncAdoption,
 } from "../../internal/review-async-adoption.js";
-import { createReviewDispatch, type AsyncFanoutPollAction } from "../../internal/review-dispatch.js";
+import { createReviewDispatch } from "../../internal/review-dispatch.js";
 import { createReviewTodoPersistence } from "../../internal/review-persistence.js";
 import { createReviewLoopOrchestration, type PreparedReview } from "../../internal/review-loop.js";
 export {
@@ -641,111 +637,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   // Adopt a detached fan-out whose completion landed in the branch as a
-  // background notify instead of a tool_result. Returns true when usable
-  // results were adopted and the review can continue.
-  const adoptAsyncWorkflowCompletion = (ctx: ExtensionContext): boolean => {
-    const state = lifecycle.reviewTodoState;
-    if (!lifecycle.reviewTurnActive || !state?.active || !state.scope) return false;
-    if (lifecycle.reviewValidatedForegroundFanout) return false;
-    const generation = reviewGenerationForState(state);
-    const runtimeAgents = reviewGenerationRuntimeAgents(generation);
-    if (!generation || !runtimeAgents) return false;
-    const expectedKeys = expectedReviewReviewerKeys(state);
-    if (!isReviewerFanoutOutstanding(state, expectedKeys)) return false;
-    const expectedRuntimeAgents = Object.fromEntries(
-      expectedKeys
-        .map((key) => [key, runtimeAgents[key]] as const)
-        .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0),
-    );
-    if (Object.keys(expectedRuntimeAgents).length !== expectedKeys.length) return false;
-    const completion = findAsyncWorkflowCompletion(ctx.sessionManager.getBranch(), expectedRuntimeAgents);
-    if (!completion) return false;
-    // Keep the first read error per artifact: the downstream failure note
-    // only says "missing or empty", which hides ENOENT vs EACCES vs
-    // transient I/O when debugging a detached delivery.
-    const readErrors: string[] = [];
-    const results = readAsyncWorkflowResults(completion, (path) => {
-      try {
-        return readFileSync(path, "utf8");
-      } catch (error) {
-        readErrors.push(`${path}: ${error instanceof Error ? error.message : String(error)}`);
-        return undefined;
-      }
-    });
-    if (readErrors.length > 0) {
-      ctx.ui.notify(`Background reviewer artifact read failed for ${readErrors.join("; ")}.`, "warning");
-    }
-    const details = { mode: "workflow", results };
-    lifecycle.reviewFailedSubagentResults = mergeReviewSubagentResultFailures(
-      lifecycle.reviewFailedSubagentResults,
-      reviewSubagentResultFailures(details, expectedKeys),
-    );
-    // An adopted result supersedes a transient malformed result from an
-    // earlier attempt. Do not leave the old diagnostic sticky.
-    lifecycle.reviewSubagentResultDiagnostic = formatReviewSubagentResultFailureDiagnostic(details, expectedKeys);
-    // Failed background runs never count as usable: fail closed so the
-    // recorded failure diagnostic and retry path surface instead of
-    // completing on missing evidence.
-    if (!results.every((result) => result.ok)) return false;
-    lifecycle.reviewWorkflowRetryEligible = false;
-    lifecycle.reviewValidatedForegroundFanout = true;
-    lifecycle.reviewConcurrentSubagentDiagnostic = undefined;
-    lifecycle.reviewToolFailureDiagnostic = undefined;
-    lifecycle.reviewUnsupportedAsyncDiagnostic = undefined;
-    ctx.ui.notify("Adopted the background reviewer fan-out result; continuing the review.", "info");
-    return true;
-  };
-
-  // Bounded wait for a detached fan-out: adopt its completion, keep
-  // waiting while started reviewers are still running, or let settlement
-  // proceed (fail-closed with a timeout note) once the budget is spent.
-  // Waiting applies only while no fan-out signal has arrived yet and at
-  // least one reviewer started; untouched rows mean nothing was
-  // dispatched, so settlement keeps its fail-closed behavior. A received
-  // result keeps the existing retry and fail-closed paths untouched.
-  const pollAsyncFanout = (ctx: ExtensionContext): AsyncFanoutPollAction => {
-    const state = lifecycle.reviewTodoState;
-    if (lifecycle.reviewTurnActive && lifecycle.reviewAsyncAwaitingReport) {
-      const startedAt = state?.startedAt ?? Date.now();
-      if (Date.now() - startedAt > asyncFanoutWaitMs()) {
-        const invalidAsyncEnv = collectInvalidAsyncEnvWarnings(process.env);
-        lifecycle.reviewToolFailureDiagnostic =
-          `Background reviewer fan-out was adopted, but no review report was published within ${Math.max(1, Math.round(asyncFanoutWaitMs() / 60000))} minutes; rerun the review.${invalidAsyncEnv.length > 0 ? ` ${invalidAsyncEnv.join(" ")}` : ""}`;
-        return "proceed";
-      }
-      return "waiting";
-    }
-    if (!lifecycle.reviewTurnActive || lifecycle.reviewValidatedForegroundFanout) return "proceed";
-    if (
-      lifecycle.reviewFailedSubagentResults.length > 0
-      || lifecycle.reviewSubagentResultDiagnostic !== undefined
-      || lifecycle.reviewToolFailureDiagnostic !== undefined
-      || lifecycle.reviewConcurrentSubagentDiagnostic !== undefined
-      || lifecycle.reviewUnsupportedAsyncDiagnostic !== undefined
-      || lifecycle.reviewWorkflowRetryEligible
-    ) return "proceed";
-    const expectedKeys = expectedReviewReviewerKeys(state);
-    if (!isReviewerFanoutOutstanding(state, expectedKeys) || !hasReviewerFanoutStarted(state, expectedKeys)) return "proceed";
-    if (adoptAsyncWorkflowCompletion(ctx)) return "adopted";
-    // Adoption may have seen a terminal background completion with failed or
-    // missing outputs and recorded diagnostics above: proceed immediately so a
-    // clean-stop turn records blocked reviewer rows instead of arming a timer
-    // that escalates into a terminal agent failure on the next tick.
-    if (
-      lifecycle.reviewFailedSubagentResults.length > 0
-      || lifecycle.reviewSubagentResultDiagnostic !== undefined
-    ) return "proceed";
-    const startedAt = state?.startedAt ?? Date.now();
-    if (Date.now() - startedAt > asyncFanoutWaitMs()) {
-      // A typo here looks like a hang, so point at it instead of leaving
-      // the generic timeout note as the only clue.
-      const invalidAsyncEnv = collectInvalidAsyncEnvWarnings(process.env);
-      lifecycle.reviewToolFailureDiagnostic =
-        `Background reviewer fan-out did not complete within ${Math.max(1, Math.round(asyncFanoutWaitMs() / 60000))} minutes; rerun the review.${invalidAsyncEnv.length > 0 ? ` ${invalidAsyncEnv.join(" ")}` : ""}`;
-      return "proceed";
-    }
-    return "waiting";
-  };
+  // background notify instead of a tool_result; poll for it within a bounded
+  // wait at settlement.
+  const { pollAsyncFanout } = createReviewAsyncAdoption({ lifecycle });
 
   const restoreReviewSession = (ctx: ExtensionContext) => {
     if (lifecycle.pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return;
