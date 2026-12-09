@@ -45,7 +45,7 @@ const REVIEW_AGENT_META = {
   },
   "pr-test-analyzer": {
     tier: "light",
-    description: "High-signal missing test coverage likely to hide a real regression.",
+    description: "Untested user/business flows likely to hide a real regression, or redundant permutation test bloat.",
     sourcePath: "review-agents/pr-test-analyzer.md",
   },
   "silent-failure-hunter": {
