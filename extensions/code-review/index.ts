@@ -1037,6 +1037,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const commentPrNumber = lifecycle.reviewCommentPrNumber;
       lifecycle.reviewCommentPrNumber = undefined;
       if (commentPrNumber !== undefined && completedState?.scope) {
+        if (completedState.outcome !== "complete") {
+          ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}: review outcome is ${completedState.outcome ?? "unknown"}, not complete.`, "warning");
+        } else {
         const commentRepoRoot = completedState.scope.repoRoot ?? ctx.cwd;
         const commentHeadSha = completedState.scope.headSha;
         const reportText = assistantMessageText(lastAssistantMessage);
@@ -1063,6 +1066,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
                   `No new inline comments to post to PR #${commentPrNumber} (${built.skippedDuplicates} duplicate, ${built.skippedUnlocated} without file/line).`,
                   "info",
                 );
+              } else if (built.kind === "clean" && completedState.mode !== "full") {
+                ctx.ui.notify(
+                  `Skipped posting clean summary to PR #${commentPrNumber}: a clean verdict requires a full review, not a selected-lens run.`,
+                  "info",
+                );
               } else {
                 const summary = built.kind === "clean"
                   ? `Post clean review summary comment to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?`
@@ -1083,6 +1091,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
               }
             }
           }
+        }
         }
       }
       // Snapshot at settlement entry: review-settled turns run the forced
