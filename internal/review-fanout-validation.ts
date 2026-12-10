@@ -398,17 +398,19 @@ export function validateReviewValidationWorkflow(
 const VALIDATION_VERDICT_BLOCK =
   /^[ \t]*VERDICT:[ \t]*(confirmed|rejected)[ \t]*\r?\n[ \t]*CONFIDENCE:[ \t]*(\d{1,3})[ \t]*\r?\n[ \t]*LABEL:[ \t]*(\S[^\r\n]*)\r?\n[ \t]*EVIDENCE:[ \t]*(\S[^\r\n]*)$/gim;
 
-export function parseValidationVerdict(value: unknown): string | undefined {
+export type ValidationVerdict = "confirmed" | "rejected";
+
+export function parseValidationVerdict(value: unknown): ValidationVerdict | undefined {
   if (typeof value !== "string") return undefined;
   const matches = [...value.matchAll(VALIDATION_VERDICT_BLOCK)];
   if (matches.length !== 1) return undefined;
   const [, verdict, confidence] = matches[0]!;
   if (Number(confidence) > 100) return undefined;
-  return verdict!.toLowerCase();
+  return verdict!.toLowerCase() as ValidationVerdict;
 }
 
-function validationReceiptVerdict(receipt: ReviewSubagentResult): string | undefined {
-  const verdicts = new Set<string>();
+function validationReceiptVerdict(receipt: ReviewSubagentResult): ValidationVerdict | undefined {
+  const verdicts = new Set<ValidationVerdict>();
   for (const candidate of [receipt.output, receipt.result, receipt.text]) {
     const verdict = parseValidationVerdict(candidate);
     if (verdict !== undefined) verdicts.add(verdict);

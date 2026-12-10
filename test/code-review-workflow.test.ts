@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 import { classifyReviewerReceipt } from "../internal/review-outcome.ts";
-import { parseValidationVerdict } from "../internal/review-fanout-validation.ts";
+import { parseValidationVerdict, type ValidationVerdict } from "../internal/review-fanout-validation.ts";
 
 const workflow = readFileSync(new URL("../internal/code-review-workflow.md", import.meta.url), "utf8");
 const workflowScript = readFileSync(new URL("../internal/code-review-workflow.js", import.meta.url), "utf8");
@@ -1064,7 +1064,8 @@ describe("code review workflow delegation", () => {
           },
         },
       );
-      const expectedRetry = parseValidationVerdict(output) === undefined;
+      const verdict: ValidationVerdict | undefined = parseValidationVerdict(output);
+      const expectedRetry = verdict === undefined;
       expect(calls).toBe(expectedRetry ? 2 : 1);
     }
   });
