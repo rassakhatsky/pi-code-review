@@ -200,7 +200,7 @@ When completing the `report` checklist row, pass `detail` as the decimal count o
    - scope reviewed
 2. **Checks performed**
    - the extension-resolved `main...HEAD` scope and diff delivery (`inline` or `review_diff` per-file); list any additional Git history commands actually used, rather than rerunning the full diff just to populate this checklist
-   - a row for each specialized pass by name (`agents-compliance-reviewer`, `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer`), with delegation status and outcome: issues found, no issues, not applicable, or manual fallback; include extension auto-skipped lenses as not applicable with their reason
+   - a row for each specialized pass that ran, by name (`agents-compliance-reviewer`, `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer` — all applicable lenses in full mode, only the selected lenses with `--only`), with delegation status and outcome: issues found, no issues, not applicable, or manual fallback; include extension auto-skipped lenses as not applicable with their reason
    - any unavailable or failed reviewer, including its terminal state, exact reason returned by the foreground result, and the manual fallback used; if no reason was exposed, say so explicitly
    - any candidate finding that the validation fan-out could not verify and that you validated manually instead, including the validation diagnostic and the finding IDs it named
    - targeted commands or tests actually run, plus one sentence stating what those checks would *not* catch; if none ran, say what would have been worth running

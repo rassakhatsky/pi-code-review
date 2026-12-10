@@ -2,7 +2,7 @@
 
 <!-- Last updated: 2026-11-14 -->
 
-This is a Pi package that provides the `/code-review` command (including a `--only <agent>` single-lens option) to review local git changes against the primary branch.
+This is a Pi package that provides the `/code-review` command (including a `--only <agent[,agent...]>` multi-lens selection option) to review local git changes against the primary branch.
 
 ## Repository
 
