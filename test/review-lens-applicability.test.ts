@@ -126,6 +126,18 @@ describe("review lens applicability", () => {
       ]),
     });
     expect(idiom.applicable).toContain("silent-failure-hunter");
+
+    const deletion = selectApplicableReviewLenses({
+      changedFiles: ["test/review-scope.test.ts"],
+      committedDiff: diffFor([
+        {
+          path: "test/review-scope.test.ts",
+          removed: ['await expect(run()).rejects.toThrow("boom");'],
+          added: ["await run();"],
+        },
+      ]),
+    });
+    expect(deletion.applicable).toContain("silent-failure-hunter");
   });
 
   test("skips comment analysis when code adds no comments or docs", () => {
@@ -148,6 +160,18 @@ describe("review lens applicability", () => {
     });
     expect(trailing.applicable).toContain("comment-analyzer");
     expect(skippedAgents(trailing)).not.toContain("comment-analyzer");
+
+    const deletion = selectApplicableReviewLenses({
+      changedFiles: ["internal/review-scope.ts"],
+      committedDiff: diffFor([
+        {
+          path: "internal/review-scope.ts",
+          removed: ["// Keep the scope local to main."],
+          added: ["const value = 2;"],
+        },
+      ]),
+    });
+    expect(deletion.applicable).toContain("comment-analyzer");
   });
 
   test("keeps added ++ lines as content when scanning signals", () => {

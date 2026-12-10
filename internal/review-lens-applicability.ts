@@ -309,7 +309,17 @@ function isAddedFileHeader(line: string): boolean {
     || line.startsWith("+++ /dev/null");
 }
 
-function addedLineSignals(diff: string): AddedLineSignals {
+function isRemovedFileHeader(line: string): boolean {
+  return line.startsWith("--- a/")
+    || line.startsWith("--- \"a/")
+    || line.startsWith("--- /dev/null");
+}
+
+// Signals scan both added and removed lines: deleting a construct (a
+// `.rejects` assertion, a JSDoc `@typedef`, a comment block) is a change to
+// that construct, so skip reasons may only claim it was never touched when
+// neither side mentions it.
+function changedLineSignals(diff: string): AddedLineSignals {
   const signals: AddedLineSignals = {
     comments: false,
     errorHandling: false,
@@ -318,10 +328,18 @@ function addedLineSignals(diff: string): AddedLineSignals {
   let currentFile = "";
   for (const line of diff.split("\n")) {
     if (isAddedFileHeader(line)) {
-      currentFile = diffPath(line.slice(4));
+      const addedPath = diffPath(line.slice(4));
+      // Deleted-file diffs head `+++ /dev/null`; the `--- a/<path>` header
+      // already named the file, so keep it for signal scanning.
+      if (addedPath) currentFile = addedPath;
       continue;
     }
-    if (!line.startsWith("+")) continue;
+    if (isRemovedFileHeader(line)) {
+      const removedPath = diffPath(line.slice(4));
+      currentFile = removedPath.startsWith("a/") ? removedPath.slice(2) : removedPath;
+      continue;
+    }
+    if (!line.startsWith("+") && !line.startsWith("-")) continue;
     const content = line.slice(1);
     if (isCommentLine(content, currentFile)) signals.comments = true;
     if (!isScannableCodeFile(currentFile)) continue;
@@ -394,7 +412,7 @@ export function selectApplicableReviewLenses(
   const inlineDiffAvailable = scope.committedDiff !== undefined;
   const signals = scope.committedDiff === undefined
     ? undefined
-    : addedLineSignals(scope.committedDiff);
+    : changedLineSignals(scope.committedDiff);
   const applicable: ReviewAgentName[] = [];
   const skipped: SkippedReviewLens[] = [];
   for (const agent of REVIEW_AGENT_NAMES) {
