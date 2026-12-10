@@ -231,10 +231,44 @@ function validationResultHasVerdict(result) {
   return validationResultVerdictInfo(result).verdict !== undefined;
 }
 
-// Mirror diagnosticText fallthrough: an empty/whitespace error must not
-// shadow a real reason/message diagnostic.
+// Mirror diagnosticText in internal/review-fanout-validation.ts: an
+// empty/whitespace error must not shadow a real reason/message diagnostic,
+// and object diagnostics must expose their message/reason instead of
+// "[object Object]". Non-renderable values are tagged, never String()ed,
+// so function source cannot leak into prompt diagnostics.
+function diagnosticValueTag(value) {
+  if (typeof value === "function") return `[function ${value.name || "anonymous"}]`;
+  if (typeof value === "symbol") {
+    return value.description === undefined ? "Symbol()" : `Symbol(${value.description})`;
+  }
+  if (typeof value === "bigint") return `${value}`;
+  return "[unserializable value]";
+}
+
+function diagnosticTextValue(value) {
+  let text;
+  if (typeof value === "string") text = value;
+  else if (typeof value === "number" || typeof value === "boolean") text = String(value);
+  else if (value instanceof Error) text = value.message || value.name || String(value);
+  else if (value !== null && typeof value === "object" && typeof value.message === "string") text = value.message;
+  else if (value !== null && typeof value === "object" && typeof value.reason === "string") text = value.reason;
+  else if (value !== undefined && value !== null) {
+    try {
+      text = JSON.stringify(value) ?? diagnosticValueTag(value);
+    } catch {
+      text = diagnosticValueTag(value);
+    }
+  }
+  const normalized = text?.replace(/\s+/g, " ").trim();
+  return normalized || undefined;
+}
+
 function firstNonEmptyDiagnostic(...values) {
-  return values.find((value) => value != null && String(value).trim().length > 0);
+  for (const value of values) {
+    const text = diagnosticTextValue(value);
+    if (text !== undefined) return text;
+  }
+  return undefined;
 }
 
 function projectedValidationResult(result) {

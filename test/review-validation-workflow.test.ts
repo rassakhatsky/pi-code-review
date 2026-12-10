@@ -348,6 +348,42 @@ describe("parallel per-finding validation workflow", () => {
         : { key, ok: true, state: "completed", output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first:f2" })));
     const emptyErrorRetryResult = await runValidation(validArgs, emptyErrorRetry.runs) as Array<Record<string, unknown>>;
     expect(emptyErrorRetryResult.find((receipt) => receipt.key === "f1")?.error).toBe("retry real reason");
+
+    // Object diagnostics expose their message/reason like TS diagnosticText
+    // instead of shadowing siblings behind "[object Object]", and function
+    // diagnostics are tagged rather than String()ed (no source leak).
+    const objectErrorFirst = successfulRuns((tasks, callCount) => callCount > 1
+      ? undefined
+      : tasks.map(({ key }) => (key === "f1"
+        ? { key, ok: false, state: "failed", error: { message: "provider down" } as unknown as string, reason: "quota" }
+        : { key, ok: true, state: "completed", output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first:f2" })));
+    const failRetryAfterObjectError: ValidationRuns = {
+      all: async (tasks) => {
+        if (objectErrorFirst.calls.length > 0) throw new Error("retry unavailable");
+        return objectErrorFirst.runs.all(tasks);
+      },
+    };
+    const objectErrorResult = await runValidation(validArgs, failRetryAfterObjectError) as Array<Record<string, unknown>>;
+    expect(objectErrorResult.find((receipt) => receipt.key === "f1")?.error).toContain("provider down");
+    expect(objectErrorResult.find((receipt) => receipt.key === "f1")?.error).not.toContain("[object Object]");
+    expect(objectErrorResult.find((receipt) => receipt.key === "f1")?.error).toContain("Validation retry failed:");
+
+    const objectRetry = successfulRuns((tasks, callCount) => callCount > 1
+      ? tasks.map(({ key }) => ({ key, ok: false, state: "failed", error: { reason: "record reason" } as unknown as string }))
+      : tasks.map(({ key }) => (key === "f1"
+        ? { key, ok: false, state: "failed", error: "first unavailable" }
+        : { key, ok: true, state: "completed", output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first:f2" })));
+    const objectRetryResult = await runValidation(validArgs, objectRetry.runs) as Array<Record<string, unknown>>;
+    expect(objectRetryResult.find((receipt) => receipt.key === "f1")?.error).toBe("record reason");
+
+    function secretDiag() { return "should not leak"; }
+    const functionRetry = successfulRuns((tasks, callCount) => callCount > 1
+      ? tasks.map(({ key }) => ({ key, ok: false, state: "failed", error: secretDiag as unknown as string }))
+      : tasks.map(({ key }) => (key === "f1"
+        ? { key, ok: false, state: "failed", error: "first unavailable" }
+        : { key, ok: true, state: "completed", output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first:f2" })));
+    const functionRetryResult = await runValidation(validArgs, functionRetry.runs) as Array<Record<string, unknown>>;
+    expect(functionRetryResult.find((receipt) => receipt.key === "f1")?.error).toBe("[function secretDiag]");
   });
 
   test("rejects empty or malformed findings", async () => {
