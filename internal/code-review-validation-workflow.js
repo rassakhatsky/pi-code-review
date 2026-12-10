@@ -189,6 +189,20 @@ function validationResultSucceeded(result) {
   return state !== undefined && reviewerSuccessStates.has(state);
 }
 
+// Mirror of parseValidationVerdict in internal/review-fanout-validation.ts:
+// a usable receipt must carry exactly one anchored verdict block with all
+// four fields and an in-range confidence.
+function validationResultHasVerdict(result) {
+  if (!result || typeof result !== "object") return false;
+  const block = /^[ \t]*VERDICT:[ \t]*(confirmed|rejected)[ \t]*\r?\n[ \t]*CONFIDENCE:[ \t]*(\d{1,3})[ \t]*\r?\n[ \t]*LABEL:[ \t]*(\S[^\r\n]*)\r?\n[ \t]*EVIDENCE:[ \t]*(\S[^\r\n]*)$/gim;
+  const candidates = [result.output, result.result, result.text];
+  return candidates.some((value) => {
+    if (typeof value !== "string") return false;
+    const matches = [...value.matchAll(block)];
+    return matches.length === 1 && Number(matches[0][2]) <= 100;
+  });
+}
+
 function projectedValidationResult(result) {
   const source = result && typeof result === "object" ? result : {};
   const key = validationResultKey(source);
@@ -255,10 +269,12 @@ for (const result of results) {
 }
 
 // Retry only the candidates with no usable successful receipt: a transient
-// provider failure on one finding must not invalidate sibling verdicts.
+// provider failure on one finding must not invalidate sibling verdicts. An
+// ok receipt without a structured verdict block is likewise unusable and
+// gets the one retry before falling back to manual validation upstream.
 const retryTasks = validationTasks.filter((task) => {
   const result = resultsByKey.get(task.key);
-  return result === undefined || !validationResultSucceeded(result);
+  return result === undefined || !validationResultSucceeded(result) || !validationResultHasVerdict(result);
 });
 
 if (retryTasks.length > 0 && MAX_VALIDATION_ATTEMPTS > 1) {

@@ -170,18 +170,31 @@ describe("parallel per-finding validation workflow", () => {
   });
 
   test("retries only a failed validation child and preserves successful siblings", async () => {
+    const verdictBlock = (marker: string) => `VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: ${marker}`;
     const { calls, runs } = successfulRuns((tasks, callCount) => callCount > 1
-      ? tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `retry:${key}` }))
+      ? tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: verdictBlock(`retry:${key}`) }))
       : tasks.map(({ key }) => (key === "f2"
         ? { key, ok: false, state: "failed", error: "provider unavailable" }
-        : { key, ok: true, state: "completed", output: `first:${key}` })));
+        : { key, ok: true, state: "completed", output: verdictBlock(`first:${key}`) })));
     const runValidation = createValidationFunction();
     const result = await runValidation(validArgs, runs) as Array<Record<string, unknown>>;
 
     expect(calls).toHaveLength(2);
     expect(calls[1]?.map(({ key }) => key)).toEqual(["f2-retry-1"]);
-    expect(result.find((receipt) => receipt.key === "f1")).toMatchObject({ ok: true, output: "first:f1" });
-    expect(result.find((receipt) => receipt.key === "f2")).toMatchObject({ key: "f2", ok: true, output: "retry:f2-retry-1" });
+    expect(result.find((receipt) => receipt.key === "f1")).toMatchObject({ ok: true, output: verdictBlock("first:f1") });
+    expect(result.find((receipt) => receipt.key === "f2")).toMatchObject({ key: "f2", ok: true, output: verdictBlock("retry:f2-retry-1") });
+
+    // An ok child returning no structured verdict block is likewise retried
+    // once, while a sibling with a full verdict block is preserved.
+    const verdictless = successfulRuns((tasks, callCount) => callCount > 1
+      ? tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: verdictBlock(`retry:${key}`) }))
+      : tasks.map(({ key }) => (key === "f1"
+        ? { key, ok: true, state: "completed", output: "looks fine to me" }
+        : { key, ok: true, state: "completed", output: verdictBlock(`first:${key}`) })));
+    const verdictlessResult = await runValidation(validArgs, verdictless.runs) as Array<Record<string, unknown>>;
+    expect(verdictless.calls[1]?.map(({ key }) => key)).toEqual(["f1-retry-1"]);
+    expect(verdictlessResult.find((receipt) => receipt.key === "f1")).toMatchObject({ ok: true, output: verdictBlock("retry:f1-retry-1") });
+    expect(verdictlessResult.find((receipt) => receipt.key === "f2")).toMatchObject({ ok: true, output: verdictBlock("first:f2") });
   });
 
   test("retains a genuine failed receipt when the retry fan-out also fails", async () => {
@@ -189,7 +202,7 @@ describe("parallel per-finding validation workflow", () => {
       ? undefined
       : tasks.map(({ key }) => (key === "f1"
         ? { key, ok: false, state: "failed", error: "provider unavailable" }
-        : { key, ok: true, state: "completed", output: "first:f2" })));
+        : { key, ok: true, state: "completed", output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first:f2" })));
     const failRetry: ValidationRuns = {
       all: async (tasks) => {
         if (calls.length > 0) throw new Error("retry unavailable");
@@ -205,7 +218,7 @@ describe("parallel per-finding validation workflow", () => {
       state: "failed",
       error: "provider unavailable",
     });
-    expect(result.find((receipt) => receipt.key === "f2")).toMatchObject({ key: "f2", ok: true, output: "first:f2" });
+    expect(result.find((receipt) => receipt.key === "f2")).toMatchObject({ key: "f2", ok: true, output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first:f2" });
   });
 
   test("rejects empty or malformed findings", async () => {
