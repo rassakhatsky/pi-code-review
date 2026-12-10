@@ -996,5 +996,34 @@ describe("code review workflow delegation", () => {
       )) as WorkflowResult[];
       expect(projected?.ok).toBe(classifyReviewerReceipt(receipt, failureStates, successStates) ?? false);
     }
+
+    // The validation workflow carries a third inline mirror of the same
+    // classifier; pin it against the canonical module the same way, giving
+    // every probe a full verdict block so only classification gates retry.
+    const validationScript = readFileSync(new URL("../internal/code-review-validation-workflow.js", import.meta.url), "utf8");
+    const AsyncFunctionValidation = Object.getPrototypeOf(async function () {}).constructor as new (
+      ...parameters: string[]
+    ) => WorkflowFunction;
+    const runValidation = new AsyncFunctionValidation("args", "runs", validationScript);
+    const verdictBlock = "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: parity probe";
+    for (const receipt of receipts) {
+      const [projected] = (await runValidation(
+        {
+          ...validScopeArgs,
+          summary: "parity probe",
+          runtimeAgents: runtimeAgentNames,
+          findings: [{
+            id: "f1",
+            checklistId: "code-reviewer",
+            title: "Parity probe",
+            location: "src/a.ts:1",
+            description: "Parity probe candidate",
+            evidence: "Parity probe evidence",
+          }],
+        },
+        { all: async (tasks) => tasks.map(({ key }) => ({ ...receipt, key, output: verdictBlock })) },
+      )) as WorkflowResult[];
+      expect(projected?.ok).toBe(classifyReviewerReceipt(receipt, failureStates, successStates) ?? false);
+    }
   });
 });
