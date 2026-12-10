@@ -197,8 +197,10 @@ export async function ensureProjectReviewAgents(
   const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
   writeReviewAgentAssetIfChanged(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME, scopeGuardBridge);
 
-  // Single-lens runs only stage the selected reviewer; full runs skip lenses
-  // the extension auto-skipped so nothing unused is written or spawned.
+  // Callers pass the exact runtime names to stage (full runs: applicable
+  // lenses; selected-lens runs: every agent, since validation may route to
+  // any mapped lens). Full runs skip auto-skipped lenses so nothing unused
+  // is written or spawned there.
   const wantedAgents = wantedRuntimeNames
     ? agents.filter((agent) => wantedRuntimeNames.includes(agent.runtimeName))
     : agents;
