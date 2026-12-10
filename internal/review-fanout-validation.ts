@@ -325,18 +325,22 @@ export function validateReviewValidationWorkflow(
       diagnostic: `${scopeDiagnostic} Validate the affected findings manually.`,
     };
   }
+  const findingIds = validationWorkflowFindingIds(inputArgs);
   if (!hasExpectedRuntimeAgentMapping(inputArgs?.runtimeAgents, expectedRuntimeAgents)) {
+    const affected = findingIds !== undefined && findingIds.length > 0
+      ? `Validate finding(s) ${findingIds.join(", ")} manually.`
+      : "Validate every candidate finding manually.";
     return {
       valid: false,
       diagnostic: [
         "Validation workflow runtime-agent mapping did not match the active generation.",
+        affected,
         `Expected: ${reviewRuntimeAgentMappingText(expectedRuntimeAgents)};`,
         `received: ${reviewRuntimeAgentMappingText(inputArgs?.runtimeAgents)}.`,
       ].join(" "),
     };
   }
 
-  const findingIds = validationWorkflowFindingIds(inputArgs);
   if (findingIds === undefined || findingIds.length === 0) {
     return {
       valid: false,

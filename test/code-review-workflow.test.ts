@@ -119,7 +119,7 @@ describe("code review workflow delegation", () => {
     expect(workflow).toContain("never in the same reply as the step 5 reviewer fan-out");
     expect(workflow).toContain("`reviewerStates` (`$REVIEWER_STATES_JSON`)");
     expect(workflow).toContain("more than 20 candidates");
-    expect(workflow).toContain("validate those named findings directly in the main session");
+    expect(workflow).toContain("validate every candidate finding");
     expect(workflow).toContain("If subagents are unavailable, validate every candidate manually in the main session.");
     // Serial parent-side validation was a documented shortcut; the parallel
     // file-backed validation workflow replaces it.

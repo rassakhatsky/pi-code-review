@@ -335,6 +335,7 @@ describe("validation workflow tool_result handling", () => {
       context,
     );
     expect(appendedDiagnostic(mismatchedPatch)).toContain("did not match the active generation");
+    expect(appendedDiagnostic(mismatchedPatch)).toContain("Validate finding(s) finding-1, finding-2 manually.");
 
     const wrongScope = validationInput(primary);
     wrongScope.args.branch = "wrong-branch";
