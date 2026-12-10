@@ -287,6 +287,30 @@ describe("gh wrapper functions", () => {
     });
     expect(fallback).toMatchObject({ ok: true, kind: "review", postedCount: 1 });
     expect(fallbackCalls).toEqual(["src/app.ts,src/bad.ts", "src/app.ts", "src/bad.ts"]);
+
+    // Findings without a usable location are disclosed, not silently dropped.
+    const partialReport = [
+      "3. **Findings**",
+      "1. issue (blocking): Good finding",
+      "   `src/app.ts:L10` · bug · confidence 95",
+      "",
+      "   Fix this.",
+      "",
+      "2. issue (blocking): Unlocated finding",
+      "   No file location provided.",
+    ].join("\n");
+    const partial = await postPrReviewComments({
+      repoRoot: "/tmp/repo",
+      target: TARGET,
+      headSha: HEAD_SHA,
+      reportText: partialReport,
+      existingComments: [],
+      runner,
+    });
+    expect(partial).toMatchObject({ ok: true, kind: "review", postedCount: 1, skippedUnlocated: 1 });
+    if (partial.ok && partial.kind === "review") {
+      expect(partial.message).toContain("Skipped 0 duplicate and 1 without file/line");
+    }
   });
 
   test("defaultGhRunner waits for child close after timeout and rejects early gh exit on stdin", async () => {

@@ -486,6 +486,9 @@ export async function postPrReviewComments(options: {
     };
   }
 
+  const skippedNote = built.skippedDuplicates > 0 || built.skippedUnlocated > 0
+    ? ` Skipped ${built.skippedDuplicates} duplicate and ${built.skippedUnlocated} without file/line.`
+    : "";
   const postReview = async (comments: GitHubReviewInlineComment[]) => {
     await runner(
       [
@@ -541,7 +544,7 @@ export async function postPrReviewComments(options: {
       postedCount,
       skippedDuplicates: built.skippedDuplicates,
       skippedUnlocated: built.skippedUnlocated,
-      message: `Posted ${postedCount} of ${built.payload.comments.length} inline comments to PR #${options.target.prNumber} (${built.payload.comments.length - postedCount} rejected by GitHub).`,
+      message: `Posted ${postedCount} of ${built.payload.comments.length} inline comments to PR #${options.target.prNumber} (${built.payload.comments.length - postedCount} rejected by GitHub).${skippedNote}`,
     };
   }
 
@@ -552,6 +555,6 @@ export async function postPrReviewComments(options: {
     postedCount,
     skippedDuplicates: built.skippedDuplicates,
     skippedUnlocated: built.skippedUnlocated,
-    message: `Posted ${postedCount} inline ${postedCount === 1 ? "comment" : "comments"} to PR #${options.target.prNumber}.`,
+    message: `Posted ${postedCount} inline ${postedCount === 1 ? "comment" : "comments"} to PR #${options.target.prNumber}.${skippedNote}`,
   };
 }

@@ -1081,9 +1081,12 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
                   "info",
                 );
               } else {
+                const skippedNote = built.kind === "review" && (built.skippedDuplicates > 0 || built.skippedUnlocated > 0)
+                  ? ` Skipped ${built.skippedDuplicates} duplicate and ${built.skippedUnlocated} without file/line will not be posted.`
+                  : "";
                 const summary = built.kind === "clean"
                   ? `Post clean review summary comment to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?`
-                  : `Post ${built.payload.comments.length} inline ${built.payload.comments.length === 1 ? "comment" : "comments"} to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?`;
+                  : `Post ${built.payload.comments.length} inline ${built.payload.comments.length === 1 ? "comment" : "comments"} to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?${skippedNote}`;
                 const confirmed = !ctx.hasUI || await ctx.ui.confirm("Post GitHub PR comments", summary);
                 if (!confirmed) {
                   ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}.`, "info");
