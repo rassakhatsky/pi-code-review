@@ -242,6 +242,60 @@ describe("code review extension foreground lifecycle", () => {
     });
   });
 
+  test("posts --comment findings to the PR at settlement through gh", async () => {
+    const binDir = mkdtempSync(join(testRoot, "fake-gh-bin-"));
+    const payloadLog = join(binDir, "payload.json");
+    writeFileSync(join(binDir, "gh"), [
+      "#!/bin/sh",
+      'case "$*" in',
+      '  *"pr view"*) printf \'{\\"title\\":\\"T\\",\\"body\\":\\"B\\",\\"baseRefName\\":\\"main\\"}\\n\' ;;',
+      '  *"repo view"*) printf \'{\\"owner\\":{\\"login\\":\\"octo\\"},\\"name\\":\\"repo\\"}\\n\' ;;',
+      '  *reviews*) cat >> "$GH_LOG_PAYLOAD" ;;',
+      '  *"pr comment"*) printf \'commented\\n\' ;;',
+      '  *comments*) printf \'[]\\n\' ;;',
+      "  *) printf '{}\\n' ;;",
+      "esac",
+      "",
+    ].join("\n"));
+    chmodSync(join(binDir, "gh"), 0o755);
+    const savedPath = process.env.PATH;
+    const savedGhLog = process.env.GH_LOG_PAYLOAD;
+    process.env.PATH = `${binDir}:${savedPath ?? ""}`;
+    process.env.GH_LOG_PAYLOAD = payloadLog;
+    try {
+      const { harness, context } = startLifecycleTurn();
+      await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+      await emitSuccessfulReviewerFanout(harness, context);
+      const reviewTodo = harness.tools.get("review_todo");
+      if (!reviewTodo) throw new Error("review_todo was not registered.");
+      const state = harness.appendedStates.at(-1);
+      if (!state) throw new Error("No active checklist was persisted.");
+      for (const item of state.items) {
+        if (item.id === "report") continue;
+        await reviewTodo.execute("tool-call", { action: "complete", id: item.id }, undefined, undefined, context);
+      }
+      await finishReviewTurn(harness, context, [{
+        role: "assistant",
+        stopReason: "stop",
+        content: [{
+          type: "text",
+          text: "## Code overview\n\nsummary\n\n## Findings\n\n1. issue (blocking): Broken thing\n   `b.txt:L1` · bug · confidence 90\n\n   It breaks.",
+        }],
+      }]);
+      expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete", findingsCount: 1 });
+      const payload = JSON.parse(readFileSync(payloadLog, "utf8")) as { comments: Array<{ path: string; line: number; body: string }> };
+      expect(payload.comments).toHaveLength(1);
+      expect(payload.comments[0]).toMatchObject({ path: "b.txt", line: 1 });
+      expect(payload.comments[0]?.body).toContain("github.com/octo/repo/blob/");
+      expect(harness.notifications).toContainEqual({ message: "Posted 1 inline comment to PR #42.", level: "info" });
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      if (savedGhLog === undefined) delete process.env.GH_LOG_PAYLOAD;
+      else process.env.GH_LOG_PAYLOAD = savedGhLog;
+    }
+  });
+
   test("keeps the report incomplete when a successful review omits todo updates", async () => {
     const { harness, context } = startLifecycleTurn();
 
