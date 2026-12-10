@@ -153,6 +153,20 @@ describe("parallel per-finding validation workflow", () => {
       detached: undefined,
       terminalOutcome: undefined,
     })));
+
+    // A verdict carried only in `text` passes the JS retry gate and must
+    // survive projection into `output` for the parent validator.
+    const textVerdict = successfulRuns((tasks) => tasks.map(({ key }) => ({
+      key,
+      ok: true,
+      state: "completed",
+      text: `VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: text:${key}`,
+    })));
+    const textResult = await runValidation(validArgs, textVerdict.runs) as Array<Record<string, unknown>>;
+    expect(textVerdict.calls).toHaveLength(1);
+    expect(textResult.map((receipt) => receipt.output)).toEqual(
+      ["f1", "f2"].map((key) => `VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: text:${key}`),
+    );
   });
 
   test("falls back to the code-reviewer runtime agent when checklist ID is omitted", async () => {

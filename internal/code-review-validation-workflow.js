@@ -206,11 +206,16 @@ function validationResultHasVerdict(result) {
 function projectedValidationResult(result) {
   const source = result && typeof result === "object" ? result : {};
   const key = validationResultKey(source);
+  // The retry gate accepts a verdict in output/result/text; carry the
+  // verdict-bearing field into output so the parent validator (which sees
+  // only projected receipts) does not lose it.
+  const verdictOutput = [source.output, source.result, source.text]
+    .find((value) => validationResultHasVerdict({ output: value }));
   const projected = {
     key,
     ok: validationResultSucceeded(source),
     state: source.state,
-    output: source.output,
+    output: verdictOutput ?? source.output,
     // Keep direct provider/model diagnostics in the canonical error field so
     // the parent can format them without changing success classification.
     error: source.error ?? source.reason ?? source.message,
