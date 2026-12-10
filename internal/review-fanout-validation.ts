@@ -325,7 +325,8 @@ export function validateReviewValidationWorkflow(
       diagnostic: `${scopeDiagnostic} Validate the affected findings manually.`,
     };
   }
-  const findingIds = validationWorkflowFindingIds(inputArgs);
+  const parsedFindings = parseValidationWorkflowFindingIds(inputArgs);
+  const findingIds = parsedFindings.ok ? parsedFindings.ids : undefined;
   if (!hasExpectedRuntimeAgentMapping(inputArgs?.runtimeAgents, expectedRuntimeAgents)) {
     const affected = findingIds !== undefined && findingIds.length > 0
       ? `Validate finding(s) ${findingIds.join(", ")} manually.`
@@ -341,12 +342,13 @@ export function validateReviewValidationWorkflow(
     };
   }
 
-  if (findingIds === undefined || findingIds.length === 0) {
+  if (!parsedFindings.ok) {
     return {
       valid: false,
-      diagnostic: "Validation workflow input did not include the candidate finding IDs; validate every candidate finding manually.",
+      diagnostic: `${parsedFindings.diagnostic} validate every candidate finding manually.`,
     };
   }
+  const validatedFindingIds = parsedFindings.ids;
   if (details.mode !== "workflow" || !Array.isArray(details.results)) {
     return {
       valid: false,
@@ -357,14 +359,14 @@ export function validateReviewValidationWorkflow(
   // Fail closed on conflicting receipts: a failure receipt for an ID means the
   // candidate was not verified, even when a duplicate success receipt arrived.
   const receiptsById = new Map<string, ReviewSubagentResult[]>();
-  const expectedIds = new Set(findingIds);
+  const expectedIds = new Set(validatedFindingIds);
   for (const receipt of normalizedReviewSubagentResults(details)) {
     if (typeof receipt.key !== "string" || !expectedIds.has(receipt.key)) continue;
     const receipts = receiptsById.get(receipt.key) ?? [];
     receipts.push(receipt);
     receiptsById.set(receipt.key, receipts);
   }
-  const unvalidatedIds = findingIds.filter((id) => {
+  const unvalidatedIds = validatedFindingIds.filter((id) => {
     const receipts = receiptsById.get(id) ?? [];
     const verdicts = new Set(
       receipts.map((receipt) => validationReceiptVerdict(receipt)).filter((verdict) => verdict !== undefined),
@@ -433,18 +435,28 @@ function validationReceiptHasVerdict(receipt: ReviewSubagentResult): boolean {
 // oversized or duplicate-ID fan-outs the workflow script rejects.
 const MAX_VALIDATION_FINDINGS = 20;
 
-function validationWorkflowFindingIds(inputArgs: Record<string, unknown> | undefined): string[] | undefined {
-  if (inputArgs === undefined || !Array.isArray(inputArgs.findings)) return undefined;
-  if (inputArgs.findings.length > MAX_VALIDATION_FINDINGS) return undefined;
+function parseValidationWorkflowFindingIds(
+  inputArgs: Record<string, unknown> | undefined,
+): { ok: true; ids: string[] } | { ok: false; diagnostic: string } {
+  if (inputArgs === undefined || !Array.isArray(inputArgs.findings) || inputArgs.findings.length === 0) {
+    return { ok: false, diagnostic: "Validation workflow input did not include the candidate finding IDs;" };
+  }
+  if (inputArgs.findings.length > MAX_VALIDATION_FINDINGS) {
+    return { ok: false, diagnostic: `Validation workflow input exceeded the maximum of ${MAX_VALIDATION_FINDINGS} candidate findings;` };
+  }
   const ids: string[] = [];
   const seen = new Set<string>();
   for (const finding of inputArgs.findings) {
-    if (!isRecord(finding) || typeof finding.id !== "string" || finding.id.trim().length === 0) return undefined;
-    if (seen.has(finding.id)) return undefined;
+    if (!isRecord(finding) || typeof finding.id !== "string" || finding.id.trim().length === 0) {
+      return { ok: false, diagnostic: "Validation workflow input contained an invalid candidate finding ID;" };
+    }
+    if (seen.has(finding.id)) {
+      return { ok: false, diagnostic: `Validation workflow input contained duplicate candidate finding ID '${finding.id}';` };
+    }
     seen.add(finding.id);
     ids.push(finding.id);
   }
-  return ids;
+  return { ok: true, ids };
 }
 
 export function validateReviewSubagentFanout(

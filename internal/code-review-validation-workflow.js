@@ -395,14 +395,14 @@ if (retryTasks.length > 0 && MAX_VALIDATION_ATTEMPTS > 1) {
     retryResults = await runs.all(attempts.map(({ retry }) => retry));
     retryOk = true;
   } catch (error) {
-    // Preserve genuine first-attempt receipts when the retry fan-out cannot
-    // start, appending the retry diagnostic so the parent sees why the retry
-    // failed. Replace synthetic placeholders or missing entries outright.
+    // Preserve first-attempt diagnostics (including synthetic fan-out failures)
+    // when the retry fan-out cannot start, appending the retry diagnostic so
+    // the parent sees both the original cause and why the retry failed.
     const diagnostic = firstNonEmptyDiagnostic(error) ?? diagnosticValueTag(error);
     const retryDiagnostic = `Validation retry failed: ${diagnostic}`;
     for (const { task } of attempts) {
       const existing = resultsByKey.get(task.key);
-      if (existing?.synthetic === true || existing === undefined) {
+      if (existing === undefined) {
         resultsByKey.set(task.key, syntheticValidationFailure(task.key, retryDiagnostic));
       } else {
         resultsByKey.set(task.key, withRetryDiagnostic(existing, retryDiagnostic));
@@ -411,19 +411,31 @@ if (retryTasks.length > 0 && MAX_VALIDATION_ATTEMPTS > 1) {
     retryResults = [];
   }
   if (retryOk) {
-    // Other attempts' receipts are expected here, not extras: only results
-    // with no matching retry key are extras.
+    // Results with no matching retry key are extras; duplicate receipts that
+    // match a retry key are also appended below under the finding ID so the
+    // parent can fail closed on conflicting deliveries.
     extraResults.push(...retryResults.filter((result) => !retryKeys.has(validationResultKey(result))));
     for (const { task, retry } of attempts) {
       const retryMatches = retryResults.filter((result) => validationResultKey(result) === retry.key);
       const retryResult = retryMatches[0];
       extraResults.push(...retryMatches.slice(1).map((result) => remapValidationResultKey(result, task.key)));
+      const existing = resultsByKey.get(task.key);
       if (retryResult !== undefined) {
-        resultsByKey.set(task.key, remapValidationResultKey(retryResult, task.key));
+        const remapped = remapValidationResultKey(retryResult, task.key);
+        if (
+          existing !== undefined
+          && !(validationResultSucceeded(remapped) && validationResultHasVerdict(remapped))
+        ) {
+          const firstError = firstNonEmptyDiagnostic(existing.error, existing.reason, existing.message);
+          const retryError = firstNonEmptyDiagnostic(remapped.error, remapped.reason, remapped.message);
+          if (firstError) {
+            remapped.error = retryError ? `${firstError}; Validation retry failed: ${retryError}` : firstError;
+          }
+        }
+        resultsByKey.set(task.key, remapped);
       } else {
         const retryDiagnostic = `Validation retry returned no receipt for '${task.key}'.`;
-        const existing = resultsByKey.get(task.key);
-        if (existing?.synthetic === true || existing === undefined) {
+        if (existing === undefined) {
           resultsByKey.set(task.key, syntheticValidationFailure(task.key, retryDiagnostic));
         } else {
           resultsByKey.set(task.key, withRetryDiagnostic(existing, retryDiagnostic));

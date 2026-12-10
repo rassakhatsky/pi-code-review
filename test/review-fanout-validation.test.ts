@@ -315,7 +315,7 @@ describe("validation workflow tool_result handling", () => {
       validationToolResult(duplicateInput, validationDetails()),
       context,
     );
-    expect(appendedDiagnostic(duplicatePatch)).toContain("did not include the candidate finding IDs");
+    expect(appendedDiagnostic(duplicatePatch)).toContain("duplicate candidate finding ID");
     expect(appendedDiagnostic(duplicatePatch)).toContain("validate every candidate finding manually");
 
     const oversizedInput = validationInput(reviewWorkflowInput(context));
@@ -329,7 +329,7 @@ describe("validation workflow tool_result handling", () => {
       })))),
       context,
     );
-    expect(appendedDiagnostic(oversizedPatch)).toContain("did not include the candidate finding IDs");
+    expect(appendedDiagnostic(oversizedPatch)).toContain("exceeded the maximum of 20 candidate findings");
     expect(appendedDiagnostic(oversizedPatch)).toContain("validate every candidate finding manually");
 
     await completeEveryTodo(harness, context);

@@ -292,7 +292,7 @@ describe("parallel per-finding validation workflow", () => {
     expect(aggregateDeadResult.find((receipt) => receipt.key === "f1")).toMatchObject({
       key: "f1",
       ok: false,
-      error: "Validation retry failed: retry unavailable",
+      error: "Validation fan-out failed: fan-out unavailable; Validation retry failed: retry unavailable",
     });
   });
 
@@ -345,7 +345,7 @@ describe("parallel per-finding validation workflow", () => {
         ? { key, ok: false, state: "failed", error: "first unavailable" }
         : { key, ok: true, state: "completed", output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first:f2" })));
     const emptyErrorRetryResult = await runValidation(validArgs, emptyErrorRetry.runs) as Array<Record<string, unknown>>;
-    expect(emptyErrorRetryResult.find((receipt) => receipt.key === "f1")?.error).toBe("retry real reason");
+    expect(emptyErrorRetryResult.find((receipt) => receipt.key === "f1")?.error).toBe("first unavailable; Validation retry failed: retry real reason");
 
     // Object diagnostics expose their message/reason like TS diagnosticText
     // instead of shadowing siblings behind "[object Object]", and function
@@ -372,7 +372,7 @@ describe("parallel per-finding validation workflow", () => {
         ? { key, ok: false, state: "failed", error: "first unavailable" }
         : { key, ok: true, state: "completed", output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first:f2" })));
     const objectRetryResult = await runValidation(validArgs, objectRetry.runs) as Array<Record<string, unknown>>;
-    expect(objectRetryResult.find((receipt) => receipt.key === "f1")?.error).toBe("record reason");
+    expect(objectRetryResult.find((receipt) => receipt.key === "f1")?.error).toBe("first unavailable; Validation retry failed: record reason");
 
     function secretDiag() { return "should not leak"; }
     const functionRetry = successfulRuns((tasks, callCount) => callCount > 1
@@ -381,7 +381,7 @@ describe("parallel per-finding validation workflow", () => {
         ? { key, ok: false, state: "failed", error: "first unavailable" }
         : { key, ok: true, state: "completed", output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first:f2" })));
     const functionRetryResult = await runValidation(validArgs, functionRetry.runs) as Array<Record<string, unknown>>;
-    expect(functionRetryResult.find((receipt) => receipt.key === "f1")?.error).toBe("[function secretDiag]");
+    expect(functionRetryResult.find((receipt) => receipt.key === "f1")?.error).toBe("first unavailable; Validation retry failed: [function secretDiag]");
   });
 
   test("rejects empty or malformed findings", async () => {
@@ -516,7 +516,7 @@ describe("parallel per-finding validation workflow", () => {
         },
       },
     )) as ValidationResult[];
-    expect(objectThrowResult[0]?.error).toBe("Validation retry failed: retry object reason");
+    expect(objectThrowResult[0]?.error).toBe("Validation fan-out failed: first object error; Validation retry failed: retry object reason");
 
     attempt = 0;
     const fnThrowResult = (await runValidation(
@@ -529,7 +529,7 @@ describe("parallel per-finding validation workflow", () => {
         },
       },
     )) as ValidationResult[];
-    expect(fnThrowResult[0]?.error).toBe("Validation retry returned no receipt for 'f1'.");
+    expect(fnThrowResult[0]?.error).toBe("Validation fan-out failed: [function secretThrow]; Validation retry returned no receipt for 'f1'.");
 
     attempt = 0;
     const fnRetryThrowResult = (await runValidation(
@@ -672,5 +672,27 @@ describe("parallel per-finding validation workflow", () => {
     expect(result[0]?.key).toBe("f1");
     expect(result[0]?.ok).toBe(true);
     expect(result[0]?.output).toBe(confirmedOutput);
+  });
+
+  test("preserves first-attempt diagnostic when retry receipt also fails", async () => {
+    const runValidation = createValidationFunction();
+
+    let attempt = 0;
+    const result = (await runValidation(
+      { ...validArgs, findings: [finding("f1")] },
+      {
+        all: async (tasks) => {
+          attempt += 1;
+          if (attempt === 1) {
+            return [{ key: tasks[0]!.key, ok: false, state: "failed", error: "provider rate limit" }];
+          }
+          return [{ key: tasks[0]!.key, ok: false, state: "failed", error: "retry timeout" }];
+        },
+      },
+    )) as ValidationResult[];
+
+    expect(attempt).toBe(2);
+    expect(result[0]?.ok).toBe(false);
+    expect(result[0]?.error).toBe("provider rate limit; Validation retry failed: retry timeout");
   });
 });
