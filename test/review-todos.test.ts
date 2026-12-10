@@ -271,27 +271,45 @@ describe("review todo persistence", () => {
     });
   });
 
-  test("enforces the checklist mode-agent relationship", () => {
+  test("enforces the checklist mode-agents relationship", () => {
     // eslint-disable-next-line no-constant-condition -- type-level assertions only (the calls throw at runtime).
     if (false) {
-      // @ts-expect-error single-agent mode requires an agent
+      // @ts-expect-error selected-lens mode requires at least one agent
       createReviewTodoState("single", undefined, scope, 123);
-      // @ts-expect-error full mode forbids an agent
-      createReviewTodoState("full", "code-reviewer", scope, 123);
+      // @ts-expect-error full mode forbids agents
+      createReviewTodoState("full", ["code-reviewer"], scope, 123);
     }
 
     const createUnchecked = createReviewTodoState as unknown as (...args: unknown[]) => unknown;
-    expect(() => createUnchecked("single", undefined, scope, 123)).toThrow("requires a known review agent");
-    expect(() => createUnchecked("full", "code-reviewer", scope, 123)).toThrow("cannot specify an agent");
-    expect(() => createUnchecked("single", "unknown-agent", scope, 123)).toThrow("requires a known review agent");
+    expect(() => createUnchecked("single", undefined, scope, 123)).toThrow("requires at least one known review agent");
+    expect(() => createUnchecked("single", [], scope, 123)).toThrow("requires at least one known review agent");
+    expect(() => createUnchecked("full", ["code-reviewer"], scope, 123)).toThrow("cannot specify agents");
+    expect(() => createUnchecked("single", ["unknown-agent"], scope, 123)).toThrow("requires at least one known review agent");
+    expect(() => createUnchecked("single", ["code-reviewer", "code-reviewer"], scope, 123)).toThrow("requires at least one known review agent");
 
     const state = createReviewTodoState("full", undefined, scope, 123);
-    const malformed = { ...state, agent: "code-reviewer" };
+    const malformed = { ...state, agents: ["code-reviewer"] };
     expect(restoreReviewTodoStateResult(contextWithState(malformed)).kind).toBe("corrupt");
   });
 
+  test("creates and restores checklists for multiple selected lenses", () => {
+    const state = createReviewTodoState("single", ["code-reviewer", "silent-failure-hunter"], scope, 123);
+    const reviewerRows = state.items.filter((item) =>
+      REVIEW_AGENT_NAMES.includes(item.id as (typeof REVIEW_AGENT_NAMES)[number]));
+    expect(reviewerRows.map(({ id }) => id)).toEqual(["code-reviewer", "silent-failure-hunter"]);
+    expect(restoreReviewTodoState(contextWithState(state))).toEqual(state);
+
+    const { agents: _agents, ...legacyBase } = state;
+    const restoredLegacy = restoreReviewTodoState(contextWithState({
+      ...legacyBase,
+      agent: "silent-failure-hunter",
+      items: state.items.filter((item) => item.id !== "code-reviewer"),
+    }));
+    expect(restoredLegacy?.agents).toEqual(["silent-failure-hunter"]);
+  });
+
   test("keeps the scope across checklist updates", () => {
-    const state = createReviewTodoState("single", "code-reviewer", scope, 123);
+    const state = createReviewTodoState("single", ["code-reviewer"], scope, 123);
     const result = applyReviewTodoAction(state, { action: "complete", id: "scope" }, 456);
 
     expect(result.error).toBeUndefined();
@@ -299,7 +317,7 @@ describe("review todo persistence", () => {
   });
 
   test("requires a diagnostic detail when blocking a review pass", () => {
-    const state = createReviewTodoState("single", "code-reviewer", scope, 123);
+    const state = createReviewTodoState("single", ["code-reviewer"], scope, 123);
     const missingDetail = applyReviewTodoAction(state, { action: "block", id: "code-reviewer" } as unknown as Parameters<typeof applyReviewTodoAction>[1], 456);
 
     expect(missingDetail.error).toBe("detail is required when blocking a review todo");

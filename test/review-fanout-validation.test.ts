@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
-import { boundReviewFailureDetail, diagnosticText, reviewWorkflowScopeDiagnostic } from "../internal/review-fanout-validation.ts";
+import { boundReviewFailureDetail, diagnosticText, expectedReviewReviewerKeys, reviewWorkflowScopeDiagnostic } from "../internal/review-fanout-validation.ts";
+import { createReviewTodoState } from "../internal/review-todos.ts";
 import {
   completeEveryTodo,
   emitSuccessfulReviewerFanout,
@@ -170,6 +171,17 @@ describe("review fanout diagnostics", () => {
     const omitted = Number(/\[\+(\d+) chars\]/.exec(bounded)?.[1]);
     expect(head).toBe("z".repeat(220));
     expect(omitted).toBe(500 - head.length - 200);
+  });
+
+  test("expects only the selected multi-lens subset in the reviewer fan-out", () => {
+    const state = createReviewTodoState(
+      "single",
+      ["pr-test-analyzer", "silent-failure-hunter"],
+      { mainSha: "main", headSha: "head", changedFiles: ["a.ts"] },
+      123,
+    );
+    expect(expectedReviewReviewerKeys(state)).toEqual(["pr-test-analyzer", "silent-failure-hunter"]);
+    expect(expectedReviewReviewerKeys(undefined)).toHaveLength(8);
   });
 });
 

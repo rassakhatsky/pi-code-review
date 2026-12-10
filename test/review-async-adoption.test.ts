@@ -276,7 +276,7 @@ describe("review async adoption", () => {
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, notifyCtx);
 
     expect(harness.notifications.some((n) => n.message.includes("Adopted the background reviewer fan-out"))).toBe(true);
-    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true, mode: "single", agent: "code-reviewer" });
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true, mode: "single", agents: ["code-reviewer"] });
     expect(harness.activeTools()).toContain("review_todo");
   });
 

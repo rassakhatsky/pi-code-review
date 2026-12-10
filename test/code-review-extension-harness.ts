@@ -236,8 +236,7 @@ export function reviewWorkflowInput(context: ExtensionContext) {
         `pcr-${generationKey.slice(0, 32)}-${REVIEWER_CHECKLIST_IDS.indexOf(key) + 1}-${key}`,
       ]),
   );
-  const selectedChecklistId = state.mode === "single" ? state.agent! : "full";
-  const selectedRuntimeAgent = state.mode === "single" ? runtimeAgents[selectedChecklistId] : "full";
+  const selectedChecklistIds = state.mode === "single" ? [...(state.agents ?? [])] : Object.keys(runtimeAgents);
   return {
     workflow: WORKFLOW_SCRIPT_PATH,
     async: false,
@@ -249,8 +248,7 @@ export function reviewWorkflowInput(context: ExtensionContext) {
       diffDelivery: "inline",
       summary: "test summary",
       runtimeAgents,
-      selectedChecklistId,
-      selectedRuntimeAgent,
+      selectedChecklistIds,
     },
   };
 }

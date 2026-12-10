@@ -25,6 +25,7 @@ import {
   branchScopeFiles,
   completedScopeState,
   createReviewContext,
+  reviewWorkflowInput,
   startReviewTurn,
   completeEveryTodo,
   finishReviewTurn,
@@ -798,7 +799,7 @@ describe("code review extension foreground lifecycle", () => {
     const notification = harness.notifications.at(-1);
     expect(notification?.level).toBe("info");
     expect(notification?.message).toContain("/code-review [options]");
-    expect(notification?.message).toContain("--only <agent>");
+    expect(notification?.message).toContain("--only <agent[,agent...]>");
     for (const spec of REVIEW_AGENT_SPECS) {
       expect(notification?.message).toContain(spec.name);
     }
@@ -1008,8 +1009,8 @@ describe("code review extension foreground lifecycle", () => {
     const context = createReviewContext(repoRoot, harness);
 
     const prompt = await startReviewTurn(harness, "code-review", "--quick", context, false);
-    expect(prompt).toContain("Single-agent:");
-    expect(prompt).toContain("Stable checklist ID: code-reviewer");
+    expect(prompt).toContain("Selected lenses:");
+    expect(prompt).toContain("Stable checklist IDs: code-reviewer");
     expect(prompt).not.toContain("Review mode: full");
   });
 
@@ -1037,9 +1038,11 @@ describe("code review extension foreground lifecycle", () => {
 
   test("rejects invalid /code-review --only usage without dispatching", async () => {
     const cases: Array<[string, string]> = [
-      ["--only", "requires an agent name"],
-      ["--only --full", "requires an agent name"],
+      ["--only", "requires at least one agent name"],
+      ["--only --full", "requires at least one agent name"],
       ["--only bogus-lens", "Unknown agent"],
+      ["--only code-reviewer,", "empty agent name"],
+      ["--only code-reviewer,bogus-lens", "Unknown agent"],
       ["--quick --only code-reviewer", "mutually exclusive"],
       ["--deep --only code-reviewer", "mutually exclusive"],
       ["--only code-reviewer --fix", "cannot be combined"],
@@ -1063,8 +1066,30 @@ describe("code review extension foreground lifecycle", () => {
     const context = createReviewContext(repoRoot, harness);
 
     const prompt = await startReviewTurn(harness, "code-review", "--only code-simplifier", context, false);
-    expect(prompt).toContain("Single-agent:");
-    expect(prompt).toContain("Stable checklist ID: code-simplifier");
-    expect(harness.appendedStates.at(-1)).toMatchObject({ mode: "single", agent: "code-simplifier" });
+    expect(prompt).toContain("Selected lenses:");
+    expect(prompt).toContain("Stable checklist IDs: code-simplifier");
+    expect(harness.appendedStates.at(-1)).toMatchObject({ mode: "single", agents: ["code-simplifier"] });
+  });
+
+  test("/code-review --only runs multiple selected lenses in parallel", async () => {
+    const { repoRoot } = createReviewRepository();
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "--only pr-test-analyzer,silent-failure-hunter", context);
+    expect(prompt).toContain("Selected lenses:");
+    expect(prompt).toContain("Stable checklist IDs: pr-test-analyzer, silent-failure-hunter");
+    const state = harness.appendedStates.at(-1);
+    expect(state).toMatchObject({ mode: "single", agents: ["pr-test-analyzer", "silent-failure-hunter"] });
+    const reviewerRows = state?.items.filter(({ id }) =>
+      new Set<string>(reviewerConfig.reviewerKeys).has(id)).map(({ id }) => id);
+    expect(reviewerRows).toEqual(["pr-test-analyzer", "silent-failure-hunter"]);
+
+    const input = reviewWorkflowInput(context);
+    expect(input.args.selectedChecklistIds).toEqual(["pr-test-analyzer", "silent-failure-hunter"]);
+    await emitSuccessfulReviewerFanout(harness, context, ["pr-test-analyzer", "silent-failure-hunter"]);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
   });
 });

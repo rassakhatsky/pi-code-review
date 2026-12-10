@@ -116,7 +116,7 @@ export function reviewGenerationForState(state: ReviewTodoState | undefined) {
     "legacy",
     state.startedAt,
     state.mode,
-    state.agent ?? "",
+    (state.agents ?? []).join(","),
     scope?.mainSha ?? "",
     scope?.headSha ?? "",
     ...(scope?.changedFiles ?? []),
@@ -125,8 +125,8 @@ export function reviewGenerationForState(state: ReviewTodoState | undefined) {
 
 /** Runtime-agent mapping limited to lenses the checklist will actually fan out. */
 export function reviewStateRuntimeAgents(state: ReviewTodoState | undefined): Record<string, string> | undefined {
-  // Single-agent runs keep the full mapping: the workflow filters to the one
-  // selected pass, and validation may fall back to code-reviewer for a
+  // Selected-lens runs keep the full mapping: the workflow filters to the
+  // selected passes, and validation may fall back to code-reviewer for a
   // finding that no lens owns.
   const lensNames = state?.mode === "single" ? undefined : applicableReviewAgentNames(state);
   return reviewGenerationRuntimeAgents(reviewGenerationForState(state), lensNames);

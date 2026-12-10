@@ -161,7 +161,7 @@ export function formatReviewSubagentResultFailureDiagnostic(details: unknown, ex
 
 export function expectedReviewReviewerKeys(state: ReviewTodoState | undefined): readonly string[] {
   if (!state) return REVIEW_AGENT_NAMES;
-  if (state.mode === "single" && state.agent) return [state.agent];
+  if (state.mode === "single") return state.agents ?? [];
   const autoSkipped = new Set(state.autoSkippedLenses ?? []);
   return REVIEW_AGENT_NAMES.filter((name) => !autoSkipped.has(name));
 }

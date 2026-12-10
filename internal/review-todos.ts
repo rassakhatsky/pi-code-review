@@ -15,6 +15,7 @@ const REVIEW_TODO_OUTCOMES = ["complete", "incomplete"] as const;
 
 export type ReviewTodoStatus = (typeof REVIEW_TODO_STATUSES)[number];
 export type ReviewTodoOutcome = (typeof REVIEW_TODO_OUTCOMES)[number];
+/** `single` is the selected-lens mode: one or more lenses chosen with --only/--quick. */
 export type ReviewTodoMode = "full" | "single";
 
 export interface ReviewTodoScope {
@@ -51,7 +52,8 @@ export interface ReviewTodoState {
   mode: ReviewTodoMode;
   generation?: string;
   scope?: ReviewTodoScope;
-  agent?: string;
+  /** Selected lenses for mode `single`; absent for a full review. */
+  agents?: readonly ReviewAgentName[];
   items: ReviewTodoItem[];
   startedAt: number;
   updatedAt: number;
@@ -167,38 +169,46 @@ export function isReviewAgentName(value: unknown): value is ReviewAgentName {
   return typeof value === "string" && (REVIEW_AGENT_NAMES as readonly string[]).includes(value);
 }
 
-function assertReviewTodoModeAndAgent(mode: unknown, agent: unknown): asserts mode is ReviewTodoMode {
+function normalizeReviewAgents(agents: unknown): ReviewAgentName[] | undefined {
+  if (!Array.isArray(agents) || agents.length === 0) return undefined;
+  if (agents.some((agent) => !isReviewAgentName(agent))) return undefined;
+  if (new Set(agents).size !== agents.length) return undefined;
+  return [...agents] as ReviewAgentName[];
+}
+
+function assertReviewTodoModeAndAgents(mode: unknown, agents: unknown): asserts mode is ReviewTodoMode {
   if (mode !== "full" && mode !== "single") throw new Error("Review todo mode must be either 'full' or 'single'.");
-  if (mode === "full" && agent !== undefined) throw new Error("Full review todo state cannot specify an agent.");
-  if (mode === "single" && !isReviewAgentName(agent)) {
-    throw new Error("Single review todo state requires a known review agent.");
+  if (mode === "full" && agents !== undefined) throw new Error("Full review todo state cannot specify agents.");
+  if (mode === "single" && normalizeReviewAgents(agents) === undefined) {
+    throw new Error("Selected-lens review todo state requires at least one known review agent.");
   }
 }
 
-export function createReviewTodoState(mode: "full", agent?: undefined, now?: number): ReviewTodoState;
-export function createReviewTodoState(mode: "single", agent: ReviewAgentName, now?: number): ReviewTodoState;
+export function createReviewTodoState(mode: "full", agents?: undefined, now?: number): ReviewTodoState;
+export function createReviewTodoState(mode: "single", agents: readonly ReviewAgentName[], now?: number): ReviewTodoState;
 export function createReviewTodoState(
   mode: "full",
-  agent: undefined,
+  agents: undefined,
   scope: ReviewTodoScope,
   now?: number,
 ): ReviewTodoState;
 export function createReviewTodoState(
   mode: "single",
-  agent: ReviewAgentName,
+  agents: readonly ReviewAgentName[],
   scope: ReviewTodoScope,
   now?: number,
 ): ReviewTodoState;
 export function createReviewTodoState(
   mode: ReviewTodoMode,
-  agent?: string,
+  agents?: readonly string[],
   scopeOrNow: ReviewTodoScope | number = Date.now(),
   now = Date.now(),
 ): ReviewTodoState {
-  assertReviewTodoModeAndAgent(mode, agent);
+  assertReviewTodoModeAndAgents(mode, agents);
   const scope = typeof scopeOrNow === "number" ? undefined : scopeOrNow;
   const timestamp = typeof scopeOrNow === "number" ? scopeOrNow : now;
-  const reviewerNames = mode === "single" ? [agent as ReviewAgentName] : REVIEW_AGENT_NAMES;
+  const selectedAgents = mode === "single" ? normalizeReviewAgents(agents) : undefined;
+  const reviewerNames = selectedAgents ?? REVIEW_AGENT_NAMES;
   const reviewTodos = [
     ...REVIEW_SETUP_TODOS,
     ...reviewerNames.map((name) => ({ id: name, label: `Run the ${name} review pass` })),
@@ -211,7 +221,7 @@ export function createReviewTodoState(
     mode,
     generation: randomUUID(),
     ...(scope ? { scope: cloneReviewTodoScope(scope) } : {}),
-    ...(agent ? { agent } : {}),
+    ...(selectedAgents ? { agents: selectedAgents } : {}),
     items: reviewTodos,
     startedAt: timestamp,
     updatedAt: timestamp,
@@ -250,19 +260,15 @@ export function applyAutoSkippedReviewLenses(
 /** Lens names that should still fan out for the active checklist. */
 export function applicableReviewAgentNames(state: ReviewTodoState | undefined): readonly ReviewAgentName[] {
   if (!state) return REVIEW_AGENT_NAMES;
-  if (state.mode === "single") {
-    return state.agent !== undefined && isReviewAgentName(state.agent) ? [state.agent] : [];
-  }
+  if (state.mode === "single") return normalizeReviewAgents(state.agents) ?? [];
   const autoSkipped = new Set(state.autoSkippedLenses ?? []);
   return REVIEW_AGENT_NAMES.filter((name) => !autoSkipped.has(name));
 }
 
-function expectedReviewTodoIds(state: Pick<ReviewTodoState, "mode" | "agent">): readonly string[] | undefined {
+function expectedReviewTodoIds(state: Pick<ReviewTodoState, "mode" | "agents">): readonly string[] | undefined {
   const reviewerNames = state.mode === "single"
-    ? state.agent && (REVIEW_AGENT_NAMES as readonly string[]).includes(state.agent)
-      ? [state.agent]
-      : undefined
-    : state.agent === undefined
+    ? normalizeReviewAgents(state.agents)
+    : state.agents === undefined
       ? REVIEW_AGENT_NAMES
       : undefined;
   if (!reviewerNames) return undefined;
@@ -273,7 +279,7 @@ function expectedReviewTodoIds(state: Pick<ReviewTodoState, "mode" | "agent">): 
   ];
 }
 
-function reviewTodoItemsAreCanonical(state: Pick<ReviewTodoState, "mode" | "agent" | "items">): boolean {
+function reviewTodoItemsAreCanonical(state: Pick<ReviewTodoState, "mode" | "agents" | "items">): boolean {
   const expectedIds = expectedReviewTodoIds(state);
   if (!expectedIds || state.items.length !== expectedIds.length) return false;
   const actualIds = state.items.map((item) => item.id);
@@ -287,7 +293,7 @@ function reviewTodoLabel(id: string): string {
 }
 
 function canonicalReviewTodoItems(
-  state: Pick<ReviewTodoState, "mode" | "agent" | "items">,
+  state: Pick<ReviewTodoState, "mode" | "agents" | "items">,
 ): ReviewTodoItem[] {
   const expectedIds = expectedReviewTodoIds(state);
   if (!expectedIds) return cloneItems(state.items);
@@ -309,7 +315,7 @@ function canonicalReviewTodoItems(
 }
 
 function reviewTodoStateIsIncomplete(
-  state: Pick<ReviewTodoState, "mode" | "agent" | "items" | "autoSkippedLenses">,
+  state: Pick<ReviewTodoState, "mode" | "agents" | "items" | "autoSkippedLenses">,
 ): boolean {
   const autoSkipped = new Set<string>(state.autoSkippedLenses ?? []);
   return !reviewTodoItemsAreCanonical(state) || state.items.some((item) =>
@@ -651,8 +657,20 @@ function parseReviewTodoScope(value: unknown): ReviewTodoScope | undefined {
 function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
   if (!isRecord(value) || value.version !== 1 || typeof value.active !== "boolean") return undefined;
   if (value.mode !== "full" && value.mode !== "single") return undefined;
-  const hasAgent = Object.prototype.hasOwnProperty.call(value, "agent");
-  if (value.mode === "full" ? hasAgent : (!hasAgent || !isReviewAgentName(value.agent))) return undefined;
+  const hasAgents = Object.prototype.hasOwnProperty.call(value, "agents");
+  const hasLegacyAgent = Object.prototype.hasOwnProperty.call(value, "agent");
+  let agents: ReviewAgentName[] | undefined;
+  if (value.mode === "full") {
+    if (hasAgents || hasLegacyAgent) return undefined;
+  } else if (hasAgents && !hasLegacyAgent) {
+    agents = normalizeReviewAgents(value.agents);
+    if (agents === undefined) return undefined;
+  } else if (hasLegacyAgent && !hasAgents && isReviewAgentName(value.agent)) {
+    // Sessions persisted before multi-lens --only stored a single agent string.
+    agents = [value.agent];
+  } else {
+    return undefined;
+  }
   if (!Array.isArray(value.items) || typeof value.startedAt !== "number" || typeof value.updatedAt !== "number") {
     return undefined;
   }
@@ -722,7 +740,7 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
     mode: value.mode,
     ...(generation ? { generation } : {}),
     ...(scope ? { scope } : {}),
-    ...(hasAgent ? { agent: value.agent as string } : {}),
+    ...(agents ? { agents } : {}),
     items,
     startedAt: value.startedAt,
     updatedAt: value.updatedAt,

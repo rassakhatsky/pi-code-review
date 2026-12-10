@@ -4,7 +4,7 @@ Assume all tools work. Do not test tools or make exploratory calls; every tool c
 
 Review the checked-out branch against the local `main` branch. Everything is local: use only the repository, local Git history, and available local Pi tools. Do not call `gh`, GitHub, or the network during the review; consume only the PR context the extension injects, if any.
 
-The appended user message may contain `Single-agent: <name>`. In that mode, run only the named reviewer. Otherwise, run the reviewer set supplied by the extension. The extension may auto-skip specialized lenses that clearly do not apply to the resolved diff; those checklist rows arrive pre-marked `skipped` with a reason and must not be launched. The `/code-review` command bootstraps generation-specific reviewer definitions under `.pi/agents/pi-code-review/`, gives them unique runtime names, and includes a runtime-name-to-checklist-ID mapping. Use those exact runtime names for subagent calls and the stable IDs below for `review_todo`.
+The appended user message may contain `Selected lenses: <runtime name -> checklist ID list>`. In that mode, run only the listed reviewers. Otherwise, run the reviewer set supplied by the extension. The extension may auto-skip specialized lenses that clearly do not apply to the resolved diff; those checklist rows arrive pre-marked `skipped` with a reason and must not be launched. The `/code-review` command bootstraps generation-specific reviewer definitions under `.pi/agents/pi-code-review/`, gives them unique runtime names, and includes a runtime-name-to-checklist-ID mapping. Use those exact runtime names for subagent calls and the stable IDs below for `review_todo`.
 
 ## Core behavior
 
@@ -30,7 +30,7 @@ Use these checklist IDs:
 - `scope`: confirm the extension-provided `main...HEAD` scope
 - `guidance`: read applicable `AGENTS.md` and repository instructions
 - `diff`: inspect and summarize the committed diff
-- one row for each applicable specialized pass, using the stable checklist IDs `agents-compliance-reviewer`, `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, and `scale-lean-reviewer`; in single-agent mode, only the named row is present. Generated runtime agent names may differ; follow the mapping supplied by the extension. In full mode the extension pre-marks inapplicable lenses as `skipped` with a reason: leave those rows skipped and list the lens as not applicable instead of launching it.
+- one row for each applicable specialized pass, using the stable checklist IDs `agents-compliance-reviewer`, `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, and `scale-lean-reviewer`; with `--only`, only the selected rows are present. Generated runtime agent names may differ; follow the mapping supplied by the extension. In full mode the extension pre-marks inapplicable lenses as `skipped` with a reason: leave those rows skipped and list the lens as not applicable instead of launching it.
 - `validate`: deduplicate and validate candidate findings
 - `checks`: run targeted tests and checks when relevant; mark it skipped when none apply
 - `report`: publish the structured review report
@@ -102,7 +102,7 @@ Include the current branch, local `main`, merge-base, and `HEAD` SHA. Reuse this
 
 ### 5. Independent specialized review passes
 
-Run these specialized review passes. Prefer parallel subagents when available. Run only the lenses in the extension-supplied `runtimeAgents` mapping; auto-skipped lenses already have `skipped` checklist rows and must not run. If the `subagent` tool is not available, perform the same lenses serially in the main session.
+Run these specialized review passes. Prefer parallel subagents when available. Run only the lenses named in the extension-supplied `selectedChecklistIds` (in full mode this is every applicable lens); auto-skipped lenses already have `skipped` checklist rows and must not run. If the `subagent` tool is not available, perform the same lenses serially in the main session.
 
 When subagents are available:
 
@@ -110,7 +110,7 @@ When subagents are available:
 - use that runtime-name-to-checklist-ID mapping for the specialized passes; the stable checklist IDs are `agents-compliance-reviewer`, `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, and `scale-lean-reviewer`
 - use stable IDs only for `review_todo`; never pass a checklist ID as the subagent `agent` name
 - do **not** substitute the builtin `reviewer` or a project-level agent with a stable checklist name for a mapped generation-specific runtime agent
-- launch one parallel fanout containing every mapped runtime agent supplied by the extension (up to eight) with role-specific tasks and the same shared review summary/scope
+- launch one parallel fanout containing every selected mapped runtime agent supplied by the extension (up to eight) with role-specific tasks and the same shared review summary/scope
 - keep each reviewer child in-process and foreground with `async: false`; `runs.all` still fans them out in parallel. Detached reviewer runs are unsupported because the command must finish in the current session.
 - issue exactly one top-level `subagent` call for this fanout. The file-backed workflow's `runs.all` is the supported parallelism; do not emit one direct foreground `subagent` call per reviewer in the same reply or while another foreground call is active.
 - every task string **must** begin with `Return findings only.` regardless of how much context you add after it; this prevents Pi's mutation guard from misclassifying the review task as an implementation job
@@ -125,9 +125,9 @@ When subagents are available:
 - The package-owned workflow script already exists at the supplied path. Do not call `write`, `edit`, or `bash` to create or copy a workflow script, especially `/tmp/pi-code-review-workflow-*.js`; never substitute a generated temporary path. If the supplied path is unavailable, stop and report that instead of creating a replacement.
 - Do not pass legacy string-based workflow fields or the removed top-level `tasks`, `parallel`, or `concurrency` parameters to `subagent`.
 
-Use this exact extension-resolved mapping when constructing `args` (the placeholders are replaced before this prompt reaches you): `runtimeAgents`: `$RUNTIME_AGENTS_JSON` and `reviewerLenses`: `$REVIEWER_LENSES_JSON`. Set `selectedChecklistId` to `"$SELECTED_CHECKLIST_ID"` and `selectedRuntimeAgent` to `"$SELECTED_RUNTIME_AGENT"`. In full mode, the extension supplies the non-empty sentinel `"full"` for both fields and limits `runtimeAgents`/`reviewerLenses` to lenses that apply to the resolved diff; in single-agent mode, it supplies the selected checklist ID and runtime agent name. Lenses the extension auto-skipped are listed in `$AUTO_SKIPPED_LENSES_JSON`; their checklist rows are already `skipped`, so never launch them and never add them to `runtimeAgents` or `reviewerLenses`. Never pass empty string values in workflow args. The file-backed script treats the `"full"` pair as a full fan-out over the supplied mapping, and filters to exactly one mapping in single-agent mode.
+Use this exact extension-resolved mapping when constructing `args` (the placeholders are replaced before this prompt reaches you): `runtimeAgents`: `$RUNTIME_AGENTS_JSON`, `reviewerLenses`: `$REVIEWER_LENSES_JSON`, and `selectedChecklistIds`: `$SELECTED_CHECKLIST_IDS_JSON`. In full mode the extension lists every applicable lens and limits `runtimeAgents`/`reviewerLenses` to those lenses; with `--only` it lists only the selected lenses (its `runtimeAgents` mapping still contains every lens so validation can route to `code-reviewer`). Lenses the extension auto-skipped are listed in `$AUTO_SKIPPED_LENSES_JSON`; their checklist rows are already `skipped`, so never launch them and never add them to the selection. Never pass empty string values in workflow args. The file-backed script filters the fan-out to exactly the `selectedChecklistIds`; when that key is omitted it accepts the sentinel `selectedChecklistId: "full"` for a fan-out over the supplied mapping.
 
-Pass the values resolved in step 1 and the summary from step 4 as structured JSON in the top-level `subagent` call's `args` object. Use these exact keys: `branch`, `mergeBase`, `head`, `changedFiles` (an array), `diffDelivery`, `summary`, `runtimeAgents` (an object), `reviewerLenses` (an object), `selectedChecklistId`, `selectedRuntimeAgent`, and `reviewerStates` (`$REVIEWER_STATES_JSON`). Do not interpolate scope values or the summary into the workflow file.
+Pass the values resolved in step 1 and the summary from step 4 as structured JSON in the top-level `subagent` call's `args` object. Use these exact keys: `branch`, `mergeBase`, `head`, `changedFiles` (an array), `diffDelivery`, `summary`, `runtimeAgents` (an object), `reviewerLenses` (an object), `selectedChecklistIds` (an array), and `reviewerStates` (`$REVIEWER_STATES_JSON`). Do not interpolate scope values or the summary into the workflow file.
 
 In the assistant reply, invoke `subagent` with the file path, `context: "fresh"`, `async: false`, and the structured `args` object. Exact shape: `subagent({ workflow: $WORKFLOW_SCRIPT_PATH, context: "fresh", async: false, args: { ... } })`. Omit `action` on this execution call — `action` is only for `validate`, `status`, `resume`, `steer`, `stop`, `list`, `models`, `guide`; passing `action` with `workflow:<path>` fails. The top-level call itself must be foreground (`async: false`); detached workflow runs are rejected even when children complete. Do not include a workflow code block in that reply. Keep the scope values, summary, and runtime mapping in `args`; the script is already stored at the supplied path. Copy `branch`, `mergeBase`, `head` verbatim from the Resolved review scope block; never recompute or leave them empty.
 
@@ -240,14 +240,14 @@ When reviewer mode is enabled, after publishing the report append a `## Comments
 
 Keep each comment at most three lines (four when the `Fix:` line is present). Do not include the Conventional Comments label, category, confidence, praise, greetings, or hedging ("might", "possibly", "consider"). Write like an engineer leaving a GitHub review comment, not an AI report. If **Findings** is empty, omit the section entirely.
 
-## Single-agent mode
+## Selected-lens mode (--only)
 
-When the user message contains `Single-agent: <name>`, skip the full parallel fanout and run only the named agent.
+When the user message contains `Selected lenses:`, skip the full parallel fanout and run only the listed agents in one parallel `runs.all` call.
 
 - Use the same shared context shape (merge-base, HEAD, changed files, change summary) as in step 5.
-- Launch only the one named agent with its standard lens task.
-- Proceed directly to the validation pass (step 6) using findings from that single agent only.
-- Report results using the same structure as a full review, but list only the one agent under **Checks performed**.
+- Launch only the selected agents with their standard lens tasks; the file-backed workflow filters the fan-out to `selectedChecklistIds`.
+- Proceed directly to the validation pass (step 6) using findings from those agents only.
+- Report results using the same structure as a full review, but list only the selected agents under **Checks performed**.
 - All other workflow rules (local baseline resolution, skip checks, AGENTS.md gathering, and high-signal standard) apply unchanged.
 
 ## High-signal standard

@@ -1078,7 +1078,7 @@ describe("loop forced auto-fix and landing", () => {
     expect(harness.sentMessages.length).toBe(sentBeforeRereview);
     // And a fresh /code-review is not blocked by a leaked active checklist.
     await startReviewTurn(harness, "code-review", "--quick", settleContext);
-    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true, mode: "single", agent: "code-reviewer" });
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true, mode: "single", agents: ["code-reviewer"] });
   });
 
   test("void-returning Pi sendUserMessage keeps --loop armed for re-review", async () => {

@@ -25,6 +25,7 @@ const changedFiles = changedFilesValue
   .join(String.fromCharCode(10));
 const diffDelivery = requiredScopeString("diffDelivery");
 const summary = requiredScopeString("summary");
+const selectedChecklistIds = Array.isArray(args?.selectedChecklistIds) ? args.selectedChecklistIds : undefined;
 const selectedChecklistId = typeof args?.selectedChecklistId === "string" ? args.selectedChecklistId : "";
 const selectedRuntimeAgent = typeof args?.selectedRuntimeAgent === "string" ? args.selectedRuntimeAgent : "";
 const fullReviewSelection = "full";
@@ -113,15 +114,38 @@ const reviewerPasses = reviewerKeys.map((key) => ({
   lens: reviewerLenses[key],
 }));
 
-if (selectedChecklistId.trim().length === 0 || selectedRuntimeAgent.trim().length === 0) {
-  throw new Error("Invalid reviewer selection: expected full/full or one matching checklist/runtime pair.");
+let passesToRun;
+if (selectedChecklistIds !== undefined) {
+  if (
+    selectedChecklistIds.length === 0
+    || selectedChecklistIds.some((key) => typeof key !== "string" || key.trim().length === 0)
+  ) {
+    throw new Error("Invalid reviewer selection: selectedChecklistIds must be a non-empty array of checklist IDs.");
+  }
+  if (new Set(selectedChecklistIds).size !== selectedChecklistIds.length) {
+    throw new Error("Invalid reviewer selection: selectedChecklistIds must not contain duplicates.");
+  }
+  const unknownKeys = selectedChecklistIds.filter((key) => !reviewerKeys.includes(key));
+  if (unknownKeys.length > 0) {
+    throw new Error(`Invalid reviewer selection: unknown checklist ID(s) ${unknownKeys.join(", ")}.`);
+  }
+  const selectedKeys = new Set(selectedChecklistIds);
+  passesToRun = reviewerPasses.filter(({ key }) => selectedKeys.has(key));
+} else if (selectedChecklistId === fullReviewSelection) {
+  if (selectedRuntimeAgent !== "" && selectedRuntimeAgent !== fullReviewSelection) {
+    throw new Error(`Invalid reviewer selection: full checklist ID does not match runtime agent '${selectedRuntimeAgent}'.`);
+  }
+  passesToRun = reviewerPasses;
+} else if (selectedChecklistId.trim().length > 0 && selectedRuntimeAgent.trim().length > 0) {
+  // Legacy single-lens pair retained for workflows rendered by older releases.
+  const selectedPass = reviewerPasses.find(({ key, agent }) => key === selectedChecklistId && agent === selectedRuntimeAgent);
+  if (!selectedPass) {
+    throw new Error(`Invalid reviewer selection: checklist ID '${selectedChecklistId}' does not match runtime agent '${selectedRuntimeAgent}'.`);
+  }
+  passesToRun = [selectedPass];
+} else {
+  throw new Error("Invalid reviewer selection: expected selectedChecklistIds or selectedChecklistId \"full\".");
 }
-const isFullReview = selectedChecklistId === fullReviewSelection && selectedRuntimeAgent === fullReviewSelection;
-const selectedPass = reviewerPasses.find(({ key, agent }) => key === selectedChecklistId && agent === selectedRuntimeAgent);
-if (!isFullReview && !selectedPass) {
-  throw new Error(`Invalid reviewer selection: checklist ID '${selectedChecklistId}' does not match runtime agent '${selectedRuntimeAgent}'.`);
-}
-const passesToRun = isFullReview ? reviewerPasses : [selectedPass];
 if (passesToRun.length === 0) {
   throw new Error("Invalid reviewer selection: no reviewer passes resolved.");
 }

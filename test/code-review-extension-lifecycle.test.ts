@@ -94,7 +94,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(reviewSystemPrompt).not.toContain("$NITS_MODE_DIRECTIVE");
     expect(reviewSystemPrompt).toContain("Deep mode is disabled for this review");
     expect(reviewSystemPrompt).not.toContain("$DEEP_MODE_DIRECTIVE");
-    expect(reviewSystemPrompt).toContain('non-empty sentinel `"full"`');
+    expect(reviewSystemPrompt).toContain('sentinel `selectedChecklistId: "full"`');
     expect(reviewSystemPrompt).not.toContain("empty strings in full mode");
     expect(reviewSystemPrompt).not.toContain("```js workflow");
     expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
@@ -2462,16 +2462,16 @@ describe("code review extension foreground lifecycle", () => {
     });
   });
 
-  test("persists and injects only the selected reviewer in single-agent mode", async () => {
+  test("persists and injects only the selected reviewer in selected-lens mode", async () => {
     const { repoRoot, harness, context } = startLifecycleTurn();
 
     const prompt = await startReviewTurn(harness, "code-review", "--only code-reviewer", context, false);
-    expect(prompt).toContain("Single-agent:");
-    expect(prompt).toContain("Stable checklist ID: code-reviewer");
-    expect(prompt).not.toContain("Stable checklist ID: code-simplifier");
+    expect(prompt).toContain("Selected lenses:");
+    expect(prompt).toContain("Stable checklist IDs: code-reviewer");
+    expect(prompt).not.toContain("Stable checklist IDs: code-simplifier");
 
     const persisted = harness.appendedStates.at(-1);
-    expect(persisted).toMatchObject({ mode: "single", agent: "code-reviewer" });
+    expect(persisted).toMatchObject({ mode: "single", agents: ["code-reviewer"] });
     const reviewerIds = [
       "code-reviewer",
       "code-simplifier",
@@ -2482,7 +2482,7 @@ describe("code review extension foreground lifecycle", () => {
     ];
     expect(persisted?.items.filter(({ id }) => reviewerIds.includes(id)).map(({ id }) => id)).toEqual(["code-reviewer"]);
 
-    const runtime = prompt.match(/Single-agent: ([A-Za-z0-9_-]+)[.]/)?.[1];
+    const runtime = prompt.match(/Selected lenses: ([A-Za-z0-9_-]+) -> code-reviewer/)?.[1];
     if (!runtime) throw new Error("No generated runtime reviewer name was dispatched.");
     const singleState = harness.appendedStates.at(-1);
     if (!singleState?.generation) throw new Error("The single-lens review state did not retain its generation.");
@@ -2493,8 +2493,7 @@ describe("code review extension foreground lifecycle", () => {
       systemPrompt: "base system",
     }, context);
     const injected = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
-    expect(injected).toContain('`selectedChecklistId` to `"code-reviewer"`');
-    expect(injected).toContain(`\`selectedRuntimeAgent\` to \`"${runtime}"\``);
+    expect(injected).toContain('`selectedChecklistIds`: `["code-reviewer"]`');
     expect(injected).toContain(`"code-reviewer":"${runtime}"`);
     expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|VALIDATION_WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_|AUTO_SKIPPED_)/);
 
@@ -2577,7 +2576,7 @@ describe("code review extension foreground lifecycle", () => {
     expect((await finalizeReview(harness, context))?.outcome).toBe("complete");
   });
 
-  test("completes a successful single-agent foreground review", async () => {
+  test("completes a successful selected-lens foreground review", async () => {
     const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "--only code-reviewer", context);
@@ -2588,7 +2587,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(finalState).toMatchObject({
       active: false,
       mode: "single",
-      agent: "code-reviewer",
+      agents: ["code-reviewer"],
       outcome: "complete",
     });
     expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
@@ -2670,8 +2669,8 @@ describe("code review extension foreground lifecycle", () => {
     const context = createReviewContext(repoRoot, harness);
 
     const prompt = await startReviewTurn(harness, "code-review", "--only code-reviewer", context, false);
-    expect(prompt).toContain("Single-agent:");
-    expect(prompt).toContain("only the first 50 are in scope for this single-lens review");
+    expect(prompt).toContain("Selected lenses:");
+    expect(prompt).toContain("only the first 50 are in scope for this selected-lens review");
     expect(harness.appendedStates.at(-1)?.scope?.changedFiles).toHaveLength(50);
 
     await finishReviewTurn(harness, context);

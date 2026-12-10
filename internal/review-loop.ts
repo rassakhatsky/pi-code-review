@@ -42,7 +42,7 @@ export type ReviewLoopOrchestrationDeps = {
   prepareReview: (
     ctx: ExtensionContext,
     mode: ReviewTodoMode,
-    agent?: ReviewAgentName,
+    agents?: readonly ReviewAgentName[],
     fullReview?: boolean,
     prNumber?: number,
     currentBranch?: string,
@@ -115,7 +115,7 @@ export function createReviewLoopOrchestration({
     }
     // releaseReviewTodo clears intent flags after each round; restore the
     // original intent from the completed state so the re-review matches
-    // round 1 (single-lens loops re-run the lens fresh; full-mode
+    // round 1 (selected-lens loops re-run the same lenses fresh; full-mode
     // incremental scope resolution is free inside prepareReview).
     const loopIntent = completed.reviewIntent;
     lifecycle.reviewNitsEnabled = loopIntent?.nits ?? false;
@@ -123,22 +123,23 @@ export function createReviewLoopOrchestration({
     lifecycle.reviewReviewerEnabled = loopIntent?.reviewer ?? false;
     lifecycle.reviewNoAutoFix = false;
     const loopMode = completed.mode;
-    let loopAgent: ReviewAgentName | undefined;
+    let loopAgents: ReviewAgentName[] | undefined;
     if (completed.mode === "single") {
       // A corrupt or legacy persisted checklist could carry an arbitrary
       // agent string: fail fast with an explicit disarm instead of failing
       // later inside prepareReview.
-      if (!isReviewAgentName(completed.agent)) {
+      const selectedAgents = completed.agents?.filter(isReviewAgentName);
+      if (!selectedAgents || selectedAgents.length === 0 || selectedAgents.length !== completed.agents?.length) {
         disarmReviewLoop(lifecycle);
-        ctx.ui.notify(`Loop re-review has an unrecognized review agent (${String(completed.agent)}); --loop stopped.`, "warning");
+        ctx.ui.notify(`Loop re-review has an unrecognized review agent (${String(completed.agents?.join(", ") ?? "(missing)")}); --loop stopped.`, "warning");
         return;
       }
-      loopAgent = completed.agent;
+      loopAgents = selectedAgents;
     }
     const loopPr = loopIntent?.prNumber;
     let loopPrepared: PreparedReview;
     try {
-      loopPrepared = await prepareReview(ctx, loopMode, loopAgent, false, loopPr, undefined);
+      loopPrepared = await prepareReview(ctx, loopMode, loopAgents, false, loopPr, undefined);
     } catch (error) {
       if (lifecycle.reviewLoopState !== loopAtEntry) return;
       disarmReviewLoop(lifecycle);
