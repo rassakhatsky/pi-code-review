@@ -118,6 +118,14 @@ describe("review lens applicability", () => {
 
     expect(selection.applicable).toContain("silent-failure-hunter");
     expect(skippedAgents(selection)).not.toContain("silent-failure-hunter");
+
+    const idiom = selectApplicableReviewLenses({
+      changedFiles: ["test/review-scope.test.ts"],
+      committedDiff: diffFor([
+        { path: "test/review-scope.test.ts", added: ['await expect(run()).rejects.toThrow("boom");'] },
+      ]),
+    });
+    expect(idiom.applicable).toContain("silent-failure-hunter");
   });
 
   test("skips comment analysis when code adds no comments or docs", () => {

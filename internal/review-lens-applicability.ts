@@ -177,7 +177,10 @@ const MARKUP_COMMENT_EXTENSIONS = new Set([
   ".vue",
 ]);
 
-const ERROR_HANDLING_PATTERN = /\b(catch|try|err|error|errors|promise|promises|reject|rejected|throw|throws|except|rescue|panic)\b/i;
+// Word-embedded idioms count too: `rejects` and `toThrow` must match even
+// though a leading word boundary would miss them (`toThrow` has no boundary
+// before `Throw`). A false positive only keeps the lens running (safe side).
+const ERROR_HANDLING_PATTERN = /\b\w*(?:catch|reject|throw|except|rescue|panic)\w*|\b(?:try|err|errors?|promises?)\b/i;
 const TYPE_DEFINITION_PATTERN = /\b(interface|type|struct|enum|trait|protocol|typedef|class)\b/i;
 
 interface FileProfile {
