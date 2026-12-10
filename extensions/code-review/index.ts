@@ -12,6 +12,12 @@ import { registerReviewGitScopeGuard } from "../../internal/review-git-scope-gua
 import { REVIEW_DIFF_TRUNCATED_SIGNAL, clearReviewDiffCoverage, formatReviewDiffTruncatedDiagnostic, getReviewDiffIncompleteFiles } from "../../internal/review-diff-cache.js";
 import type { ReviewDiffScope } from "../../internal/review-git-scope.js";
 import {
+  buildPrReviewPayload,
+  fetchExistingPrReviewComments,
+  postPrReviewComments,
+  resolvePrRepoTarget,
+} from "../../internal/review-pr-comment.js";
+import {
   buildReviewMessage,
   COMMAND_MARKER,
   reviewCorrelationMarker,
@@ -1028,6 +1034,57 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const completedState = lifecycle.reviewTodoState;
       const skipAutoFix = lifecycle.reviewNoAutoFix;
       lifecycle.reviewNoAutoFix = false;
+      const commentPrNumber = lifecycle.reviewCommentPrNumber;
+      lifecycle.reviewCommentPrNumber = undefined;
+      if (commentPrNumber !== undefined && completedState?.scope) {
+        const commentRepoRoot = completedState.scope.repoRoot ?? ctx.cwd;
+        const commentHeadSha = completedState.scope.headSha;
+        const reportText = assistantMessageText(lastAssistantMessage);
+        if (!reportText) {
+          ctx.ui.notify(`Unable to post comments to PR #${commentPrNumber}: no published review report text found.`, "warning");
+        } else {
+          const resolved = await resolvePrRepoTarget(commentRepoRoot, commentPrNumber);
+          if (!resolved.target) {
+            ctx.ui.notify(resolved.error ?? `Unable to resolve GitHub repository for PR #${commentPrNumber}.`, "error");
+          } else {
+            const fetched = await fetchExistingPrReviewComments(commentRepoRoot, resolved.target);
+            if (fetched.error) {
+              ctx.ui.notify(fetched.error, "error");
+            } else {
+              const existingComments = fetched.comments ?? [];
+              const built = buildPrReviewPayload({
+                reportText,
+                headSha: commentHeadSha,
+                target: resolved.target,
+                existingComments,
+              });
+              if (built.kind === "empty") {
+                ctx.ui.notify(
+                  `No new inline comments to post to PR #${commentPrNumber} (${built.skippedDuplicates} duplicate, ${built.skippedUnlocated} without file/line).`,
+                  "info",
+                );
+              } else {
+                const summary = built.kind === "clean"
+                  ? `Post clean review summary comment to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?`
+                  : `Post ${built.payload.comments.length} inline ${built.payload.comments.length === 1 ? "comment" : "comments"} to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?`;
+                const confirmed = !ctx.hasUI || await ctx.ui.confirm("Post GitHub PR comments", summary);
+                if (!confirmed) {
+                  ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}.`, "info");
+                } else {
+                  const posted = await postPrReviewComments({
+                    repoRoot: commentRepoRoot,
+                    target: resolved.target,
+                    headSha: commentHeadSha,
+                    reportText,
+                    existingComments,
+                  });
+                  ctx.ui.notify(posted.ok ? posted.message : posted.error, posted.ok ? "info" : "error");
+                }
+              }
+            }
+          }
+        }
+      }
       // Snapshot at settlement entry: review-settled turns run the forced
       // loop auto-fix, fix-settled turns (reviewTurnActive false) re-review.
       const isLoopAutoFix = loopAtEntry?.phase === "review";
@@ -1104,7 +1161,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, mode, agents } = parsed;
+        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, commentReview, mode, agents } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1282,6 +1339,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(warning, "warning");
         }
 
+        lifecycle.reviewCommentPrNumber = commentReview ? prNumber : undefined;
         startAndDispatchReview(ctx, preparedReview, { startErrorLabel: "start code review" });
       },
     });

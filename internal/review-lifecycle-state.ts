@@ -43,6 +43,7 @@ export type ReviewLifecycleState = {
   reviewDeepEnabled: boolean;
   reviewReviewerEnabled: boolean;
   reviewNoAutoFix: boolean;
+  reviewCommentPrNumber: number | undefined;
   pendingReviewPrompt: PendingReviewPrompt | undefined;
   reviewPromptDispatchTimer: ReturnType<typeof setTimeout> | undefined;
   reviewAgentEndSettlementTimer: ReturnType<typeof setTimeout> | undefined;
@@ -80,6 +81,7 @@ export function createReviewLifecycleState(): ReviewLifecycleState {
     reviewDeepEnabled: false,
     reviewReviewerEnabled: false,
     reviewNoAutoFix: false,
+    reviewCommentPrNumber: undefined,
     pendingReviewPrompt: undefined,
     reviewPromptDispatchTimer: undefined,
     reviewAgentEndSettlementTimer: undefined,
