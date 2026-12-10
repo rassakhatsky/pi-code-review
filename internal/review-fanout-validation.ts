@@ -372,11 +372,32 @@ export function validateReviewValidationWorkflow(
   };
 }
 
-function validationReceiptHasVerdict(receipt: ReviewSubagentResult): boolean {
-  // An ok receipt without the required verdict shape never verified the
-  // candidate: empty or prose output must fall back to manual validation.
+const VALIDATION_VERDICT_BLOCK =
+  /^[ \t]*VERDICT:[ \t]*(confirmed|rejected)[ \t]*\r?\n[ \t]*CONFIDENCE:[ \t]*(\d{1,3})[ \t]*\r?\n[ \t]*LABEL:[ \t]*(\S[^\r\n]*)\r?\n[ \t]*EVIDENCE:[ \t]*(\S[^\r\n]*)$/gim;
+
+export function parseValidationVerdict(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const matches = [...value.matchAll(VALIDATION_VERDICT_BLOCK)];
+  if (matches.length !== 1) return undefined;
+  const [, verdict, confidence] = matches[0]!;
+  if (Number(confidence) > 100) return undefined;
+  return verdict!.toLowerCase();
+}
+
+function validationReceiptVerdict(receipt: ReviewSubagentResult): string | undefined {
   const candidates = [receipt.output, receipt.result, receipt.text];
-  return candidates.some((value) => typeof value === "string" && /\bVERDICT:\s*(confirmed|rejected)\b/i.test(value));
+  for (const candidate of candidates) {
+    const verdict = parseValidationVerdict(candidate);
+    if (verdict !== undefined) return verdict;
+  }
+  return undefined;
+}
+
+function validationReceiptHasVerdict(receipt: ReviewSubagentResult): boolean {
+  // An ok receipt without the full structured verdict block (VERDICT,
+  // CONFIDENCE, LABEL, EVIDENCE) never verified the candidate: empty,
+  // prose, or merely mentioned verdicts must fall back to manual validation.
+  return validationReceiptVerdict(receipt) !== undefined;
 }
 
 function validationWorkflowFindingIds(inputArgs: Record<string, unknown> | undefined): string[] | undefined {

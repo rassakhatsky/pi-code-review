@@ -199,7 +199,7 @@ function validationInput(primary: ReturnType<typeof reviewWorkflowInput>) {
 function validationDetails(failedIds: readonly string[] = []) {
   return workflowDetails(validationFindings.map(({ id }) => (failedIds.includes(id)
     ? { key: id, ok: false, state: "failed", error: "provider unavailable" }
-    : { key: id, ok: true, state: "completed", output: "VERDICT: confirmed" })));
+    : { key: id, ok: true, state: "completed", output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: direct evidence" })));
 }
 
 function validationToolResult(input: unknown, details: unknown, isError = false) {
@@ -249,7 +249,7 @@ describe("validation workflow tool_result handling", () => {
     // An ok receipt whose output carries no VERDICT is likewise unverified.
     const proseDetails = workflowDetails(validationFindings.map(({ id }) => (id === "finding-2"
       ? { key: id, ok: true, state: "completed", output: "looks fine to me" }
-      : { key: id, ok: true, state: "completed", output: "VERDICT: confirmed" })));
+      : { key: id, ok: true, state: "completed", output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: direct evidence" })));
     const prosePatch = await harness.lifecycle.get("tool_result")?.(
       validationToolResult(validationInput(reviewWorkflowInput(context)), proseDetails),
       context,
@@ -257,6 +257,21 @@ describe("validation workflow tool_result handling", () => {
     const proseDiagnostic = appendedDiagnostic(prosePatch);
     expect(proseDiagnostic).toContain("finding-2");
     expect(proseDiagnostic).toContain("validate those findings manually");
+
+    // A bare or echoed-template verdict without the full structured block is
+    // likewise unverified, not a verified verdict.
+    for (const output of ["VERDICT: confirmed", "VERDICT: confirmed | rejected"]) {
+      const weakDetails = workflowDetails(validationFindings.map(({ id }) => (id === "finding-2"
+        ? { key: id, ok: true, state: "completed", output }
+        : { key: id, ok: true, state: "completed", output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: direct evidence" })));
+      const weakPatch = await harness.lifecycle.get("tool_result")?.(
+        validationToolResult(validationInput(reviewWorkflowInput(context)), weakDetails),
+        context,
+      );
+      const weakDiagnostic = appendedDiagnostic(weakPatch);
+      expect(weakDiagnostic).toContain("finding-2");
+      expect(weakDiagnostic).toContain("validate those findings manually");
+    }
 
     await completeEveryTodo(harness, context);
     await finishReviewTurn(harness, context);
