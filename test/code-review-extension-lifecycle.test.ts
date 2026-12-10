@@ -2471,7 +2471,7 @@ describe("code review extension foreground lifecycle", () => {
     });
   });
 
-  test("persists and injects only the selected reviewer in selected-lens mode", async () => {
+  test("persists and injects only the selected reviewer, staging every agent for validation, in selected-lens mode", async () => {
     const { repoRoot, harness, context } = startLifecycleTurn();
 
     const prompt = await startReviewTurn(harness, "code-review", "--only code-reviewer", context, false);
@@ -2496,7 +2496,14 @@ describe("code review extension foreground lifecycle", () => {
     const singleState = harness.appendedStates.at(-1);
     if (!singleState?.generation) throw new Error("The single-lens review state did not retain its generation.");
     const singleKey = createHash("sha256").update(singleState.generation).digest("hex");
-    expect(readdirSync(join(repoRoot, ".pi/agents/pi-code-review", singleKey)).sort()).toEqual([`${runtime}.md`, "review-git-scope-guard.ts"].sort());
+    // Every generated agent is staged so validation can route to any lens in
+    // the full runtime mapping; only the selected lens is persisted/injected.
+    const runtimePrefix = runtime.match(/^pcr-[a-f0-9]{32}-/)?.[0];
+    if (!runtimePrefix) throw new Error("No generated runtime prefix was dispatched.");
+    expect(readdirSync(join(repoRoot, ".pi/agents/pi-code-review", singleKey)).sort()).toEqual([
+      ...REVIEWER_CHECKLIST_IDS.map((lens, index) => `${runtimePrefix}${index + 1}-${lens}.md`),
+      "review-git-scope-guard.ts",
+    ].sort());
     const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
       prompt,
       systemPrompt: "base system",
