@@ -2,10 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.2.3]
 
 - Refuse to write `.pi/code-review-settings.json` through a symlinked `.pi` directory or file.
 - Remove finished and stale fallback review-agent directories from the temporary staging root instead of leaving them behind.
+- Parallelize git baseline checks when starting `--fix` runs.
 
 ## [0.2.1]
 
