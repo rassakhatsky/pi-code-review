@@ -131,6 +131,15 @@ describe("review lens applicability", () => {
     expect(selection.skipped).toEqual([
       { agent: "comment-analyzer", reason: "no comments or docs touched" },
     ]);
+
+    const trailing = selectApplicableReviewLenses({
+      changedFiles: ["internal/review-scope.ts"],
+      committedDiff: diffFor([
+        { path: "internal/review-scope.ts", added: ["const value = 1; // keep the literal"] },
+      ]),
+    });
+    expect(trailing.applicable).toContain("comment-analyzer");
+    expect(skippedAgents(trailing)).not.toContain("comment-analyzer");
   });
 
   test("keeps added ++ lines as content when scanning signals", () => {

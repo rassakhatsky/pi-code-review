@@ -287,11 +287,13 @@ function isCommentLine(text: string, file: string): boolean {
   const trimmed = text.trimStart();
   if (trimmed.length === 0) return false;
   const extension = extensionOf(file);
-  if (MARKUP_COMMENT_EXTENSIONS.has(extension)) return trimmed.startsWith("<!--");
-  if (C_LIKE_COMMENT_EXTENSIONS.has(extension)) return /^(?:\/\/|\/\*|\*|\{\/\*)/.test(trimmed);
-  if (HASH_COMMENT_EXTENSIONS.has(extension)) return /^(?:#|"""|''')/.test(trimmed);
-  if (DASH_COMMENT_EXTENSIONS.has(extension)) return trimmed.startsWith("--");
-  if (SEMICOLON_COMMENT_EXTENSIONS.has(extension)) return trimmed.startsWith(";");
+  // Trailing comments count too: a marker after code still adds a comment,
+  // and a false positive only keeps the comment lens running (safe side).
+  if (MARKUP_COMMENT_EXTENSIONS.has(extension)) return text.includes("<!--");
+  if (C_LIKE_COMMENT_EXTENSIONS.has(extension)) return /^(?:\/\/|\/\*|\*|\{\/\*)/.test(trimmed) || /(?:\/\/|\/\*)/.test(text);
+  if (HASH_COMMENT_EXTENSIONS.has(extension)) return /^(?:#|"""|''')/.test(trimmed) || /(?:^|\s)#/.test(text);
+  if (DASH_COMMENT_EXTENSIONS.has(extension)) return /(?:^|\s)--/.test(text);
+  if (SEMICOLON_COMMENT_EXTENSIONS.has(extension)) return /(?:^|\s);/.test(text);
   return false;
 }
 
