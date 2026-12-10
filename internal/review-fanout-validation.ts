@@ -354,7 +354,12 @@ export function validateReviewValidationWorkflow(
   }
   const unvalidatedIds = findingIds.filter((id) => {
     const receipts = receiptsById.get(id) ?? [];
-    return receipts.length === 0 || receipts.some((receipt) => receipt.ok !== true || !validationReceiptHasVerdict(receipt));
+    const verdicts = new Set(
+      receipts.map((receipt) => validationReceiptVerdict(receipt)).filter((verdict) => verdict !== undefined),
+    );
+    return receipts.length === 0
+      || verdicts.size > 1
+      || receipts.some((receipt) => receipt.ok !== true || !validationReceiptHasVerdict(receipt));
   });
   if (unvalidatedIds.length === 0) return { valid: true, diagnostic: "" };
 

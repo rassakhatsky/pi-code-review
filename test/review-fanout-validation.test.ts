@@ -273,6 +273,23 @@ describe("validation workflow tool_result handling", () => {
       expect(weakDiagnostic).toContain("validate those findings manually");
     }
 
+    // Conflicting duplicate verdicts for one finding are unverified even
+    // when every receipt is individually ok with a full verdict block.
+    const confirmedBlock = "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: direct evidence";
+    const rejectedBlock = "VERDICT: rejected\nCONFIDENCE: 90\nLABEL: (none)\nEVIDENCE: direct evidence";
+    const conflictDetails = workflowDetails([
+      { key: "finding-1", ok: true, state: "completed", output: confirmedBlock },
+      { key: "finding-2", ok: true, state: "completed", output: confirmedBlock },
+      { key: "finding-2", ok: true, state: "completed", output: rejectedBlock },
+    ]);
+    const conflictPatch = await harness.lifecycle.get("tool_result")?.(
+      validationToolResult(validationInput(reviewWorkflowInput(context)), conflictDetails),
+      context,
+    );
+    const conflictDiagnostic = appendedDiagnostic(conflictPatch);
+    expect(conflictDiagnostic).toContain("finding-2");
+    expect(conflictDiagnostic).toContain("validate those findings manually");
+
     await completeEveryTodo(harness, context);
     await finishReviewTurn(harness, context);
     // Validation gaps stay non-fatal: the parent fills them in manually.
