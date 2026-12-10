@@ -133,6 +133,17 @@ describe("review lens applicability", () => {
     ]);
   });
 
+  test("keeps added ++ lines as content when scanning signals", () => {
+    const selection = selectApplicableReviewLenses({
+      changedFiles: ["test/review-scope.test.ts"],
+      committedDiff: diffFor([
+        { path: "test/review-scope.test.ts", added: ["++ value;", "// explain the increment"] },
+      ]),
+    });
+
+    expect(selection.applicable).toContain("comment-analyzer");
+  });
+
   test("stays conservative when the diff is too large to inline", () => {
     const selection = selectApplicableReviewLenses({
       changedFiles: ["internal/review-scope.ts"],

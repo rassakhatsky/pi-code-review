@@ -295,6 +295,15 @@ function isCommentLine(text: string, file: string): boolean {
   return false;
 }
 
+function isAddedFileHeader(line: string): boolean {
+  // A standard git header is `+++ b/<path>` (quoted for odd names) or
+  // `+++ /dev/null`; added content such as `++ value;` renders with the same
+  // three-plus prefix and must stay content.
+  return line.startsWith("+++ b/")
+    || line.startsWith("+++ \"b/")
+    || line.startsWith("+++ /dev/null");
+}
+
 function addedLineSignals(diff: string): AddedLineSignals {
   const signals: AddedLineSignals = {
     comments: false,
@@ -303,11 +312,11 @@ function addedLineSignals(diff: string): AddedLineSignals {
   };
   let currentFile = "";
   for (const line of diff.split("\n")) {
-    if (line.startsWith("+++ ")) {
+    if (isAddedFileHeader(line)) {
       currentFile = diffPath(line.slice(4));
       continue;
     }
-    if (!line.startsWith("+") || line.startsWith("+++")) continue;
+    if (!line.startsWith("+")) continue;
     const content = line.slice(1);
     if (isCommentLine(content, currentFile)) signals.comments = true;
     if (!isScannableCodeFile(currentFile)) continue;
