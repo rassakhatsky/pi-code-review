@@ -1,5 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 import { boundReviewFailureDetail, diagnosticText, reviewWorkflowScopeDiagnostic } from "../internal/review-fanout-validation.ts";
+import {
+  completeEveryTodo,
+  emitSuccessfulReviewerFanout,
+  finishReviewTurn,
+  reviewWorkflowInput,
+  startLifecycleTurn,
+  startReviewTurn,
+  subagentResult,
+  VALIDATION_WORKFLOW_SCRIPT_PATH,
+  workflowDetails,
+} from "./code-review-extension-harness.ts";
 
 describe("review fanout diagnostics", () => {
   test("tags values JSON cannot render instead of leaking source", () => {
@@ -158,5 +170,149 @@ describe("review fanout diagnostics", () => {
     const omitted = Number(/\[\+(\d+) chars\]/.exec(bounded)?.[1]);
     expect(head).toBe("z".repeat(220));
     expect(omitted).toBe(500 - head.length - 200);
+  });
+});
+
+const validationFindings = [
+  { id: "finding-1", checklistId: "code-reviewer", title: "First", location: "src/a.ts:1", description: "First candidate", evidence: "First evidence" },
+  { id: "finding-2", checklistId: "type-design-analyzer", title: "Second", location: "src/a.ts:2", description: "Second candidate", evidence: "Second evidence" },
+];
+
+function validationInput(primary: ReturnType<typeof reviewWorkflowInput>) {
+  return {
+    workflow: VALIDATION_WORKFLOW_SCRIPT_PATH,
+    async: false,
+    args: {
+      branch: primary.args.branch,
+      mergeBase: primary.args.mergeBase,
+      head: primary.args.head,
+      changedFiles: [...primary.args.changedFiles],
+      diffDelivery: primary.args.diffDelivery,
+      summary: primary.args.summary,
+      runtimeAgents: { ...primary.args.runtimeAgents },
+      reviewerStates: { failure: [...reviewerConfig.failureStates], success: [...reviewerConfig.successStates] },
+      findings: validationFindings,
+    },
+  };
+}
+
+function validationDetails(failedIds: readonly string[] = []) {
+  return workflowDetails(validationFindings.map(({ id }) => (failedIds.includes(id)
+    ? { key: id, ok: false, state: "failed", error: "provider unavailable" }
+    : { key: id, ok: true, state: "completed", output: "VERDICT: confirmed" })));
+}
+
+function validationToolResult(input: unknown, details: unknown, isError = false) {
+  return {
+    ...subagentResult(input, details, isError),
+    content: [{ type: "text", text: "validation child output" }],
+  };
+}
+
+function appendedDiagnostic(patch: unknown): string {
+  const content = (patch as { content?: Array<{ type?: string; text?: string }> } | undefined)?.content;
+  return content?.map((item) => item.text ?? "").join("\n") ?? "";
+}
+
+describe("validation workflow tool_result handling", () => {
+  test("accepts a complete validation fan-out without touching primary state", async () => {
+    const { harness, context } = startLifecycleTurn();
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+
+    const patch = await harness.lifecycle.get("tool_result")?.(
+      validationToolResult(validationInput(reviewWorkflowInput(context)), validationDetails()),
+      context,
+    );
+    expect(patch).toBeUndefined();
+
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+    // No primary retry was armed by the second top-level fan-out.
+    expect(harness.sentMessages).toHaveLength(1);
+  });
+
+  test("surfaces a non-fatal diagnostic for partial receipts and never blocks the review", async () => {
+    const { harness, context } = startLifecycleTurn();
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+
+    const patch = await harness.lifecycle.get("tool_result")?.(
+      validationToolResult(validationInput(reviewWorkflowInput(context)), validationDetails(["finding-2"])),
+      context,
+    );
+    const diagnostic = appendedDiagnostic(patch);
+    expect(diagnostic).toContain("finding-2: provider unavailable");
+    expect(diagnostic).toContain("validate those findings manually");
+
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+    // Validation gaps stay non-fatal: the parent fills them in manually.
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+    expect(harness.sentMessages).toHaveLength(1);
+  });
+
+  test("rejects a validation call before the primary fan-out settles without clobbering it", async () => {
+    const { harness, context } = startLifecycleTurn();
+    await startReviewTurn(harness, "code-review", "", context);
+
+    const patch = await harness.lifecycle.get("tool_result")?.(
+      validationToolResult(validationInput(reviewWorkflowInput(context)), validationDetails()),
+      context,
+    );
+    expect(appendedDiagnostic(patch)).toContain("before the reviewer fan-out settled");
+
+    // The later primary fan-out still validates normally and needs no retry.
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+    expect(harness.sentMessages).toHaveLength(1);
+  });
+
+  test("rejects detached or unmapped validation fan-outs with a manual fallback note", async () => {
+    const { harness, context } = startLifecycleTurn();
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+    const primary = reviewWorkflowInput(context);
+
+    const detached = { ...validationInput(primary), async: true };
+    const detachedPatch = await harness.lifecycle.get("tool_result")?.(
+      validationToolResult(detached, validationDetails()),
+      context,
+    );
+    expect(appendedDiagnostic(detachedPatch)).toContain("async: false");
+
+    const mismatched = validationInput(primary);
+    mismatched.args.runtimeAgents = { ...mismatched.args.runtimeAgents, "code-reviewer": "foreign-agent" };
+    const mismatchedPatch = await harness.lifecycle.get("tool_result")?.(
+      validationToolResult(mismatched, validationDetails()),
+      context,
+    );
+    expect(appendedDiagnostic(mismatchedPatch)).toContain("did not match the active generation");
+
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
+    expect(harness.sentMessages).toHaveLength(1);
+  });
+
+  test("reports a failed validation launch as a non-fatal diagnostic", async () => {
+    const { harness, context } = startLifecycleTurn();
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+
+    const patch = await harness.lifecycle.get("tool_result")?.(
+      validationToolResult(validationInput(reviewWorkflowInput(context)), { mode: "workflow", results: [] }, true),
+      context,
+    );
+    const diagnostic = appendedDiagnostic(patch);
+    expect(diagnostic).toContain("Validation workflow failed");
+    expect(diagnostic).toContain("Validate the affected findings manually.");
+
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
   });
 });
