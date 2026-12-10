@@ -1,0 +1,265 @@
+import { describe, expect, test } from "bun:test";
+import {
+  buildPrReviewPayload,
+  CLEAN_PR_REVIEW_COMMENT,
+  fetchExistingPrReviewComments,
+  formatBlobPermalink,
+  parsePrFindingsFromReport,
+  postPrReviewComments,
+  resolvePrRepoTarget,
+  type GhCommandRunner,
+} from "../internal/review-pr-comment.ts";
+
+const TARGET = { owner: "acme", repo: "widgets", prNumber: 42 };
+const HEAD_SHA = "0123456789abcdef0123456789abcdef01234567";
+
+describe("parsePrFindingsFromReport", () => {
+  test("parses single-line, multi-line, and suggestion-block findings", () => {
+    const report = [
+      "1. **Code overview**",
+      "   - Updated config loader.",
+      "",
+      "2. **Checks performed**",
+      "   - code-reviewer: issues found",
+      "",
+      "3. **Findings**",
+      "",
+      "1. issue (blocking): Rejecting an empty value breaks valid configuration",
+      "   `src/config.ts:L12-L15` · bug · confidence 96",
+      "",
+      "   The changed branch treats an empty string as missing.",
+      "",
+      "   ```suggestion",
+      "   if (value === undefined) return defaultValue;",
+      "   ```",
+      "",
+      "2. suggestion (non-blocking): Guard against missing header",
+      "   `./src/http.ts:L40` · reliability · confidence 85",
+      "",
+      "   Add a fallback when the header is absent.",
+    ].join("\n");
+
+    const { findings, skippedUnlocated } = parsePrFindingsFromReport(report);
+    expect(skippedUnlocated).toBe(0);
+    expect(findings).toHaveLength(2);
+    expect(findings[0]).toEqual({
+      header: "issue (blocking): Rejecting an empty value breaks valid configuration",
+      path: "src/config.ts",
+      startLine: 12,
+      endLine: 15,
+      body: "The changed branch treats an empty string as missing.\n\n```suggestion\nif (value === undefined) return defaultValue;\n```",
+    });
+    expect(findings[1]).toEqual({
+      header: "suggestion (non-blocking): Guard against missing header",
+      path: "src/http.ts",
+      startLine: 40,
+      endLine: 40,
+      body: "Add a fallback when the header is absent.",
+    });
+  });
+
+  test("counts findings without file/line locations as skippedUnlocated", () => {
+    const report = [
+      "## 3. Findings",
+      "1. issue (blocking): Missing migration notes",
+      "   No file location provided.",
+    ].join("\n");
+
+    const { findings, skippedUnlocated } = parsePrFindingsFromReport(report);
+    expect(findings).toEqual([]);
+    expect(skippedUnlocated).toBe(1);
+  });
+});
+
+describe("formatBlobPermalink", () => {
+  test("formats full-SHA single-line and multi-line blob permalinks", () => {
+    expect(formatBlobPermalink(TARGET, HEAD_SHA, "src/a b.ts", 10, 10)).toBe(
+      `https://github.com/acme/widgets/blob/${HEAD_SHA}/src/a%20b.ts#L10`,
+    );
+    expect(formatBlobPermalink(TARGET, HEAD_SHA, "src/config.ts", 10, 14)).toBe(
+      `https://github.com/acme/widgets/blob/${HEAD_SHA}/src/config.ts#L10-L14`,
+    );
+  });
+});
+
+describe("buildPrReviewPayload", () => {
+  test("returns clean summary payload when report has zero findings", () => {
+    const report = [
+      "1. **Code overview**",
+      "   - Clean change.",
+      "3. **Findings**",
+      CLEAN_PR_REVIEW_COMMENT,
+    ].join("\n");
+
+    const built = buildPrReviewPayload({ reportText: report, headSha: HEAD_SHA, target: TARGET });
+    expect(built).toEqual({ kind: "clean", body: CLEAN_PR_REVIEW_COMMENT });
+  });
+
+  test("builds inline review payload with line ranges, permalinks, and deduplication", () => {
+    const report = [
+      "3. **Findings**",
+      "1. issue (blocking): Null dereference on empty input",
+      "   `src/parser.ts:L20-L24` · bug · confidence 95",
+      "",
+      "   Check for null before reading `.length`.",
+      "",
+      "2. issue (blocking): Duplicate already on PR",
+      "   `src/other.ts:L7` · bug · confidence 90",
+      "",
+      "   Already commented.",
+    ].join("\n");
+
+    const built = buildPrReviewPayload({
+      reportText: report,
+      headSha: HEAD_SHA,
+      target: TARGET,
+      existingComments: [
+        {
+          path: "src/other.ts",
+          line: 7,
+          body: "**issue (blocking): Duplicate already on PR**\nAlready commented.",
+        },
+      ],
+    });
+
+    expect(built.kind).toBe("review");
+    if (built.kind !== "review") throw new Error("expected review payload");
+    expect(built.skippedDuplicates).toBe(1);
+    expect(built.skippedUnlocated).toBe(0);
+    expect(built.payload.commit_id).toBe(HEAD_SHA);
+    expect(built.payload.event).toBe("COMMENT");
+    expect(built.payload.comments).toEqual([
+      {
+        path: "src/parser.ts",
+        start_line: 20,
+        start_side: "RIGHT",
+        line: 24,
+        side: "RIGHT",
+        body: [
+          "**issue (blocking): Null dereference on empty input**",
+          `[src/parser.ts:L20-L24](https://github.com/acme/widgets/blob/${HEAD_SHA}/src/parser.ts#L20-L24)`,
+          "",
+          "Check for null before reading `.length`.",
+        ].join("\n"),
+      },
+    ]);
+  });
+
+  test("returns empty when all findings are duplicates", () => {
+    const report = [
+      "3. **Findings**",
+      "1. issue (blocking): Already posted",
+      "   `src/a.ts:L5` · bug · confidence 90",
+    ].join("\n");
+
+    const built = buildPrReviewPayload({
+      reportText: report,
+      headSha: HEAD_SHA,
+      target: TARGET,
+      existingComments: [{ path: "src/a.ts", original_line: 5, body: "**issue (blocking): Already posted**" }],
+    });
+    expect(built).toEqual({ kind: "empty", skippedDuplicates: 1, skippedUnlocated: 0 });
+  });
+});
+
+describe("gh wrapper functions", () => {
+  test("resolvePrRepoTarget parses owner and repo name", async () => {
+    const runner: GhCommandRunner = async (args) => {
+      expect(args).toEqual(["repo", "view", "--json", "owner,name"]);
+      return { stdout: JSON.stringify({ owner: { login: "acme" }, name: "widgets" }), stderr: "" };
+    };
+    const result = await resolvePrRepoTarget("/tmp/repo", 42, runner);
+    expect(result).toEqual({ target: TARGET });
+  });
+
+  test("resolvePrRepoTarget reports gh auth/exec failures cleanly", async () => {
+    const runner: GhCommandRunner = async () => {
+      const err = new Error("gh failed") as Error & { stderr?: string };
+      err.stderr = "To get started with GitHub CLI, please run: gh auth login";
+      throw err;
+    };
+    const result = await resolvePrRepoTarget("/tmp/repo", 42, runner);
+    expect(result.target).toBeUndefined();
+    expect(result.error).toContain("gh auth login");
+  });
+
+  test("fetchExistingPrReviewComments parses array response", async () => {
+    const runner: GhCommandRunner = async (args) => {
+      expect(args).toEqual(["api", "repos/acme/widgets/pulls/42/comments?per_page=100"]);
+      return { stdout: JSON.stringify([{ path: "src/a.ts", line: 1, body: "hi" }]), stderr: "" };
+    };
+    const result = await fetchExistingPrReviewComments("/tmp/repo", TARGET, runner);
+    expect(result.comments).toHaveLength(1);
+  });
+
+  test("postPrReviewComments posts review payload via gh api", async () => {
+    const calls: Array<{ args: string[]; stdin?: string }> = [];
+    const runner: GhCommandRunner = async (args, options) => {
+      calls.push({ args, stdin: options.stdin });
+      if (args[0] === "api" && args[1]?.includes("/comments")) {
+        return { stdout: "[]", stderr: "" };
+      }
+      return { stdout: "{}", stderr: "" };
+    };
+    const report = [
+      "3. **Findings**",
+      "1. issue (blocking): Bug here",
+      "   `src/app.ts:L10` · bug · confidence 95",
+      "",
+      "   Fix this.",
+    ].join("\n");
+
+    const result = await postPrReviewComments({
+      repoRoot: "/tmp/repo",
+      target: TARGET,
+      headSha: HEAD_SHA,
+      reportText: report,
+      runner,
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      kind: "review",
+      postedCount: 1,
+      skippedDuplicates: 0,
+      skippedUnlocated: 0,
+      message: "Posted 1 inline comment to PR #42.",
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.args).toEqual([
+      "api",
+      "repos/acme/widgets/pulls/42/reviews",
+      "--method",
+      "POST",
+      "--input",
+      "-",
+    ]);
+    const sent = JSON.parse(calls[1]!.stdin!);
+    expect(sent.commit_id).toBe(HEAD_SHA);
+    expect(sent.event).toBe("COMMENT");
+    expect(sent.comments).toHaveLength(1);
+  });
+
+  test("postPrReviewComments posts clean comment via gh pr comment", async () => {
+    const calls: string[][] = [];
+    const runner: GhCommandRunner = async (args) => {
+      calls.push(args);
+      if (args[0] === "api") return { stdout: "[]", stderr: "" };
+      return { stdout: "", stderr: "" };
+    };
+    const report = ["3. **Findings**", CLEAN_PR_REVIEW_COMMENT].join("\n");
+    const result = await postPrReviewComments({
+      repoRoot: "/tmp/repo",
+      target: TARGET,
+      headSha: HEAD_SHA,
+      reportText: report,
+      runner,
+    });
+    expect(result).toEqual({
+      ok: true,
+      kind: "clean",
+      message: "Posted clean review summary comment to PR #42.",
+    });
+    expect(calls[1]).toEqual(["pr", "comment", "42", "--body", CLEAN_PR_REVIEW_COMMENT]);
+  });
+});

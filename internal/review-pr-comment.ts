@@ -1,0 +1,445 @@
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import {
+  extractPublishedReviewFindingsSection,
+  PUBLISHED_FINDINGS_ENTRY_PATTERN,
+  publishedReviewFindingsCount,
+  splitReviewEntryBlocks,
+} from "./review-report-parse.js";
+import { prFailureReason } from "./review-scope.js";
+
+const execFileAsync = promisify(execFile);
+
+export const CLEAN_PR_REVIEW_COMMENT = "No issues found. Checked for bugs and AGENTS.md compliance.";
+const GH_API_TIMEOUT_MS = 15_000;
+
+export interface PrRepoTarget {
+  owner: string;
+  repo: string;
+  prNumber: number;
+}
+
+export interface ParsedPrFinding {
+  header: string;
+  path: string;
+  startLine: number;
+  endLine: number;
+  body: string;
+}
+
+export interface GitHubReviewInlineComment {
+  path: string;
+  line: number;
+  side: "RIGHT";
+  start_line?: number;
+  start_side?: "RIGHT";
+  body: string;
+}
+
+export interface GitHubPrReviewPayload {
+  commit_id: string;
+  event: "COMMENT";
+  body: string;
+  comments: GitHubReviewInlineComment[];
+}
+
+export interface ExistingPrReviewComment {
+  path?: string;
+  line?: number | null;
+  original_line?: number | null;
+  body?: string;
+}
+
+export type BuiltPrReview =
+  | { kind: "clean"; body: string }
+  | { kind: "empty"; skippedDuplicates: number; skippedUnlocated: number }
+  | { kind: "review"; payload: GitHubPrReviewPayload; skippedDuplicates: number; skippedUnlocated: number };
+
+export type GhCommandRunner = (
+  args: string[],
+  options: { cwd: string; stdin?: string; timeoutMs: number },
+) => Promise<{ stdout: string; stderr: string }>;
+
+export type PostPrReviewResult =
+  | { ok: true; kind: "clean"; message: string }
+  | { ok: true; kind: "empty"; skippedDuplicates: number; skippedUnlocated: number; message: string }
+  | { ok: true; kind: "review"; postedCount: number; skippedDuplicates: number; skippedUnlocated: number; message: string }
+  | { ok: false; error: string };
+
+const LOCATION_PATTERN = /`([^`\n:]+?):L?(\d+)(?:-L?(\d+))?`/;
+
+function normalizeRepoPath(rawPath: string): string {
+  return rawPath.trim().replace(/^\.\/+/, "").replace(/^\/+/, "");
+}
+
+function dedentLines(lines: string[]): string {
+  const nonEmpty = lines.filter((line) => line.trim().length > 0);
+  if (nonEmpty.length === 0) return "";
+  const minIndent = Math.min(
+    ...nonEmpty.map((line) => {
+      const match = /^([ \t]*)/.exec(line);
+      return match ? match[1]!.length : 0;
+    }),
+  );
+  return lines.map((line) => line.slice(minIndent)).join("\n").trim();
+}
+
+function cleanFindingHeader(firstLine: string): string {
+  return firstLine
+    .trim()
+    .replace(/^(?:\*\*|__)?(?:\d+\.[ \t]+|[-*•][ \t]+)(?:\*\*|__)?/, "")
+    .replace(/^\*\*|\*\*$/g, "")
+    .trim();
+}
+
+export function parsePrFindingsFromReport(reportText: string): { findings: ParsedPrFinding[]; skippedUnlocated: number } {
+  const section = extractPublishedReviewFindingsSection(reportText);
+  if (!section) return { findings: [], skippedUnlocated: 0 };
+
+  const blocks = splitReviewEntryBlocks(section, PUBLISHED_FINDINGS_ENTRY_PATTERN);
+  const findings: ParsedPrFinding[] = [];
+  let skippedUnlocated = 0;
+
+  for (const block of blocks) {
+    const lines = block.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd().split(/\r?\n/);
+    if (lines.length === 0) continue;
+    const header = cleanFindingHeader(lines[0]!);
+    if (!header) continue;
+
+    let locationLineIndex = -1;
+    let locationMatch: RegExpExecArray | null = null;
+    for (let i = 0; i < lines.length; i++) {
+      const match = LOCATION_PATTERN.exec(lines[i]!);
+      if (match) {
+        locationLineIndex = i;
+        locationMatch = match;
+        break;
+      }
+    }
+
+    if (!locationMatch) {
+      skippedUnlocated++;
+      continue;
+    }
+
+    const path = normalizeRepoPath(locationMatch[1]!);
+    const startLine = Number(locationMatch[2]!);
+    const endLine = locationMatch[3] ? Number(locationMatch[3]) : startLine;
+    if (!path || !Number.isInteger(startLine) || startLine < 1 || !Number.isInteger(endLine) || endLine < startLine) {
+      skippedUnlocated++;
+      continue;
+    }
+
+    const bodyLines = lines.slice(locationLineIndex + 1);
+    const body = dedentLines(bodyLines);
+    findings.push({ header, path, startLine, endLine, body });
+  }
+
+  return { findings, skippedUnlocated };
+}
+
+export function formatBlobPermalink(
+  target: PrRepoTarget,
+  headSha: string,
+  path: string,
+  startLine: number,
+  endLine: number,
+): string {
+  const encodedPath = path
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  const anchor = endLine > startLine ? `L${startLine}-L${endLine}` : `L${startLine}`;
+  return `https://github.com/${target.owner}/${target.repo}/blob/${headSha}/${encodedPath}#${anchor}`;
+}
+
+function normalizeDedupeKey(text: string): string {
+  return text.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function isDuplicateComment(
+  finding: ParsedPrFinding,
+  existingComments: readonly ExistingPrReviewComment[],
+): boolean {
+  const normalizedHeader = normalizeDedupeKey(finding.header);
+  for (const existing of existingComments) {
+    if (!existing.path || normalizeRepoPath(existing.path) !== finding.path) continue;
+    const existingLine = existing.line ?? existing.original_line;
+    if (existingLine !== finding.endLine) continue;
+    const existingBody = typeof existing.body === "string" ? normalizeDedupeKey(existing.body) : "";
+    if (existingBody.includes(normalizedHeader)) return true;
+  }
+  return false;
+}
+
+export function buildPrReviewPayload(options: {
+  reportText: string;
+  headSha: string;
+  target: PrRepoTarget;
+  existingComments?: readonly ExistingPrReviewComment[];
+}): BuiltPrReview {
+  const { reportText, headSha, target, existingComments = [] } = options;
+  const count = publishedReviewFindingsCount(reportText);
+  if (count === 0) {
+    return { kind: "clean", body: CLEAN_PR_REVIEW_COMMENT };
+  }
+
+  const { findings, skippedUnlocated } = parsePrFindingsFromReport(reportText);
+  const comments: GitHubReviewInlineComment[] = [];
+  const seenKeys = new Set<string>();
+  let skippedDuplicates = 0;
+
+  for (const finding of findings) {
+    const batchKey = `${finding.path}:${finding.endLine}:${normalizeDedupeKey(finding.header)}`;
+    if (seenKeys.has(batchKey) || isDuplicateComment(finding, existingComments)) {
+      skippedDuplicates++;
+      continue;
+    }
+    seenKeys.add(batchKey);
+
+    const permalink = formatBlobPermalink(target, headSha, finding.path, finding.startLine, finding.endLine);
+    const rangeLabel = finding.endLine > finding.startLine
+      ? `${finding.path}:L${finding.startLine}-L${finding.endLine}`
+      : `${finding.path}:L${finding.startLine}`;
+    const headerBlock = `**${finding.header}**\n[${rangeLabel}](${permalink})`;
+    const commentBody = finding.body ? `${headerBlock}\n\n${finding.body}` : headerBlock;
+
+    const inlineComment: GitHubReviewInlineComment = {
+      path: finding.path,
+      line: finding.endLine,
+      side: "RIGHT",
+      body: commentBody,
+    };
+    if (finding.endLine > finding.startLine) {
+      inlineComment.start_line = finding.startLine;
+      inlineComment.start_side = "RIGHT";
+    }
+    comments.push(inlineComment);
+  }
+
+  if (comments.length === 0) {
+    return { kind: "empty", skippedDuplicates, skippedUnlocated };
+  }
+
+  return {
+    kind: "review",
+    payload: {
+      commit_id: headSha,
+      event: "COMMENT",
+      body: `Code review found ${comments.length} ${comments.length === 1 ? "issue" : "issues"}.`,
+      comments,
+    },
+    skippedDuplicates,
+    skippedUnlocated,
+  };
+}
+
+export const defaultGhRunner: GhCommandRunner = async (args, options) => {
+  if (options.stdin === undefined) {
+    const { stdout, stderr } = await execFileAsync("gh", args, {
+      cwd: options.cwd,
+      encoding: "utf8",
+      timeout: options.timeoutMs,
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    return { stdout, stderr };
+  }
+
+  return await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+    const child = spawn("gh", args, { cwd: options.cwd, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGTERM");
+      const err = new Error(`gh timed out after ${options.timeoutMs}ms`) as Error & { killed?: boolean; stderr?: string };
+      err.killed = true;
+      err.stderr = stderr;
+      reject(err);
+    }, options.timeoutMs);
+
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve({ stdout, stderr });
+        return;
+      }
+      const err = new Error(`gh exited with code ${code ?? "null"}`) as Error & {
+        code?: number;
+        signal?: string;
+        stderr?: string;
+      };
+      if (typeof code === "number") err.code = code;
+      if (typeof signal === "string") err.signal = signal;
+      err.stderr = stderr;
+      reject(err);
+    });
+
+    child.stdin.write(options.stdin);
+    child.stdin.end();
+  });
+};
+
+export async function resolvePrRepoTarget(
+  repoRoot: string,
+  prNumber: number,
+  runner: GhCommandRunner = defaultGhRunner,
+): Promise<{ target?: PrRepoTarget; error?: string }> {
+  let stdout: string;
+  try {
+    ({ stdout } = await runner(["repo", "view", "--json", "owner,name"], {
+      cwd: repoRoot,
+      timeoutMs: GH_API_TIMEOUT_MS,
+    }));
+  } catch (error) {
+    return { error: `Failed to resolve GitHub repository via gh: ${prFailureReason(error, undefined, GH_API_TIMEOUT_MS) ?? "unknown error"}` };
+  }
+
+  try {
+    const parsed = JSON.parse(stdout) as { owner?: { login?: unknown }; name?: unknown };
+    const owner = typeof parsed?.owner?.login === "string" ? parsed.owner.login.trim() : "";
+    const repo = typeof parsed?.name === "string" ? parsed.name.trim() : "";
+    if (!owner || !repo) {
+      return { error: "Failed to resolve GitHub repository via gh: missing owner or repo name." };
+    }
+    return { target: { owner, repo, prNumber } };
+  } catch (error) {
+    return { error: `Failed to parse gh repo view output: ${prFailureReason(undefined, error, GH_API_TIMEOUT_MS) ?? "invalid JSON"}` };
+  }
+}
+
+export async function fetchExistingPrReviewComments(
+  repoRoot: string,
+  target: PrRepoTarget,
+  runner: GhCommandRunner = defaultGhRunner,
+): Promise<{ comments?: ExistingPrReviewComment[]; error?: string }> {
+  let stdout: string;
+  try {
+    ({ stdout } = await runner(
+      ["api", `repos/${target.owner}/${target.repo}/pulls/${target.prNumber}/comments?per_page=100`],
+      { cwd: repoRoot, timeoutMs: GH_API_TIMEOUT_MS },
+    ));
+  } catch (error) {
+    return {
+      error: `Failed to fetch existing PR #${target.prNumber} comments: ${prFailureReason(error, undefined, GH_API_TIMEOUT_MS) ?? "unknown error"}`,
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(stdout);
+    if (!Array.isArray(parsed)) {
+      return { error: `Failed to parse existing PR #${target.prNumber} comments: expected JSON array.` };
+    }
+    return { comments: parsed as ExistingPrReviewComment[] };
+  } catch (error) {
+    return {
+      error: `Failed to parse existing PR #${target.prNumber} comments: ${prFailureReason(undefined, error, GH_API_TIMEOUT_MS) ?? "invalid JSON"}`,
+    };
+  }
+}
+
+export async function postPrReviewComments(options: {
+  repoRoot: string;
+  target: PrRepoTarget;
+  headSha: string;
+  reportText: string;
+  existingComments?: readonly ExistingPrReviewComment[];
+  runner?: GhCommandRunner;
+}): Promise<PostPrReviewResult> {
+  const runner = options.runner ?? defaultGhRunner;
+  let existingComments = options.existingComments;
+  if (existingComments === undefined) {
+    const fetched = await fetchExistingPrReviewComments(options.repoRoot, options.target, runner);
+    if (fetched.error) {
+      return { ok: false, error: fetched.error };
+    }
+    existingComments = fetched.comments ?? [];
+  }
+
+  const built = buildPrReviewPayload({
+    reportText: options.reportText,
+    headSha: options.headSha,
+    target: options.target,
+    existingComments,
+  });
+
+  if (built.kind === "clean") {
+    try {
+      await runner(["pr", "comment", String(options.target.prNumber), "--body", built.body], {
+        cwd: options.repoRoot,
+        timeoutMs: GH_API_TIMEOUT_MS,
+      });
+    } catch (error) {
+      return {
+        ok: false,
+        error: `Failed to post clean review comment to PR #${options.target.prNumber}: ${prFailureReason(error, undefined, GH_API_TIMEOUT_MS) ?? "unknown error"}`,
+      };
+    }
+    return {
+      ok: true,
+      kind: "clean",
+      message: `Posted clean review summary comment to PR #${options.target.prNumber}.`,
+    };
+  }
+
+  if (built.kind === "empty") {
+    return {
+      ok: true,
+      kind: "empty",
+      skippedDuplicates: built.skippedDuplicates,
+      skippedUnlocated: built.skippedUnlocated,
+      message: `No new inline comments to post to PR #${options.target.prNumber} (${built.skippedDuplicates} duplicate, ${built.skippedUnlocated} without file/line).`,
+    };
+  }
+
+  try {
+    await runner(
+      [
+        "api",
+        `repos/${options.target.owner}/${options.target.repo}/pulls/${options.target.prNumber}/reviews`,
+        "--method",
+        "POST",
+        "--input",
+        "-",
+      ],
+      {
+        cwd: options.repoRoot,
+        stdin: JSON.stringify(built.payload),
+        timeoutMs: GH_API_TIMEOUT_MS,
+      },
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      error: `Failed to post PR #${options.target.prNumber} review: ${prFailureReason(error, undefined, GH_API_TIMEOUT_MS) ?? "unknown error"}`,
+    };
+  }
+
+  const postedCount = built.payload.comments.length;
+  return {
+    ok: true,
+    kind: "review",
+    postedCount,
+    skippedDuplicates: built.skippedDuplicates,
+    skippedUnlocated: built.skippedUnlocated,
+    message: `Posted ${postedCount} inline ${postedCount === 1 ? "comment" : "comments"} to PR #${options.target.prNumber}.`,
+  };
+}
