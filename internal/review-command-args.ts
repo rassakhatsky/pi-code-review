@@ -222,6 +222,12 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       message: "/code-review --loop cannot be combined with --config; run it alone to show the current configuration and re-run setup.",
     };
   }
+  if (loopReview && commentReview) {
+    return {
+      kind: "error",
+      message: "/code-review --loop cannot be combined with --comment; --comment posts once for a single settled review, while --loop fixes and re-reviews across rounds.",
+    };
+  }
   if (loopReview && noAutoFix) {
     return {
       kind: "error",

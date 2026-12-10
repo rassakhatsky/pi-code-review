@@ -204,6 +204,10 @@ describe("review command args", () => {
     const withFixAndPr = parseReviewCommandArgs("--fix --pr 42 --comment");
     expect(withFixAndPr.kind).toBe("error");
     if (withFixAndPr.kind === "error") expect(withFixAndPr.message).toContain("--fix");
+
+    const withLoop = parseReviewCommandArgs("--loop --pr 42 --comment");
+    expect(withLoop.kind).toBe("error");
+    if (withLoop.kind === "error") expect(withLoop.message).toContain("--loop");
   });
 
   test("keeps the help table in sync with the accepted flags", () => {
