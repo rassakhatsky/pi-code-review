@@ -1097,7 +1097,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, mode, agent } = parsed;
+        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, mode, agents } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1235,7 +1235,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
         {
           const setupTiers: readonly ReviewAgentTier[] = mode === "single"
-            ? [REVIEW_AGENT_SPECS.find((spec) => spec.name === agent)?.tier ?? "reviewer"]
+            ? [REVIEW_AGENT_SPECS.find((spec) => spec.name === agents?.[0])?.tier ?? "reviewer"]
             : ["reviewer", "light"];
           const setupResult = await ensureReviewModelSetup(ctx, setupRepoRoot, setupTiers, setupThinking);
           if (setupResult === "save-error") {
@@ -1246,7 +1246,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         try {
           // Reuse the setup branch so scope resolution skips its own
           // `git branch --show-current` spawn on the hot path.
-          preparedReview = await prepareReview(ctx, mode, agent, fullReview, prNumber, setupBranch);
+          preparedReview = await prepareReview(ctx, mode, agents?.[0], fullReview, prNumber, setupBranch);
         } catch (error) {
           lifecycle.reviewScopeGuardActive = false;
           lifecycle.activeReviewScope = undefined;
