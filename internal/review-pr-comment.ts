@@ -345,34 +345,74 @@ export async function resolvePrRepoTarget(
   }
 }
 
+const GH_COMMENTS_PAGE_SIZE = 100;
+
+async function fetchPaginatedGhComments(
+  repoRoot: string,
+  endpoint: string,
+  runner: GhCommandRunner,
+): Promise<{ comments?: ExistingPrReviewComment[]; error?: string }> {
+  const comments: ExistingPrReviewComment[] = [];
+  for (let page = 1; ; page++) {
+    let stdout: string;
+    try {
+      ({ stdout } = await runner(
+        ["api", `${endpoint}?per_page=${GH_COMMENTS_PAGE_SIZE}&page=${page}`],
+        { cwd: repoRoot, timeoutMs: GH_API_TIMEOUT_MS },
+      ));
+    } catch (error) {
+      return {
+        error: `Failed to fetch existing PR comments from ${endpoint}: ${prFailureReason(error, undefined, GH_API_TIMEOUT_MS) ?? "unknown error"}`,
+      };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(stdout);
+    } catch (error) {
+      return {
+        error: `Failed to parse existing PR comments from ${endpoint}: ${prFailureReason(undefined, error, GH_API_TIMEOUT_MS) ?? "invalid JSON"}`,
+      };
+    }
+    if (!Array.isArray(parsed)) {
+      return { error: `Failed to parse existing PR comments from ${endpoint}: expected JSON array.` };
+    }
+    comments.push(...(parsed as ExistingPrReviewComment[]));
+    if (parsed.length < GH_COMMENTS_PAGE_SIZE) return { comments };
+  }
+}
+
 export async function fetchExistingPrReviewComments(
   repoRoot: string,
   target: PrRepoTarget,
   runner: GhCommandRunner = defaultGhRunner,
 ): Promise<{ comments?: ExistingPrReviewComment[]; error?: string }> {
-  let stdout: string;
-  try {
-    ({ stdout } = await runner(
-      ["api", `repos/${target.owner}/${target.repo}/pulls/${target.prNumber}/comments?per_page=100`],
-      { cwd: repoRoot, timeoutMs: GH_API_TIMEOUT_MS },
-    ));
-  } catch (error) {
-    return {
-      error: `Failed to fetch existing PR #${target.prNumber} comments: ${prFailureReason(error, undefined, GH_API_TIMEOUT_MS) ?? "unknown error"}`,
-    };
+  const fetched = await fetchPaginatedGhComments(
+    repoRoot,
+    `repos/${target.owner}/${target.repo}/pulls/${target.prNumber}/comments`,
+    runner,
+  );
+  if (fetched.error) {
+    return { error: fetched.error.replace("existing PR comments from", `existing PR #${target.prNumber} comments from`) };
   }
+  return fetched;
+}
 
-  try {
-    const parsed = JSON.parse(stdout);
-    if (!Array.isArray(parsed)) {
-      return { error: `Failed to parse existing PR #${target.prNumber} comments: expected JSON array.` };
-    }
-    return { comments: parsed as ExistingPrReviewComment[] };
-  } catch (error) {
-    return {
-      error: `Failed to parse existing PR #${target.prNumber} comments: ${prFailureReason(undefined, error, GH_API_TIMEOUT_MS) ?? "invalid JSON"}`,
-    };
-  }
+async function hasExistingCleanPrComment(
+  repoRoot: string,
+  target: PrRepoTarget,
+  runner: GhCommandRunner,
+): Promise<{ duplicate?: boolean; error?: string }> {
+  // Clean summaries post as ordinary issue comments, not review comments.
+  const fetched = await fetchPaginatedGhComments(
+    repoRoot,
+    `repos/${target.owner}/${target.repo}/issues/${target.prNumber}/comments`,
+    runner,
+  );
+  if (fetched.error) return { error: fetched.error };
+  const duplicate = (fetched.comments ?? []).some(
+    (comment) => typeof comment.body === "string" && comment.body.trim() === CLEAN_PR_REVIEW_COMMENT,
+  );
+  return { duplicate };
 }
 
 export async function postPrReviewComments(options: {
@@ -384,8 +424,25 @@ export async function postPrReviewComments(options: {
   runner?: GhCommandRunner;
 }): Promise<PostPrReviewResult> {
   const runner = options.runner ?? defaultGhRunner;
+  const findingsCount = publishedReviewFindingsCount(options.reportText);
+  // Clean verdicts need no review-comment dedupe fetch; check prior clean
+  // summaries instead so a rerun does not repost the identical comment.
+  if (findingsCount === 0) {
+    const cleanCheck = await hasExistingCleanPrComment(options.repoRoot, options.target, runner);
+    if (cleanCheck.error) {
+      return { ok: false, error: cleanCheck.error };
+    }
+    if (cleanCheck.duplicate === true) {
+      return {
+        ok: true,
+        kind: "clean",
+        message: `Clean review summary already posted to PR #${options.target.prNumber}; skipped duplicate.`,
+      };
+    }
+  }
+
   let existingComments = options.existingComments;
-  if (existingComments === undefined) {
+  if (existingComments === undefined && findingsCount !== 0) {
     const fetched = await fetchExistingPrReviewComments(options.repoRoot, options.target, runner);
     if (fetched.error) {
       return { ok: false, error: fetched.error };
@@ -397,7 +454,7 @@ export async function postPrReviewComments(options: {
     reportText: options.reportText,
     headSha: options.headSha,
     target: options.target,
-    existingComments,
+    existingComments: existingComments ?? [],
   });
 
   if (built.kind === "clean") {

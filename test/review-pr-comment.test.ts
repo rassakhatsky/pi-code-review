@@ -188,12 +188,23 @@ describe("gh wrapper functions", () => {
   });
 
   test("fetchExistingPrReviewComments parses array response", async () => {
+    const requested: string[] = [];
     const runner: GhCommandRunner = async (args) => {
-      expect(args).toEqual(["api", "repos/acme/widgets/pulls/42/comments?per_page=100"]);
-      return { stdout: JSON.stringify([{ path: "src/a.ts", line: 1, body: "hi" }]), stderr: "" };
+      requested.push(args[1]!);
+      if (args[1]?.includes("page=2")) {
+        return { stdout: JSON.stringify([{ path: "src/b.ts", line: 2, body: "second page" }]), stderr: "" };
+      }
+      return {
+        stdout: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ path: "src/a.ts", line: i + 1, body: "hi" }))),
+        stderr: "",
+      };
     };
     const result = await fetchExistingPrReviewComments("/tmp/repo", TARGET, runner);
-    expect(result.comments).toHaveLength(1);
+    expect(result.comments).toHaveLength(101);
+    expect(requested).toEqual([
+      "repos/acme/widgets/pulls/42/comments?per_page=100&page=1",
+      "repos/acme/widgets/pulls/42/comments?per_page=100&page=2",
+    ]);
   });
 
   test("postPrReviewComments posts review payload via gh api", async () => {
@@ -268,12 +279,12 @@ describe("gh wrapper functions", () => {
       const startedAt = Date.now();
       let timeoutError: Error | undefined;
       try {
-        await defaultGhRunner(["api", "x"], { cwd: binDir, stdin: "{}", timeoutMs: 300 });
+        await defaultGhRunner(["api", "x"], { cwd: binDir, stdin: "{}", timeoutMs: 1_500 });
       } catch (error) {
         timeoutError = error as Error;
       }
       expect(timeoutError?.message).toContain("timed out");
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(500);
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_650);
 
       // gh exits at once while a large payload is written: EPIPE on stdin
       // rejects instead of throwing uncaught.
@@ -292,9 +303,12 @@ describe("gh wrapper functions", () => {
 
   test("postPrReviewComments posts clean comment via gh pr comment", async () => {
     const calls: string[][] = [];
+    let alreadyPosted = false;
     const runner: GhCommandRunner = async (args) => {
       calls.push(args);
-      if (args[0] === "api") return { stdout: "[]", stderr: "" };
+      if (args[0] === "api") {
+        return { stdout: alreadyPosted ? JSON.stringify([{ body: CLEAN_PR_REVIEW_COMMENT }]) : "[]", stderr: "" };
+      }
       return { stdout: "", stderr: "" };
     };
     const report = ["3. **Findings**", CLEAN_PR_REVIEW_COMMENT].join("\n");
@@ -311,5 +325,19 @@ describe("gh wrapper functions", () => {
       message: "Posted clean review summary comment to PR #42.",
     });
     expect(calls[1]).toEqual(["pr", "comment", "42", "--body", CLEAN_PR_REVIEW_COMMENT]);
+
+    // A rerun finds the prior clean summary and posts nothing new.
+    alreadyPosted = true;
+    const callCount = calls.length;
+    const duplicate = await postPrReviewComments({
+      repoRoot: "/tmp/repo",
+      target: TARGET,
+      headSha: HEAD_SHA,
+      reportText: report,
+      runner,
+    });
+    expect(duplicate.ok).toBe(true);
+    if (duplicate.ok && duplicate.kind === "clean") expect(duplicate.message).toContain("already posted");
+    expect(calls.slice(callCount).some((args) => args[0] === "pr")).toBe(false);
   });
 });

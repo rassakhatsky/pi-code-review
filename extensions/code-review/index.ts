@@ -1050,16 +1050,25 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           if (!resolved.target) {
             ctx.ui.notify(resolved.error ?? `Unable to resolve GitHub repository for PR #${commentPrNumber}.`, "error");
           } else {
-            const fetched = await fetchExistingPrReviewComments(commentRepoRoot, resolved.target);
-            if (fetched.error) {
+            // Clean verdicts skip the review-comment fetch entirely; inline
+            // posting refetches after the confirm below (no stale snapshot).
+            const peeked = buildPrReviewPayload({
+              reportText,
+              headSha: commentHeadSha,
+              target: resolved.target,
+              existingComments: [],
+            });
+            const fetched = peeked.kind === "clean"
+              ? undefined
+              : await fetchExistingPrReviewComments(commentRepoRoot, resolved.target);
+            if (fetched?.error) {
               ctx.ui.notify(fetched.error, "error");
             } else {
-              const existingComments = fetched.comments ?? [];
-              const built = buildPrReviewPayload({
+              const built = fetched === undefined ? peeked : buildPrReviewPayload({
                 reportText,
                 headSha: commentHeadSha,
                 target: resolved.target,
-                existingComments,
+                existingComments: fetched.comments ?? [],
               });
               if (built.kind === "empty") {
                 ctx.ui.notify(
@@ -1084,7 +1093,6 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
                     target: resolved.target,
                     headSha: commentHeadSha,
                     reportText,
-                    existingComments,
                   });
                   ctx.ui.notify(posted.ok ? posted.message : posted.error, posted.ok ? "info" : "error");
                 }
