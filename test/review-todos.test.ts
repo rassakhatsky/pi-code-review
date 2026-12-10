@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Value } from "typebox/value";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
+  applyAutoSkippedReviewLenses,
   applyReviewTodoAction,
   completeSuccessfulReviewTodoState,
   correctPublishedReportTodoCount,
@@ -102,6 +103,27 @@ describe("review todo persistence", () => {
     const counted = { ...state, findingsCount: 3 };
 
     expect(restoreReviewTodoState(contextWithState(counted))).toEqual(counted);
+  });
+
+  test("restores auto-skipped lenses and accepts their skipped rows as coverage", () => {
+    const state = applyAutoSkippedReviewLenses(
+      createReviewTodoState("full", undefined, scope, 123),
+      [{ agent: "type-design-analyzer", reason: "docs-only diff" }],
+      124,
+    );
+
+    const restored = restoreReviewTodoState(contextWithState(state));
+    expect(restored).toEqual(state);
+
+    const completed = {
+      ...restored!,
+      items: restored!.items.map((item) => item.id === "type-design-analyzer"
+        ? item
+        : { ...item, status: "completed" as const }),
+    };
+    expect(finalizeReviewTodoState(completed, 456).outcome).toBe("complete");
+    // The same skipped row without the extension marker is still a coverage gap.
+    expect(finalizeReviewTodoState({ ...completed, autoSkippedLenses: undefined }, 456).outcome).toBe("incomplete");
   });
 
   test("matches review intent including the reviewer flag", () => {
