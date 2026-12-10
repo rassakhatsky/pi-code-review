@@ -30,15 +30,11 @@ export { REVIEW_AGENT_SPECS };
 import { pruneStaleReviewAgentDirectories, removeFinishedReviewAgentDirectory } from "../../internal/review-agent-prune.js";
 import {
   applyReviewTodoAction,
-  completeSuccessfulReviewTodoState,
   correctPublishedReportTodoCount,
   createReviewTodoState,
-  finalizeReviewTodoState,
   findPublishedReviewFindingsHeader,
-  recordReviewTodoFailure,
   renderReviewTodo,
   restoreReviewTodoStateResult,
-  reviewFindingsCount,
   reviewIntentMatches,
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
@@ -55,7 +51,6 @@ import {
   expectedReviewReviewerKeys,
   formatReviewSubagentResultFailureDiagnostic,
   mergeReviewSubagentResultFailures,
-  reviewSubagentReceiptDiagnostic,
   reviewSubagentResultFailures,
   validateReviewSubagentFanout,
   NO_REVIEW_FAILURE_REASON,
@@ -90,14 +85,11 @@ import {
 } from "../../internal/review-lifecycle-state.js";
 import {
   asyncFanoutPollMs,
-  asyncFanoutWaitMs,
   collectInvalidAsyncEnvWarnings,
-  findAsyncWorkflowCompletion,
-  hasReviewerFanoutStarted,
-  isReviewerFanoutOutstanding,
-  readAsyncWorkflowResults,
+  createReviewAsyncAdoption,
 } from "../../internal/review-async-adoption.js";
-import { createReviewDispatch, type AsyncFanoutPollAction } from "../../internal/review-dispatch.js";
+import { createReviewDispatch } from "../../internal/review-dispatch.js";
+import { createReviewFinalization } from "../../internal/review-finalization.js";
 import { createReviewTodoPersistence } from "../../internal/review-persistence.js";
 import { createReviewLoopOrchestration, type PreparedReview } from "../../internal/review-loop.js";
 export {
@@ -445,307 +437,23 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     }
   };
 
-  const truncatedDiagnosticFrom = (diagnostics: readonly string[]): string | undefined =>
-    diagnostics.find((diagnostic) => diagnostic.startsWith(REVIEW_DIFF_TRUNCATED_SIGNAL));
-
-  const reviewCoverageDiagnostics = () => {
-    const incomplete = getReviewDiffIncompleteFiles();
-    const truncatedDiagnostic = formatReviewDiffTruncatedDiagnostic(incomplete);
-    const diagnostics = [
-      truncatedDiagnostic,
-      lifecycle.reviewUnsupportedAsyncDiagnostic,
-      lifecycle.reviewToolFailureDiagnostic,
-      lifecycle.reviewSubagentResultDiagnostic,
-      !lifecycle.reviewValidatedForegroundFanout ? lifecycle.reviewConcurrentSubagentDiagnostic : undefined,
-    ].filter((diagnostic): diagnostic is string => typeof diagnostic === "string" && diagnostic.length > 0);
-    if (!lifecycle.reviewValidatedForegroundFanout && diagnostics.length === 0) {
-      diagnostics.push("No validated foreground reviewer fan-out result; use the documented fallback.");
-    }
-    return [...new Set(diagnostics)];
-  };
-
-  const applyReviewCoverageFailures = (
-    state: ReviewTodoState,
-    diagnostics: readonly string[],
-  ): ReviewTodoState => {
-    let nextState = state;
-    const expectedReviewerKeys = new Set(expectedReviewReviewerKeys(state));
-    const unmappedFailureKeys: string[] = [];
-    for (const failedResult of lifecycle.reviewFailedSubagentResults) {
-      const reviewerId = typeof failedResult.key === "string" ? failedResult.key : undefined;
-      if (!reviewerId || !expectedReviewerKeys.has(reviewerId)) {
-        unmappedFailureKeys.push(reviewerId ?? "(missing reviewer key)");
-        continue;
-      }
-      const reason = reviewSubagentReceiptDiagnostic(failedResult)
-        ?? NO_REVIEW_FAILURE_REASON;
-      nextState = recordReviewTodoFailure(
-        nextState,
-        reviewerId,
-        `Reviewer pass failed: ${reason}`,
-      ).state;
-    }
-
-    // A result without a validated workflow envelope is an aggregate coverage
-    // problem, not evidence that every reviewer failed. This branch records only
-    // the aggregate diagnostic on the validation row; mapped failed receipts are
-    // handled above and may block their individual reviewer rows, while other
-    // reviewer rows remain untouched. The unmapped-receipt note folds into the
-    // same single validate write: a second validate write would be discarded
-    // by recordReviewTodoFailure once the row is blocked, silently dropping
-    // the truncated-coverage signal and letting --fix proceed on a partial
-    // report. Truncated coverage sorts first so the 500-char detail cap
-    // cannot amputate the fail-closed signal.
-    if (!lifecycle.reviewValidatedForegroundFanout && lifecycle.reviewTurnActive) {
-      const aggregateDiagnostics = [
-        truncatedDiagnosticFrom(diagnostics),
-        ...diagnostics.filter((diagnostic) => diagnostic !== truncatedDiagnosticFrom(diagnostics)),
-        ...(unmappedFailureKeys.length > 0
-          ? [`Reviewer coverage failed for unmapped receipt(s): ${unmappedFailureKeys.join(", ")}.`]
-          : []),
-      ].filter((diagnostic): diagnostic is string => typeof diagnostic === "string" && diagnostic.length > 0);
-      if (aggregateDiagnostics.length > 0) {
-        nextState = recordReviewTodoFailure(
-          nextState,
-          "validate",
-          `Reviewer coverage incomplete: ${aggregateDiagnostics.join("; ")}`,
-        ).state;
-      }
-    }
-
-    // Partial review_diff coverage is fail-closed even when the fanout
-    // validated: a truncated tail means the tail was never reviewed, so a
-    // complete outcome would misreport blind-spot coverage and let the
-    // unchanged-diff skip and --fix treat it as fully reviewed. Gate on the
-    // coverage signal itself; the diagnostic string is display-only.
-    if (lifecycle.reviewValidatedForegroundFanout && lifecycle.reviewTurnActive && getReviewDiffIncompleteFiles().length > 0) {
-      const truncatedDiagnostic = truncatedDiagnosticFrom(diagnostics)
-        ?? formatReviewDiffTruncatedDiagnostic(getReviewDiffIncompleteFiles());
-      if (truncatedDiagnostic !== undefined) {
-        nextState = recordReviewTodoFailure(
-          nextState,
-          "validate",
-          `Reviewer coverage incomplete: ${truncatedDiagnostic}`,
-        ).state;
-      }
-    }
-
-    return nextState;
-  };
-
-  const markReviewIncomplete = (state: ReviewTodoState, diagnostic: string) => {
-    const failedReviewerState = applyReviewCoverageFailures(state, reviewCoverageDiagnostics());
-
-    // This path is reserved for terminal parent-turn failures. Coverage-only
-    // failures are handled by finishReviewTodo without a terminal diagnostic,
-    // so a published report can survive with an incomplete reviewer row.
-    const reportItem = failedReviewerState.items.find((item) =>
-      item.id === "report"
-      && item.status !== "blocked",
-    );
-    const result = reportItem
-      ? recordReviewTodoFailure(failedReviewerState, reportItem.id, diagnostic)
-      : { state: failedReviewerState, changed: false };
-    return finalizeReviewTodoState(result.state);
-  };
-
-  const interruptReviewDiagnostic = (base: string) => {
-    // Interrupts clear the review turn before finalizing, so the aggregate
-    // coverage write in applyReviewCoverageFailures is skipped. Fold a
-    // truncated tail into the interrupt detail so --fix still refuses
-    // partial-coverage reports via isTruncationIncompleteReview.
-    const truncated = truncatedDiagnosticFrom(reviewCoverageDiagnostics());
-    return truncated === undefined ? base : `${base} ${truncated}`;
-  };
-
-  const finishReviewTodo = (ctx: ExtensionContext, diagnostic?: string) => {
-    if (!lifecycle.reviewTodoState?.active) return true;
-    if (lifecycle.pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return false;
-    if (!lifecycle.reviewTodoState?.active) return true;
-
-    let state = lifecycle.reviewTodoState;
-    if (diagnostic) {
-      state = markReviewIncomplete(state, diagnostic);
-      // Keep the active in-memory state until the terminal append succeeds.
-      updateReviewTodoStateInMemory(ctx, { ...state, active: true, outcome: undefined, completedAt: undefined });
-      ctx.ui.notify(diagnostic, "error");
-    }
-
-    if (!diagnostic) {
-      const coverageDiagnostics = reviewCoverageDiagnostics();
-      const coverageOnly = coverageDiagnostics.length > 0;
-      state = applyReviewCoverageFailures(state, coverageDiagnostics);
-      if (!coverageOnly) state = completeSuccessfulReviewTodoState(state);
-      const reportItem = state.items.find((item) => item.id === "report");
-      if (reportItem && reportItem.status !== "completed") {
-        const reportDiagnostic = coverageDiagnostics.length > 0
-          ? `Review stopped without a published structured report. Reviewer coverage note: ${coverageDiagnostics.join("; ")}`
-          : "Review stopped without a published structured report.";
-        state = recordReviewTodoFailure(
-          state,
-          reportItem.id,
-          reportDiagnostic,
-        ).state;
-      }
-      if (coverageDiagnostics.length > 0) {
-        ctx.ui.notify(`Reviewer coverage note: ${coverageDiagnostics.join("; ")}`, "warning");
-      }
-    }
-    const findingsCount = diagnostic ? undefined : reviewFindingsCount(state);
-    const finalState = diagnostic
-      ? state
-      : {
-        ...finalizeReviewTodoState(state),
-        ...(findingsCount !== undefined ? { findingsCount } : {}),
-      };
-    // Incomplete terminal state ends any active loop; a complete state
-    // preserves it for the agent_settled chain rule (zero findings
-    // disarms there).
-    if (finalState.outcome !== "complete") disarmReviewLoop(lifecycle);
-    const persistence = setReviewTodoState(ctx, finalState, {
-      operation: "the final review state",
-      finalize: true,
-    });
-    if (!persistence.persisted) {
-      const fallbackState = markReviewIncomplete(
-        finalState,
-        `Checklist persistence failed during the final review state: ${persistence.error ?? "unknown error"}`,
-      );
-      // Keep lifecycle.pendingReviewTodoPersistence.state as the intended durable
-      // terminal result, but show a terminal incomplete fallback until it can
-      // be persisted successfully.
-      disarmReviewLoop(lifecycle);
-      updateReviewTodoStateInMemory(ctx, fallbackState);
-      releaseReviewTodo();
-      return false;
-    }
-
-    releaseReviewTodo();
-    return true;
-  };
-
-  const finishReviewAfterTerminalFailure = (ctx: ExtensionContext, explicitDiagnostic?: string) => {
-    if (!lifecycle.reviewTodoState?.active) return;
-    const diagnostics = [
-      lifecycle.reviewAgentEndFailureDiagnostic,
-      ...reviewCoverageDiagnostics(),
-    ].filter((diagnostic): diagnostic is string => typeof diagnostic === "string" && diagnostic.length > 0);
-    const diagnostic = explicitDiagnostic
-      ? explicitDiagnostic.startsWith("Review turn failed:")
-        ? explicitDiagnostic
-        : `Review turn failed: ${explicitDiagnostic}`
-      : diagnostics.length > 0
-        ? `Review turn failed: ${diagnostics.join("; ")}`
-        : "Review turn failed with a terminal agent error.";
-    finishReviewTodo(ctx, diagnostic);
-  };
+  const {
+    markReviewIncomplete,
+    interruptReviewDiagnostic,
+    finishReviewTodo,
+    finishReviewAfterTerminalFailure,
+  } = createReviewFinalization({
+    lifecycle,
+    setReviewTodoState,
+    updateReviewTodoStateInMemory,
+    retryPendingReviewTodoPersistence,
+    releaseReviewTodo,
+  });
 
   // Adopt a detached fan-out whose completion landed in the branch as a
-  // background notify instead of a tool_result. Returns true when usable
-  // results were adopted and the review can continue.
-  const adoptAsyncWorkflowCompletion = (ctx: ExtensionContext): boolean => {
-    const state = lifecycle.reviewTodoState;
-    if (!lifecycle.reviewTurnActive || !state?.active || !state.scope) return false;
-    if (lifecycle.reviewValidatedForegroundFanout) return false;
-    const generation = reviewGenerationForState(state);
-    const runtimeAgents = reviewGenerationRuntimeAgents(generation);
-    if (!generation || !runtimeAgents) return false;
-    const expectedKeys = expectedReviewReviewerKeys(state);
-    if (!isReviewerFanoutOutstanding(state, expectedKeys)) return false;
-    const expectedRuntimeAgents = Object.fromEntries(
-      expectedKeys
-        .map((key) => [key, runtimeAgents[key]] as const)
-        .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0),
-    );
-    if (Object.keys(expectedRuntimeAgents).length !== expectedKeys.length) return false;
-    const completion = findAsyncWorkflowCompletion(ctx.sessionManager.getBranch(), expectedRuntimeAgents);
-    if (!completion) return false;
-    // Keep the first read error per artifact: the downstream failure note
-    // only says "missing or empty", which hides ENOENT vs EACCES vs
-    // transient I/O when debugging a detached delivery.
-    const readErrors: string[] = [];
-    const results = readAsyncWorkflowResults(completion, (path) => {
-      try {
-        return readFileSync(path, "utf8");
-      } catch (error) {
-        readErrors.push(`${path}: ${error instanceof Error ? error.message : String(error)}`);
-        return undefined;
-      }
-    });
-    if (readErrors.length > 0) {
-      ctx.ui.notify(`Background reviewer artifact read failed for ${readErrors.join("; ")}.`, "warning");
-    }
-    const details = { mode: "workflow", results };
-    lifecycle.reviewFailedSubagentResults = mergeReviewSubagentResultFailures(
-      lifecycle.reviewFailedSubagentResults,
-      reviewSubagentResultFailures(details, expectedKeys),
-    );
-    // An adopted result supersedes a transient malformed result from an
-    // earlier attempt. Do not leave the old diagnostic sticky.
-    lifecycle.reviewSubagentResultDiagnostic = formatReviewSubagentResultFailureDiagnostic(details, expectedKeys);
-    // Failed background runs never count as usable: fail closed so the
-    // recorded failure diagnostic and retry path surface instead of
-    // completing on missing evidence.
-    if (!results.every((result) => result.ok)) return false;
-    lifecycle.reviewWorkflowRetryEligible = false;
-    lifecycle.reviewValidatedForegroundFanout = true;
-    lifecycle.reviewConcurrentSubagentDiagnostic = undefined;
-    lifecycle.reviewToolFailureDiagnostic = undefined;
-    lifecycle.reviewUnsupportedAsyncDiagnostic = undefined;
-    ctx.ui.notify("Adopted the background reviewer fan-out result; continuing the review.", "info");
-    return true;
-  };
-
-  // Bounded wait for a detached fan-out: adopt its completion, keep
-  // waiting while started reviewers are still running, or let settlement
-  // proceed (fail-closed with a timeout note) once the budget is spent.
-  // Waiting applies only while no fan-out signal has arrived yet and at
-  // least one reviewer started; untouched rows mean nothing was
-  // dispatched, so settlement keeps its fail-closed behavior. A received
-  // result keeps the existing retry and fail-closed paths untouched.
-  const pollAsyncFanout = (ctx: ExtensionContext): AsyncFanoutPollAction => {
-    const state = lifecycle.reviewTodoState;
-    if (lifecycle.reviewTurnActive && lifecycle.reviewAsyncAwaitingReport) {
-      const startedAt = state?.startedAt ?? Date.now();
-      if (Date.now() - startedAt > asyncFanoutWaitMs()) {
-        const invalidAsyncEnv = collectInvalidAsyncEnvWarnings(process.env);
-        lifecycle.reviewToolFailureDiagnostic =
-          `Background reviewer fan-out was adopted, but no review report was published within ${Math.max(1, Math.round(asyncFanoutWaitMs() / 60000))} minutes; rerun the review.${invalidAsyncEnv.length > 0 ? ` ${invalidAsyncEnv.join(" ")}` : ""}`;
-        return "proceed";
-      }
-      return "waiting";
-    }
-    if (!lifecycle.reviewTurnActive || lifecycle.reviewValidatedForegroundFanout) return "proceed";
-    if (
-      lifecycle.reviewFailedSubagentResults.length > 0
-      || lifecycle.reviewSubagentResultDiagnostic !== undefined
-      || lifecycle.reviewToolFailureDiagnostic !== undefined
-      || lifecycle.reviewConcurrentSubagentDiagnostic !== undefined
-      || lifecycle.reviewUnsupportedAsyncDiagnostic !== undefined
-      || lifecycle.reviewWorkflowRetryEligible
-    ) return "proceed";
-    const expectedKeys = expectedReviewReviewerKeys(state);
-    if (!isReviewerFanoutOutstanding(state, expectedKeys) || !hasReviewerFanoutStarted(state, expectedKeys)) return "proceed";
-    if (adoptAsyncWorkflowCompletion(ctx)) return "adopted";
-    // Adoption may have seen a terminal background completion with failed or
-    // missing outputs and recorded diagnostics above: proceed immediately so a
-    // clean-stop turn records blocked reviewer rows instead of arming a timer
-    // that escalates into a terminal agent failure on the next tick.
-    if (
-      lifecycle.reviewFailedSubagentResults.length > 0
-      || lifecycle.reviewSubagentResultDiagnostic !== undefined
-    ) return "proceed";
-    const startedAt = state?.startedAt ?? Date.now();
-    if (Date.now() - startedAt > asyncFanoutWaitMs()) {
-      // A typo here looks like a hang, so point at it instead of leaving
-      // the generic timeout note as the only clue.
-      const invalidAsyncEnv = collectInvalidAsyncEnvWarnings(process.env);
-      lifecycle.reviewToolFailureDiagnostic =
-        `Background reviewer fan-out did not complete within ${Math.max(1, Math.round(asyncFanoutWaitMs() / 60000))} minutes; rerun the review.${invalidAsyncEnv.length > 0 ? ` ${invalidAsyncEnv.join(" ")}` : ""}`;
-      return "proceed";
-    }
-    return "waiting";
-  };
+  // background notify instead of a tool_result; poll for it within a bounded
+  // wait at settlement.
+  const { pollAsyncFanout } = createReviewAsyncAdoption({ lifecycle });
 
   const restoreReviewSession = (ctx: ExtensionContext) => {
     if (lifecycle.pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return;
