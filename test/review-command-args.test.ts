@@ -254,6 +254,9 @@ describe("getReviewCommandCompletions", () => {
       { value: "--nits --only code-reviewer,silent-failure-hunter ", label: "silent-failure-hunter" },
     ]);
 
+    const afterCommaSpace = getReviewCommandCompletions("--only code-reviewer, ");
+    expect(afterCommaSpace?.map((item) => item.label)).toEqual(afterComma?.map((item) => item.label));
+
     expect(getReviewCommandCompletions("--only nope")).toBeNull();
     expect(getReviewCommandCompletions("--pr ")).toBeNull();
     // Lens values go through the same parser probe as flags.

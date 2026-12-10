@@ -315,7 +315,7 @@ export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] 
   // comma (`--only a,` or `--only a,b`). A completed value followed by a
   // space falls through to flag completion instead.
   const insideOnlyValue = previousToken === "--only"
-    || (previousToken !== undefined && previousToken.endsWith(",") && currentToken.length > 0 && !currentToken.startsWith("--"));
+    || (previousToken !== undefined && previousToken.endsWith(",") && priorTokens.slice(0, -1).includes("--only") && !currentToken.startsWith("--"));
   if (insideOnlyValue) {
     const onlyLead = previousToken === "--only"
       ? lead
