@@ -246,6 +246,18 @@ describe("validation workflow tool_result handling", () => {
     expect(diagnostic).toContain("finding-2: provider unavailable");
     expect(diagnostic).toContain("validate those findings manually");
 
+    // An ok receipt whose output carries no VERDICT is likewise unverified.
+    const proseDetails = workflowDetails(validationFindings.map(({ id }) => (id === "finding-2"
+      ? { key: id, ok: true, state: "completed", output: "looks fine to me" }
+      : { key: id, ok: true, state: "completed", output: "VERDICT: confirmed" })));
+    const prosePatch = await harness.lifecycle.get("tool_result")?.(
+      validationToolResult(validationInput(reviewWorkflowInput(context)), proseDetails),
+      context,
+    );
+    const proseDiagnostic = appendedDiagnostic(prosePatch);
+    expect(proseDiagnostic).toContain("finding-2");
+    expect(proseDiagnostic).toContain("validate those findings manually");
+
     await completeEveryTodo(harness, context);
     await finishReviewTurn(harness, context);
     // Validation gaps stay non-fatal: the parent fills them in manually.

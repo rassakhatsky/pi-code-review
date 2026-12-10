@@ -354,7 +354,7 @@ export function validateReviewValidationWorkflow(
   }
   const unvalidatedIds = findingIds.filter((id) => {
     const receipts = receiptsById.get(id) ?? [];
-    return receipts.length === 0 || receipts.some((receipt) => receipt.ok !== true);
+    return receipts.length === 0 || receipts.some((receipt) => receipt.ok !== true || !validationReceiptHasVerdict(receipt));
   });
   if (unvalidatedIds.length === 0) return { valid: true, diagnostic: "" };
 
@@ -370,6 +370,13 @@ export function validateReviewValidationWorkflow(
     valid: false,
     diagnostic: `Validation workflow returned no verified verdict for ${boundReviewFailureDetail(failureDetail)}; validate those findings manually.`,
   };
+}
+
+function validationReceiptHasVerdict(receipt: ReviewSubagentResult): boolean {
+  // An ok receipt without the required verdict shape never verified the
+  // candidate: empty or prose output must fall back to manual validation.
+  const candidates = [receipt.output, receipt.result, receipt.text];
+  return candidates.some((value) => typeof value === "string" && /\bVERDICT:\s*(confirmed|rejected)\b/i.test(value));
 }
 
 function validationWorkflowFindingIds(inputArgs: Record<string, unknown> | undefined): string[] | undefined {
