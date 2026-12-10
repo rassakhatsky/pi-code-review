@@ -90,7 +90,13 @@ const findings = findingsValue.map((finding, index) => {
     throw new Error(`Invalid validation findings: duplicate finding id '${id}'.`);
   }
   seenFindingIds.add(id);
-  const checklistId = typeof finding.checklistId === "string" ? finding.checklistId.trim() : "";
+  let checklistId = "";
+  if (finding.checklistId !== undefined) {
+    if (typeof finding.checklistId !== "string" || finding.checklistId.trim().length === 0) {
+      throw new Error(`Invalid validation finding '${id}': checklistId must be a non-empty string when provided.`);
+    }
+    checklistId = finding.checklistId.trim();
+  }
   if (
     checklistId.length > 0
     && (typeof runtimeAgents[checklistId] !== "string" || runtimeAgents[checklistId].trim().length === 0)
