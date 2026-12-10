@@ -726,17 +726,21 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     // or arm a primary retry; failures stay non-fatal and only tell the
     // parent to validate the affected candidates by hand.
     if (input.workflow === VALIDATION_WORKFLOW_SCRIPT_PATH) {
-      const validationDiagnostic = event.isError
-        ? `${formatReviewToolFailureDiagnostic(event.content, event.details, "Validation workflow failed")} Validate the affected findings manually.`
-        : validateReviewValidationWorkflow(
+      let validationDiagnostic: string;
+      if (event.isError) {
+        validationDiagnostic = `${formatReviewToolFailureDiagnostic(event.content, event.details, "Validation workflow failed")} Validate the affected findings manually.`;
+      } else {
+        const validation = validateReviewValidationWorkflow(
           input,
           details,
           lifecycle.reviewValidatedForegroundFanout,
           lifecycle.activeReviewScope,
           reviewGenerationRuntimeAgents(reviewGenerationForState(lifecycle.reviewTodoState)),
           VALIDATION_WORKFLOW_SCRIPT_PATH,
-        ).diagnostic;
-      if (!validationDiagnostic) return;
+        );
+        if (validation.valid) return;
+        validationDiagnostic = validation.diagnostic;
+      }
       return {
         content: [...event.content, { type: "text" as const, text: validationDiagnostic }],
       };

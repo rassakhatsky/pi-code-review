@@ -292,7 +292,7 @@ export function validateReviewValidationWorkflow(
   expectedScope: ReviewDiffScope | undefined,
   expectedRuntimeAgents: Readonly<Record<string, string>> | undefined,
   workflowScriptPath: string,
-): { valid: boolean; diagnostic: string } {
+): { valid: true; diagnostic: "" } | { valid: false; diagnostic: string } {
   if (workflowScriptPath === undefined || input.workflow !== workflowScriptPath) {
     return {
       valid: false,
