@@ -1,0 +1,273 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
+
+const validationScript = readFileSync(new URL("../internal/code-review-validation-workflow.js", import.meta.url), "utf8");
+
+type ValidationTask = {
+  key: string;
+  label: string;
+  agent: string;
+  task: string;
+  async: boolean;
+};
+
+type ValidationResult = {
+  key?: string;
+  workflowKey?: string;
+  ok?: boolean;
+  success?: boolean;
+  state?: string;
+  output?: string;
+  error?: string;
+  reason?: string;
+  message?: string;
+  stopped?: boolean;
+  detached?: boolean;
+  exitCode?: number;
+  terminalOutcome?: unknown;
+};
+
+type ValidationRuns = {
+  all: (tasks: ValidationTask[]) => Promise<ValidationResult[]>;
+};
+
+type ValidationFunction = (args: Record<string, unknown>, runs: ValidationRuns) => Promise<unknown>;
+
+const runtimeAgents = {
+  "code-reviewer": "runtime-code-reviewer",
+  "code-simplifier": "runtime-code-simplifier",
+  "comment-analyzer": "runtime-comment-analyzer",
+  "pr-test-analyzer": "runtime-pr-test-analyzer",
+  "silent-failure-hunter": "runtime-silent-failure-hunter",
+  "type-design-analyzer": "runtime-type-design-analyzer",
+  "scale-lean-reviewer": "runtime-scale-lean-reviewer",
+} as const;
+
+function finding(id: string, checklistId?: string) {
+  return {
+    ...(checklistId !== undefined ? { checklistId } : {}),
+    id,
+    title: `Finding ${id}`,
+    location: `src/a.ts:${id.length}`,
+    description: `Candidate ${id} description`,
+    evidence: `Candidate ${id} evidence`,
+  };
+}
+
+const validArgs = {
+  branch: "feature/validation",
+  mergeBase: "merge-base",
+  head: "head-sha",
+  changedFiles: ["src/a.ts"],
+  diffDelivery: "inline",
+  summary: "test summary",
+  runtimeAgents: { ...runtimeAgents },
+  reviewerStates: {
+    failure: [...reviewerConfig.failureStates],
+    success: [...reviewerConfig.successStates],
+  },
+  findings: [finding("f1", "type-design-analyzer"), finding("f2", "silent-failure-hunter")],
+};
+
+function createValidationFunction(): ValidationFunction {
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
+    ...parameters: string[]
+  ) => ValidationFunction;
+  return new AsyncFunction("args", "runs", validationScript);
+}
+
+async function validationError(
+  runValidation: ValidationFunction,
+  args: Record<string, unknown>,
+  runs: ValidationRuns,
+): Promise<unknown> {
+  try {
+    await runValidation(args, runs);
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+}
+
+function successfulRuns(onCall?: (tasks: ValidationTask[], callCount: number) => ValidationResult[] | undefined): {
+  calls: ValidationTask[][];
+  runs: ValidationRuns;
+} {
+  const calls: ValidationTask[][] = [];
+  const runs: ValidationRuns = {
+    all: async (tasks) => {
+      calls.push(tasks);
+      const override = onCall?.(tasks, calls.length);
+      if (override !== undefined) return override;
+      return tasks.map(({ key }) => ({
+        key,
+        ok: true,
+        state: "completed",
+        output: `VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: ${key}`,
+      }));
+    },
+  };
+  return { calls, runs };
+}
+
+describe("parallel per-finding validation workflow", () => {
+  test("keeps the workflow script syntactically valid", () => {
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (body: string) => Function;
+    expect(() => new AsyncFunction(validationScript)).not.toThrow();
+  });
+
+  test("fans out one foreground validation child per finding routed by checklist ID", async () => {
+    const { calls, runs } = successfulRuns();
+    const runValidation = createValidationFunction();
+    const result = await runValidation(validArgs, runs) as Array<Record<string, unknown>>;
+
+    // One parallel call for the whole verdict set, not nested per finding.
+    expect(calls).toHaveLength(1);
+    const tasks = calls[0]!;
+    expect(tasks.map(({ key }) => key)).toEqual(["f1", "f2"]);
+    expect(tasks.map(({ agent }) => agent)).toEqual(["runtime-type-design-analyzer", "runtime-silent-failure-hunter"]);
+    expect(tasks.every(({ async }) => async === false)).toBe(true);
+    expect(tasks.every(({ task }) => task.startsWith("Return findings only."))).toBe(true);
+    expect(tasks.every(({ task }) => task.includes("Branch: feature/validation"))).toBe(true);
+    expect(tasks.every(({ task }) => task.includes("src/a.ts"))).toBe(true);
+    expect(tasks.every(({ task }) => task.includes("Change summary:\ntest summary"))).toBe(true);
+    expect(tasks.every(({ task }) => task.includes("VERDICT: confirmed | rejected"))).toBe(true);
+    expect(tasks.every(({ task }) => task.includes("CONFIDENCE: <integer 0-100>"))).toBe(true);
+    expect(tasks.every(({ task }) => task.includes("LABEL: <label> (<blocking|non-blocking>) or (none) when rejected"))).toBe(true);
+    expect(tasks.every(({ task }) => task.includes("EVIDENCE:"))).toBe(true);
+    // Each child sees only its own candidate.
+    expect(tasks[0]?.task).toContain("ID: f1");
+    expect(tasks[0]?.task).not.toContain("ID: f2");
+    expect(tasks[1]?.task).toContain("ID: f2");
+    expect(tasks[1]?.task).not.toContain("ID: f1");
+    expect(tasks.every(({ task }) => task.includes("Do not search for additional issues"))).toBe(true);
+
+    expect(result).toEqual(["f1", "f2"].map((key) => ({
+      key,
+      ok: true,
+      state: "completed",
+      output: `VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: ${key}`,
+      error: undefined,
+      stopped: undefined,
+      detached: undefined,
+      terminalOutcome: undefined,
+    })));
+  });
+
+  test("falls back to the code-reviewer runtime agent when checklist ID is omitted", async () => {
+    const { calls, runs } = successfulRuns();
+    const runValidation = createValidationFunction();
+    await runValidation({
+      ...validArgs,
+      findings: [finding("f1"), finding("f2", "code-simplifier")],
+    }, runs);
+
+    expect(calls[0]?.map(({ key, agent }) => ({ key, agent }))).toEqual([
+      { key: "f1", agent: "runtime-code-reviewer" },
+      { key: "f2", agent: "runtime-code-simplifier" },
+    ]);
+  });
+
+  test("retries only a failed validation child and preserves successful siblings", async () => {
+    const { calls, runs } = successfulRuns((tasks, callCount) => callCount > 1
+      ? tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `retry:${key}` }))
+      : tasks.map(({ key }) => (key === "f2"
+        ? { key, ok: false, state: "failed", error: "provider unavailable" }
+        : { key, ok: true, state: "completed", output: `first:${key}` })));
+    const runValidation = createValidationFunction();
+    const result = await runValidation(validArgs, runs) as Array<Record<string, unknown>>;
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.map(({ key }) => key)).toEqual(["f2-retry-1"]);
+    expect(result.find((receipt) => receipt.key === "f1")).toMatchObject({ ok: true, output: "first:f1" });
+    expect(result.find((receipt) => receipt.key === "f2")).toMatchObject({ key: "f2", ok: true, output: "retry:f2-retry-1" });
+  });
+
+  test("retains a genuine failed receipt when the retry fan-out also fails", async () => {
+    const { calls, runs } = successfulRuns((tasks, callCount) => callCount > 1
+      ? undefined
+      : tasks.map(({ key }) => (key === "f1"
+        ? { key, ok: false, state: "failed", error: "provider unavailable" }
+        : { key, ok: true, state: "completed", output: "first:f2" })));
+    const failRetry: ValidationRuns = {
+      all: async (tasks) => {
+        if (calls.length > 0) throw new Error("retry unavailable");
+        return runs.all(tasks);
+      },
+    };
+    const runValidation = createValidationFunction();
+    const result = await runValidation(validArgs, failRetry) as Array<Record<string, unknown>>;
+
+    expect(result.find((receipt) => receipt.key === "f1")).toMatchObject({
+      key: "f1",
+      ok: false,
+      state: "failed",
+      error: "provider unavailable",
+    });
+    expect(result.find((receipt) => receipt.key === "f2")).toMatchObject({ key: "f2", ok: true, output: "first:f2" });
+  });
+
+  test("rejects empty or malformed findings", async () => {
+    const runValidation = createValidationFunction();
+    const { calls, runs } = successfulRuns();
+
+    expect(String(await validationError(runValidation, { ...validArgs, findings: [] }, runs)))
+      .toContain("findings must be a non-empty array");
+    expect(String(await validationError(runValidation, { ...validArgs, findings: undefined }, runs)))
+      .toContain("findings must be a non-empty array");
+    expect(String(await validationError(runValidation, {
+      ...validArgs,
+      findings: [{ ...finding("f1"), title: "" }],
+    }, runs))).toContain("title must be a non-empty string");
+    expect(String(await validationError(runValidation, {
+      ...validArgs,
+      findings: [{ ...finding("f1"), description: 42 }],
+    }, runs))).toContain("description must be a non-empty string");
+    expect(String(await validationError(runValidation, {
+      ...validArgs,
+      findings: [finding("f1"), finding("f1")],
+    }, runs))).toContain("duplicate finding id 'f1'");
+    expect(String(await validationError(runValidation, { ...validArgs, findings: "f1" }, runs)))
+      .toContain("findings must be a non-empty array");
+    // Fail fast before spending any child launch on malformed candidates.
+    expect(calls).toHaveLength(0);
+  });
+
+  test("caps the fan-out at twenty candidates", async () => {
+    const runValidation = createValidationFunction();
+    const { calls, runs } = successfulRuns();
+    const many = Array.from({ length: 21 }, (_, index) => finding(`f${index + 1}`));
+    expect(String(await validationError(runValidation, { ...validArgs, findings: many }, runs)))
+      .toContain("at most 20 candidates");
+    expect(calls).toHaveLength(0);
+  });
+
+  test("rejects missing scope strings and unmapped runtime agents", async () => {
+    const runValidation = createValidationFunction();
+    const { calls, runs } = successfulRuns();
+
+    expect(String(await validationError(runValidation, { ...validArgs, branch: "" }, runs)))
+      .toContain("branch must be a non-empty string");
+    expect(String(await validationError(runValidation, { ...validArgs, summary: undefined }, runs)))
+      .toContain("summary must be a non-empty string");
+    expect(String(await validationError(runValidation, { ...validArgs, changedFiles: [] }, runs)))
+      .toContain("changedFiles must be a non-empty array");
+    expect(String(await validationError(runValidation, {
+      ...validArgs,
+      findings: [finding("f1", "type-design-analyzer")],
+      runtimeAgents: { "code-reviewer": "runtime-code-reviewer" },
+    }, runs))).toContain("checklist ID 'type-design-analyzer' has no mapped runtime agent");
+    // A finding without a checklist ID needs the code-reviewer fallback.
+    expect(String(await validationError(runValidation, {
+      ...validArgs,
+      findings: [finding("f1")],
+      runtimeAgents: { "type-design-analyzer": "runtime-type-design-analyzer" },
+    }, runs))).toContain("runtimeAgents['code-reviewer'] is required");
+    expect(String(await validationError(runValidation, {
+      ...validArgs,
+      runtimeAgents: { "code-reviewer": "" },
+    }, runs))).toContain("missing non-empty runtime agent for code-reviewer");
+    expect(calls).toHaveLength(0);
+  });
+});
