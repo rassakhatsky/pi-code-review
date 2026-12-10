@@ -1,0 +1,392 @@
+import { REVIEW_AGENT_NAMES, type ReviewAgentName } from "./review-todos.js";
+
+/** Minimal resolved scope needed to decide whether a lens can apply. */
+export interface ReviewLensApplicabilityScope {
+  readonly changedFiles: readonly string[];
+  /** Inline committed diff; undefined when the diff is too large or truncated. */
+  readonly committedDiff?: string | undefined;
+}
+
+export interface ReviewLensSelectionOptions {
+  /** `--full` bypasses auto-skipping and runs every lens. */
+  readonly full?: boolean;
+}
+
+export interface SkippedReviewLens {
+  readonly agent: ReviewAgentName;
+  readonly reason: string;
+}
+
+export interface ReviewLensSelection {
+  readonly applicable: ReviewAgentName[];
+  readonly skipped: SkippedReviewLens[];
+}
+
+const DOC_EXTENSIONS = new Set([
+  ".adoc",
+  ".asciidoc",
+  ".markdown",
+  ".md",
+  ".mdx",
+  ".rest",
+  ".rst",
+]);
+
+const DOC_FILENAMES = new Set(["license", "licence", "notice"]);
+
+const CONFIG_EXTENSIONS = new Set([
+  ".cfg",
+  ".conf",
+  ".csv",
+  ".env",
+  ".ini",
+  ".json",
+  ".json5",
+  ".jsonc",
+  ".lock",
+  ".properties",
+  ".toml",
+  ".tsv",
+  ".xml",
+  ".yaml",
+  ".yml",
+]);
+
+const CONFIG_FILENAMES = new Set([
+  ".dockerignore",
+  ".editorconfig",
+  ".gitattributes",
+  ".gitignore",
+  ".npmrc",
+  ".nvmrc",
+  ".prettierignore",
+]);
+
+const TYPED_SOURCE_EXTENSIONS = new Set([
+  ".c",
+  ".cc",
+  ".clj",
+  ".cljs",
+  ".cpp",
+  ".cs",
+  ".cts",
+  ".cxx",
+  ".dart",
+  ".erl",
+  ".ex",
+  ".exs",
+  ".fs",
+  ".fsx",
+  ".go",
+  ".h",
+  ".hpp",
+  ".hs",
+  ".java",
+  ".jl",
+  ".kt",
+  ".kts",
+  ".m",
+  ".ml",
+  ".mm",
+  ".mts",
+  ".nim",
+  ".php",
+  ".pl",
+  ".pm",
+  ".py",
+  ".r",
+  ".rb",
+  ".rs",
+  ".scala",
+  ".swift",
+  ".ts",
+  ".tsx",
+  ".zig",
+]);
+
+const OTHER_SOURCE_EXTENSIONS = new Set([
+  ".astro",
+  ".bash",
+  ".cjs",
+  ".css",
+  ".ejs",
+  ".elm",
+  ".fish",
+  ".gql",
+  ".graphql",
+  ".hbs",
+  ".htm",
+  ".html",
+  ".js",
+  ".jsx",
+  ".less",
+  ".lua",
+  ".mjs",
+  ".proto",
+  ".sass",
+  ".scss",
+  ".sh",
+  ".svelte",
+  ".tf",
+  ".vue",
+  ".zsh",
+]);
+
+const SOURCE_EXTENSIONS = new Set([...TYPED_SOURCE_EXTENSIONS, ...OTHER_SOURCE_EXTENSIONS]);
+
+const C_LIKE_COMMENT_EXTENSIONS = new Set([
+  ...TYPED_SOURCE_EXTENSIONS,
+  ".cjs",
+  ".css",
+  ".js",
+  ".jsx",
+  ".less",
+  ".mjs",
+  ".proto",
+  ".sass",
+  ".scss",
+  ".tf",
+]);
+
+const HASH_COMMENT_EXTENSIONS = new Set([
+  ".bash",
+  ".ex",
+  ".exs",
+  ".fish",
+  ".jl",
+  ".pl",
+  ".pm",
+  ".py",
+  ".r",
+  ".rb",
+  ".sh",
+  ".zsh",
+]);
+
+const DASH_COMMENT_EXTENSIONS = new Set([".elm", ".hs", ".lua", ".sql"]);
+
+const SEMICOLON_COMMENT_EXTENSIONS = new Set([".clj", ".cljs", ".el", ".lisp", ".rkt", ".scm"]);
+
+const MARKUP_COMMENT_EXTENSIONS = new Set([
+  ".astro",
+  ".ejs",
+  ".hbs",
+  ".htm",
+  ".html",
+  ".svelte",
+  ".vue",
+]);
+
+const ERROR_HANDLING_PATTERN = /\b(catch|try|err|error|errors|promise|promises|reject|rejected|throw|throws|except|rescue|panic)\b/;
+const TYPE_DEFINITION_PATTERN = /\b(interface|type|struct|enum|trait|protocol|typedef|class)\b/;
+
+interface FileProfile {
+  hasCode: boolean;
+  hasConfig: boolean;
+  hasDocs: boolean;
+  hasSource: boolean;
+  hasTypedSource: boolean;
+  hasUnknown: boolean;
+}
+
+interface AddedLineSignals {
+  comments: boolean;
+  errorHandling: boolean;
+  typeDefinitions: boolean;
+}
+
+function basename(file: string): string {
+  return file.split("/").at(-1) ?? file;
+}
+
+function extensionOf(file: string): string {
+  const base = basename(file);
+  const dot = base.lastIndexOf(".");
+  return dot <= 0 ? "" : base.slice(dot).toLowerCase();
+}
+
+function isTestFile(file: string): boolean {
+  const segments = file.split("/");
+  const base = segments.at(-1) ?? file;
+  if (segments.slice(0, -1).some((segment) => [
+    "__mocks__",
+    "__tests__",
+    "spec",
+    "test",
+    "tests",
+  ].includes(segment.toLowerCase()))) {
+    return true;
+  }
+  return /(?:^|[._-])(?:test|spec)\.[^/]+$/i.test(base);
+}
+
+function classifyFiles(files: readonly string[]): FileProfile {
+  const profile: FileProfile = {
+    hasCode: false,
+    hasConfig: false,
+    hasDocs: false,
+    hasSource: false,
+    hasTypedSource: false,
+    hasUnknown: false,
+  };
+  for (const file of files) {
+    const extension = extensionOf(file);
+    const base = basename(file).toLowerCase();
+    if (isTestFile(file)) {
+      // Tests are code for the general lenses but never typed production
+      // source for type-design.
+      profile.hasCode = true;
+      continue;
+    }
+    if (DOC_EXTENSIONS.has(extension) || DOC_FILENAMES.has(base)) {
+      profile.hasDocs = true;
+      continue;
+    }
+    if (
+      CONFIG_EXTENSIONS.has(extension)
+      || CONFIG_FILENAMES.has(base)
+      || (base.startsWith(".") && !SOURCE_EXTENSIONS.has(extension))
+    ) {
+      profile.hasConfig = true;
+      continue;
+    }
+    if (SOURCE_EXTENSIONS.has(extension)) {
+      profile.hasCode = true;
+      profile.hasSource = true;
+      if (TYPED_SOURCE_EXTENSIONS.has(extension)) profile.hasTypedSource = true;
+      continue;
+    }
+    // Unknown file types stay conservative: any lens that might apply does.
+    profile.hasCode = true;
+    profile.hasSource = true;
+    profile.hasUnknown = true;
+  }
+  return profile;
+}
+
+function diffPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === "/dev/null" || trimmed.length === 0) return "";
+  const unquoted = trimmed.startsWith("\"") && trimmed.endsWith("\"")
+    ? trimmed.slice(1, -1).replace(/\\(.)/g, "$1")
+    : trimmed;
+  return unquoted.startsWith("b/") ? unquoted.slice(2) : unquoted;
+}
+
+function isScannableCodeFile(file: string): boolean {
+  if (isTestFile(file)) return true;
+  const extension = extensionOf(file);
+  return extension.length > 0
+    && SOURCE_EXTENSIONS.has(extension)
+    && !DOC_EXTENSIONS.has(extension)
+    && !CONFIG_EXTENSIONS.has(extension);
+}
+
+function isCommentLine(text: string, file: string): boolean {
+  if (!isScannableCodeFile(file)) return false;
+  const trimmed = text.trimStart();
+  if (trimmed.length === 0) return false;
+  const extension = extensionOf(file);
+  if (MARKUP_COMMENT_EXTENSIONS.has(extension)) return trimmed.startsWith("<!--");
+  if (C_LIKE_COMMENT_EXTENSIONS.has(extension)) return /^(?:\/\/|\/\*|\*|\{\/\*)/.test(trimmed);
+  if (HASH_COMMENT_EXTENSIONS.has(extension)) return /^(?:#|"""|''')/.test(trimmed);
+  if (DASH_COMMENT_EXTENSIONS.has(extension)) return trimmed.startsWith("--");
+  if (SEMICOLON_COMMENT_EXTENSIONS.has(extension)) return trimmed.startsWith(";");
+  return false;
+}
+
+function addedLineSignals(diff: string): AddedLineSignals {
+  const signals: AddedLineSignals = {
+    comments: false,
+    errorHandling: false,
+    typeDefinitions: false,
+  };
+  let currentFile = "";
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++ ")) {
+      currentFile = diffPath(line.slice(4));
+      continue;
+    }
+    if (!line.startsWith("+") || line.startsWith("+++")) continue;
+    const content = line.slice(1);
+    if (isCommentLine(content, currentFile)) signals.comments = true;
+    if (!isScannableCodeFile(currentFile)) continue;
+    if (ERROR_HANDLING_PATTERN.test(content)) signals.errorHandling = true;
+    if (TYPE_DEFINITION_PATTERN.test(content)) signals.typeDefinitions = true;
+  }
+  return signals;
+}
+
+function nonCodeReason(profile: FileProfile): string | undefined {
+  if (profile.hasCode) return undefined;
+  if (profile.hasDocs && profile.hasConfig) return "docs/config-only diff";
+  if (profile.hasDocs) return "docs-only diff";
+  if (profile.hasConfig) return "config-only diff";
+  return undefined;
+}
+
+function lensSkipReason(
+  agent: ReviewAgentName,
+  profile: FileProfile,
+  signals: AddedLineSignals | undefined,
+  inlineDiffAvailable: boolean,
+): string | undefined {
+  switch (agent) {
+    case "agents-compliance-reviewer":
+    case "code-reviewer":
+      return undefined;
+    case "pr-test-analyzer":
+    case "code-simplifier":
+    case "scale-lean-reviewer":
+      return nonCodeReason(profile);
+    case "silent-failure-hunter": {
+      const reason = nonCodeReason(profile);
+      if (reason) return reason;
+      if (profile.hasSource || signals?.errorHandling === true) return undefined;
+      // No inline diff means the added lines cannot be inspected: stay conservative.
+      if (profile.hasUnknown || !inlineDiffAvailable) return undefined;
+      return "no source or error-handling changes";
+    }
+    case "type-design-analyzer": {
+      const reason = nonCodeReason(profile);
+      if (reason) return reason;
+      if (profile.hasTypedSource || signals?.typeDefinitions === true) return undefined;
+      if (profile.hasUnknown || !inlineDiffAvailable) return undefined;
+      return "no typed source or type definitions changed";
+    }
+    case "comment-analyzer": {
+      if (profile.hasDocs || signals?.comments === true) return undefined;
+      const reason = nonCodeReason(profile);
+      if (reason) return reason;
+      if (profile.hasUnknown || !inlineDiffAvailable) return undefined;
+      return "no comments or docs touched";
+    }
+  }
+}
+
+/**
+ * Pure, deterministic predicate for which specialized lenses can produce a
+ * finding on the resolved diff. Unknown file types, unreadable diffs, and
+ * ambiguous heuristics stay applicable so coverage is never silently dropped.
+ */
+export function selectApplicableReviewLenses(
+  scope: ReviewLensApplicabilityScope,
+  options: ReviewLensSelectionOptions = {},
+): ReviewLensSelection {
+  if (options.full === true) {
+    return { applicable: [...REVIEW_AGENT_NAMES], skipped: [] };
+  }
+  const profile = classifyFiles(scope.changedFiles);
+  const inlineDiffAvailable = scope.committedDiff !== undefined;
+  const signals = scope.committedDiff === undefined
+    ? undefined
+    : addedLineSignals(scope.committedDiff);
+  const applicable: ReviewAgentName[] = [];
+  const skipped: SkippedReviewLens[] = [];
+  for (const agent of REVIEW_AGENT_NAMES) {
+    const reason = lensSkipReason(agent, profile, signals, inlineDiffAvailable);
+    if (reason === undefined) applicable.push(agent);
+    else skipped.push({ agent, reason });
+  }
+  return { applicable, skipped };
+}
