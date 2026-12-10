@@ -309,7 +309,7 @@ if (retryTasks.length > 0 && MAX_VALIDATION_ATTEMPTS > 1) {
     for (const { task, retry } of attempts) {
       const retryMatches = retryResults.filter((result) => validationResultKey(result) === retry.key);
       const retryResult = retryMatches[0];
-      extraResults.push(...retryMatches.slice(1));
+      extraResults.push(...retryMatches.slice(1).map((result) => remapValidationResultKey(result, task.key)));
       if (retryResult !== undefined) {
         resultsByKey.set(task.key, remapValidationResultKey(retryResult, task.key));
       } else if (resultsByKey.get(task.key)?.synthetic === true || !resultsByKey.has(task.key)) {

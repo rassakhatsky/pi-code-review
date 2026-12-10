@@ -195,6 +195,22 @@ describe("parallel per-finding validation workflow", () => {
     expect(verdictless.calls[1]?.map(({ key }) => key)).toEqual(["f1-retry-1"]);
     expect(verdictlessResult.find((receipt) => receipt.key === "f1")).toMatchObject({ ok: true, output: verdictBlock("retry:f1-retry-1") });
     expect(verdictlessResult.find((receipt) => receipt.key === "f2")).toMatchObject({ ok: true, output: verdictBlock("first:f2") });
+
+    // Duplicate retry receipts keep the finding ID (not the retry suffix) so
+    // the parent validator's fail-closed conflict check can see them:
+    // a conflicting second retry receipt must not be silently skipped.
+    const rejectedBlock = "VERDICT: rejected\nCONFIDENCE: 90\nLABEL: (none)\nEVIDENCE: conflicting retry";
+    const duplicateRetry = successfulRuns((tasks, callCount) => callCount > 1
+      ? tasks.flatMap(({ key }) => ([
+        { key, ok: true, state: "completed", output: verdictBlock(`retry:${key}`) },
+        { key, ok: true, state: "completed", output: rejectedBlock },
+      ]))
+      : tasks.map(({ key }) => (key === "f2"
+        ? { key, ok: false, state: "failed", error: "provider unavailable" }
+        : { key, ok: true, state: "completed", output: verdictBlock(`first:${key}`) })));
+    const duplicateRetryResult = await runValidation(validArgs, duplicateRetry.runs) as Array<Record<string, unknown>>;
+    expect(duplicateRetryResult.filter((receipt) => receipt.key === "f2").map((receipt) => receipt.output))
+      .toEqual([verdictBlock("retry:f2-retry-1"), rejectedBlock]);
   });
 
   test("retains a genuine failed receipt when the retry fan-out also fails", async () => {
