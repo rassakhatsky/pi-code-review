@@ -194,6 +194,7 @@ export const scope: ReviewTodoScope = {
 };
 
 export const REVIEWER_CHECKLIST_IDS = [
+  "agents-compliance-reviewer",
   "code-reviewer",
   "code-simplifier",
   "comment-analyzer",

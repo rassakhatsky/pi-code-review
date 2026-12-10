@@ -173,6 +173,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       .replaceAll("$VALIDATION_WORKFLOW_SCRIPT_PATH", JSON.stringify(VALIDATION_WORKFLOW_SCRIPT_PATH))
       .replaceAll("$SELECTED_CHECKLIST_ID", selectedAgent?.name ?? FULL_REVIEW_SELECTION)
       .replaceAll("$SELECTED_RUNTIME_AGENT", selectedAgent?.runtimeName ?? FULL_REVIEW_SELECTION)
+      .replaceAll("$RUNTIME_AGENTS_COMPLIANCE_REVIEWER", runtimeAgentName("agents-compliance-reviewer"))
       .replaceAll("$RUNTIME_CODE_REVIEWER", runtimeAgentName("code-reviewer"))
       .replaceAll("$RUNTIME_CODE_SIMPLIFIER", runtimeAgentName("code-simplifier"))
       .replaceAll("$RUNTIME_COMMENT_ANALYZER", runtimeAgentName("comment-analyzer"))

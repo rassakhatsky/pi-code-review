@@ -150,7 +150,7 @@ describe("code review extension foreground lifecycle", () => {
     await harness.lifecycle.get("session_start")?.(undefined, context);
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 0/13",
+      text: "review ! 0/14",
     });
 
     await startReviewTurn(harness, "code-review", "", context);
@@ -158,7 +158,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review 0/13",
+      text: "review 0/14",
     });
 
     const reviewTodo = harness.tools.get("review_todo");
@@ -167,25 +167,25 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review 1/13",
+      text: "review 1/14",
     });
 
     await reviewTodo.execute("tool-call", { action: "start", id: "guidance" }, undefined, undefined, context);
 
-    expect(harness.statusUpdates.at(-1)?.text).toBe("review 1/13");
+    expect(harness.statusUpdates.at(-1)?.text).toBe("review 1/14");
 
     await reviewTodo.execute("tool-call", { action: "complete", id: "guidance" }, undefined, undefined, context);
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review 2/13",
+      text: "review 2/14",
     });
 
     await finishReviewTurn(harness, context);
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 2/13",
+      text: "review ! 2/14",
     });
   });
 
@@ -1977,7 +1977,7 @@ describe("code review extension foreground lifecycle", () => {
             state: "failed",
             error: "provider unavailable",
           },
-          ...successfulReviewerResults(REVIEWER_CHECKLIST_IDS.slice(1)),
+          ...successfulReviewerResults(REVIEWER_CHECKLIST_IDS.filter((id) => id !== "code-reviewer")),
         ],
       },
       isError: false,
@@ -2012,7 +2012,7 @@ describe("code review extension foreground lifecycle", () => {
             state: "failed",
             error: "provider unavailable",
           },
-          ...successfulReviewerResults(REVIEWER_CHECKLIST_IDS.slice(1)),
+          ...successfulReviewerResults(REVIEWER_CHECKLIST_IDS.filter((id) => id !== "code-reviewer")),
         ],
       },
       isError: false,
@@ -2088,7 +2088,7 @@ describe("code review extension foreground lifecycle", () => {
         input: reviewWorkflowInput(context),
         details: {
           mode: "workflow",
-          results: [failedResult, ...successfulReviewerResults(REVIEWER_CHECKLIST_IDS.slice(1))],
+          results: [failedResult, ...successfulReviewerResults(REVIEWER_CHECKLIST_IDS.filter((id) => id !== "code-reviewer"))],
         },
         isError: false,
       }, context);
@@ -2169,7 +2169,7 @@ describe("code review extension foreground lifecycle", () => {
             state: "failed",
             error: new Error("provider unavailable"),
           },
-          ...successfulReviewerResults(REVIEWER_CHECKLIST_IDS.slice(1)),
+          ...successfulReviewerResults(REVIEWER_CHECKLIST_IDS.filter((id) => id !== "code-reviewer")),
         ],
       },
       isError: false,
@@ -2807,7 +2807,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 1/13",
+      text: "review ! 1/14",
     });
     expect(harness.activeTools()).toEqual(["bash"]);
 
@@ -2816,7 +2816,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 1/13",
+      text: "review ! 1/14",
     });
   });
 

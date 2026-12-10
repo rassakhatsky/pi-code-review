@@ -35,6 +35,7 @@ type ValidationRuns = {
 type ValidationFunction = (args: Record<string, unknown>, runs: ValidationRuns) => Promise<unknown>;
 
 const runtimeAgents = {
+  "agents-compliance-reviewer": "runtime-agents-compliance-reviewer",
   "code-reviewer": "runtime-code-reviewer",
   "code-simplifier": "runtime-code-simplifier",
   "comment-analyzer": "runtime-comment-analyzer",

@@ -104,6 +104,7 @@ function isValidNonListReviewTodoParams(
 }
 
 type ReviewAgentNameTuple = readonly [
+  "agents-compliance-reviewer",
   "code-reviewer",
   "code-simplifier",
   "comment-analyzer",

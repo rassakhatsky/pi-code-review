@@ -209,7 +209,7 @@ describe("getReviewCommandCompletions", () => {
 
   test("completes lens names after --only and omits already-used flags", () => {
     const lenses = getReviewCommandCompletions("--only ");
-    expect(lenses?.length).toBe(7);
+    expect(lenses?.length).toBe(8);
     expect(lenses?.map((item) => item.label)).toContain("code-reviewer");
     expect(lenses?.find((item) => item.label === "code-reviewer")?.value).toBe("--only code-reviewer ");
 
