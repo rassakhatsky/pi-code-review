@@ -234,8 +234,6 @@ export function createReviewFinalization(deps: ReviewFinalizationDeps) {
   };
 
   return {
-    reviewCoverageDiagnostics,
-    applyReviewCoverageFailures,
     markReviewIncomplete,
     interruptReviewDiagnostic,
     finishReviewTodo,
