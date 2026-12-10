@@ -321,9 +321,16 @@ for (const result of results) {
 // provider failure on one finding must not invalidate sibling verdicts. An
 // ok receipt without a structured verdict block is likewise unusable and
 // gets the one retry before falling back to manual validation upstream.
+// The gate must consider every receipt for the key, including duplicates
+// retained as extras: the TS parent fails closed over all of them, so an
+// [ok+verdict, failed] pair needs a retry just like the reversed order.
 const retryTasks = validationTasks.filter((task) => {
-  const result = resultsByKey.get(task.key);
-  return result === undefined || !validationResultSucceeded(result) || !validationResultHasVerdict(result);
+  const receipts = [
+    resultsByKey.get(task.key),
+    ...extraResults.filter((result) => validationResultKey(result) === task.key),
+  ].filter((result) => result !== undefined);
+  return receipts.length === 0
+    || receipts.some((result) => !validationResultSucceeded(result) || !validationResultHasVerdict(result));
 });
 
 if (retryTasks.length > 0 && MAX_VALIDATION_ATTEMPTS > 1) {

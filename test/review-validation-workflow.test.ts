@@ -252,6 +252,28 @@ describe("parallel per-finding validation workflow", () => {
     expect(duplicateFirstResult.filter((receipt) => receipt.key === "f1").map((receipt) => receipt.output))
       .toEqual([verdictBlock("first:f1"), rejectedBlock]);
 
+    // A failed duplicate retained as an extra must also trigger the retry:
+    // the gate considers every receipt for the key, not just the first-wins
+    // one, so [ok+verdict, failed] retries like the reversed order. The
+    // failed extra is still retained for the parent fail-closed check.
+    const failedDuplicate = successfulRuns((tasks, callCount) => callCount > 1
+      ? tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: verdictBlock(`retry:${key}`) }))
+      : tasks.flatMap(({ key }) => (key === "f1"
+        ? [
+          { key, ok: true, state: "completed", output: verdictBlock("first:f1") },
+          { key, ok: false, state: "failed", error: "duplicate provider failure" },
+        ]
+        : [{ key, ok: true, state: "completed", output: verdictBlock(`first:${key}`) }])));
+    const failedDuplicateResult = await runValidation(validArgs, failedDuplicate.runs) as Array<Record<string, unknown>>;
+    expect(failedDuplicate.calls).toHaveLength(2);
+    expect(failedDuplicate.calls[1]?.map(({ key }) => key)).toEqual(["f1-retry-1"]);
+    expect(failedDuplicateResult.filter((receipt) => receipt.key === "f1")
+      .map(({ key, ok, output, error }) => [key, ok, output, error]))
+      .toEqual([
+        ["f1", true, verdictBlock("retry:f1-retry-1"), undefined],
+        ["f1", false, undefined, "duplicate provider failure"],
+      ]);
+
     // Aggregate first fan-out rejection synthesizes failures, then the
     // parallel retry replaces them with remapped verdicts; when the retry
     // also throws, synthetics are replaced by the retry diagnostic.
