@@ -156,7 +156,7 @@ describe("parallel per-finding validation workflow", () => {
 
     // A verdict carried only in `text` passes the JS retry gate and must
     // survive projection into `output` for the parent validator.
-    const textVerdict = successfulRuns((tasks) => tasks.map(({ key }) => ({
+    const textVerdict = successfulRuns((childTasks) => childTasks.map(({ key }) => ({
       key,
       ok: true,
       state: "completed",
@@ -167,6 +167,19 @@ describe("parallel per-finding validation workflow", () => {
     expect(textResult.map((receipt) => receipt.output)).toEqual(
       ["f1", "f2"].map((key) => `VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: text:${key}`),
     );
+
+    // Production-shaped receipts (workflowKey + exitCode/state, no key/ok)
+    // are recognized and projected under the finding ID without a retry.
+    const production = successfulRuns((childTasks) => childTasks.map(({ key }) => ({
+      workflowKey: key,
+      exitCode: 0,
+      state: "completed",
+      output: `VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: prod:${key}`,
+    })));
+    const productionResult = await runValidation(validArgs, production.runs) as Array<Record<string, unknown>>;
+    expect(production.calls).toHaveLength(1);
+    expect(productionResult.map(({ key, ok }) => ({ key, ok })))
+      .toEqual([{ key: "f1", ok: true }, { key: "f2", ok: true }]);
   });
 
   test("falls back to the code-reviewer runtime agent when checklist ID is omitted", async () => {
@@ -225,6 +238,42 @@ describe("parallel per-finding validation workflow", () => {
     const duplicateRetryResult = await runValidation(validArgs, duplicateRetry.runs) as Array<Record<string, unknown>>;
     expect(duplicateRetryResult.filter((receipt) => receipt.key === "f2").map((receipt) => receipt.output))
       .toEqual([verdictBlock("retry:f2-retry-1"), rejectedBlock]);
+
+    // Duplicate first-attempt receipts survive JS projection under the
+    // finding ID so the parent fail-closed check can see conflicts.
+    const duplicateFirst = successfulRuns((tasks) => tasks.flatMap(({ key }) => (key === "f1"
+      ? [
+        { key, ok: true, state: "completed", output: verdictBlock("first:f1") },
+        { key, ok: true, state: "completed", output: rejectedBlock },
+      ]
+      : [{ key, ok: true, state: "completed", output: verdictBlock(`first:${key}`) }])));
+    const duplicateFirstResult = await runValidation(validArgs, duplicateFirst.runs) as Array<Record<string, unknown>>;
+    expect(duplicateFirst.calls).toHaveLength(1);
+    expect(duplicateFirstResult.filter((receipt) => receipt.key === "f1").map((receipt) => receipt.output))
+      .toEqual([verdictBlock("first:f1"), rejectedBlock]);
+
+    // Aggregate first fan-out rejection synthesizes failures, then the
+    // parallel retry replaces them with remapped verdicts; when the retry
+    // also throws, synthetics are replaced by the retry diagnostic.
+    const aggregate = successfulRuns((tasks, callCount) => {
+      if (callCount === 1) throw new Error("fan-out unavailable");
+      return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: verdictBlock(`retry:${key}`) }));
+    });
+    const aggregateResult = await runValidation(validArgs, aggregate.runs) as Array<Record<string, unknown>>;
+    expect(aggregate.calls).toHaveLength(2);
+    expect(aggregateResult.map(({ key, ok }) => ({ key, ok })))
+      .toEqual([{ key: "f1", ok: true }, { key: "f2", ok: true }]);
+    expect(aggregateResult.find((receipt) => receipt.key === "f1")).toMatchObject({ output: verdictBlock("retry:f1-retry-1") });
+
+    const aggregateDead = successfulRuns((_tasks, callCount) => {
+      throw new Error(callCount === 1 ? "fan-out unavailable" : "retry unavailable");
+    });
+    const aggregateDeadResult = await runValidation(validArgs, aggregateDead.runs) as Array<Record<string, unknown>>;
+    expect(aggregateDeadResult.find((receipt) => receipt.key === "f1")).toMatchObject({
+      key: "f1",
+      ok: false,
+      error: "Validation retry failed: retry unavailable",
+    });
   });
 
   test("retains a genuine failed receipt when the retry fan-out also fails", async () => {
