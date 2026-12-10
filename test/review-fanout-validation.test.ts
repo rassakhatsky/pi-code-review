@@ -307,6 +307,31 @@ describe("validation workflow tool_result handling", () => {
       expect(malformedDiagnostic).toContain("validate those findings manually");
     }
 
+    // Duplicate or >20 finding IDs must fail closed like the JS workflow,
+    // even when every ID carries an ok verdict receipt.
+    const duplicateInput = validationInput(reviewWorkflowInput(context));
+    duplicateInput.args.findings = [validationFindings[0]!, validationFindings[0]!];
+    const duplicatePatch = await harness.lifecycle.get("tool_result")?.(
+      validationToolResult(duplicateInput, validationDetails()),
+      context,
+    );
+    expect(appendedDiagnostic(duplicatePatch)).toContain("did not include the candidate finding IDs");
+    expect(appendedDiagnostic(duplicatePatch)).toContain("validate every candidate finding manually");
+
+    const oversizedInput = validationInput(reviewWorkflowInput(context));
+    oversizedInput.args.findings = Array.from({ length: 21 }, (_, index) => ({
+      ...validationFindings[0]!,
+      id: `finding-${index + 1}`,
+    }));
+    const oversizedPatch = await harness.lifecycle.get("tool_result")?.(
+      validationToolResult(oversizedInput, workflowDetails(oversizedInput.args.findings.map(({ id }) => ({
+        key: id, ok: true, state: "completed", output: confirmedBlock,
+      })))),
+      context,
+    );
+    expect(appendedDiagnostic(oversizedPatch)).toContain("did not include the candidate finding IDs");
+    expect(appendedDiagnostic(oversizedPatch)).toContain("validate every candidate finding manually");
+
     await completeEveryTodo(harness, context);
     await finishReviewTurn(harness, context);
     // Validation gaps stay non-fatal: the parent fills them in manually.

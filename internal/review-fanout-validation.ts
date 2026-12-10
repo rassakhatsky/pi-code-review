@@ -428,11 +428,20 @@ function validationReceiptHasVerdict(receipt: ReviewSubagentResult): boolean {
   return validationReceiptVerdict(receipt) !== undefined;
 }
 
+// Mirror of MAX_VALIDATION_FINDINGS in internal/code-review-validation-workflow.js:
+// the TS validator is the fail-closed layer, so it must reject the same
+// oversized or duplicate-ID fan-outs the workflow script rejects.
+const MAX_VALIDATION_FINDINGS = 20;
+
 function validationWorkflowFindingIds(inputArgs: Record<string, unknown> | undefined): string[] | undefined {
   if (inputArgs === undefined || !Array.isArray(inputArgs.findings)) return undefined;
+  if (inputArgs.findings.length > MAX_VALIDATION_FINDINGS) return undefined;
   const ids: string[] = [];
+  const seen = new Set<string>();
   for (const finding of inputArgs.findings) {
     if (!isRecord(finding) || typeof finding.id !== "string" || finding.id.trim().length === 0) return undefined;
+    if (seen.has(finding.id)) return undefined;
+    seen.add(finding.id);
     ids.push(finding.id);
   }
   return ids;
