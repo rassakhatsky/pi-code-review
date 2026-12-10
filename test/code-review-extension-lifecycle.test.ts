@@ -586,6 +586,13 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.notifications.some(({ message }) =>
         message.includes("Review models (.pi/code-review-settings.json): reviewer inherit / off, light inherit / low."),
       )).toBe(true);
+      // The validation fallback agent is staged alongside the selected lens.
+      const singleState = harness.appendedStates.at(-1);
+      if (!singleState?.generation) throw new Error("The single-lens review state did not retain its generation.");
+      const singleKey = createHash("sha256").update(singleState.generation).digest("hex");
+      const staged = readdirSync(join(repoRoot, ".pi/agents/pi-code-review", singleKey));
+      expect(staged.some((name) => name.endsWith("code-simplifier.md"))).toBe(true);
+      expect(staged.some((name) => name.endsWith("code-reviewer.md"))).toBe(true);
       await finishReviewTurn(harness, context);
     } finally {
       restoreReviewEnv(saved);
