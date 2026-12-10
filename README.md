@@ -1,6 +1,6 @@
 # pi-code-review
 
-A Pi package that reviews the committed diff of your current branch against local `main`, fanning out to seven specialized review agents in parallel — all through a single `/code-review` command.
+A Pi package that reviews the committed diff of your current branch against local `main`, fanning out to eight specialized review agents in parallel — all through a single `/code-review` command.
 
 Inspired by the excellent [Claude Code](https://claude.ai/code) `code-review` plugin — a huge fan of that workflow and wanted it in Pi.
 
@@ -128,10 +128,12 @@ pi install git:github.com/rassakhatsky/pi-code-review
 
 - `--only <agent>` runs a single named lens (for example `--only silent-failure-hunter`, case-insensitive). Use `--only` and `--pr` at most once per run.
 - `--quick` is shorthand for `--only code-reviewer`.
-- `--deep` runs all seven lenses and requires a bounded history lookup (such as `git log main..HEAD --oneline -S'<term>' -- <path>`) for each candidate finding to confirm the committed diff introduced it.
-- `--full` forces a whole-diff re-review even when nothing changed since the last review.
+- `--deep` runs every applicable lens and requires a bounded history lookup (such as `git log main..HEAD --oneline -S'<term>' -- <path>`) for each candidate finding to confirm the committed diff introduced it.
+- `--full` forces a whole-diff re-review even when nothing changed since the last review, and disables automatic lens skipping so all eight lenses run.
 - `--nits` re-enables `nitpick` comments, which are dropped by default because nitpicks on agent-authored commits mostly cost a round. `--full` and `--nits` can be combined in either order.
 - Mutual exclusions: `--quick`, `--deep`, and `--only` cannot be combined; `--full` cannot be combined with `--quick` or `--only`.
+
+Full reviews automatically skip lenses that clearly cannot apply to the resolved `main...HEAD` diff. `code-reviewer` and `agents-compliance-reviewer` always run. Docs- and config-only diffs skip the code-focused lenses; test-only diffs skip type-design and silent-failure analysis unless added lines include type definitions or error handling; `comment-analyzer` runs only when docs changed or added lines include comments. Skipped lenses stay visible in the checklist as `skipped` with the reason and do not weaken review completion. When the diff is too large to inline, or a file type is unknown, the heuristic keeps the lens instead of dropping coverage. Pass `--full` to run every lens regardless.
 
 `--pr <n>` fetches the pull request's title, body, and base ref via `gh pr view` and adds them as author-intent context (not ground truth). Titles and refs are collapsed to a single line and bodies have control characters stripped before reaching the model. If `gh` is missing, unauthenticated, or cannot find the PR, the command warns and continues with the local diff only. If the PR base ref differs from local `main`, the mismatch is flagged in the review scope.
 
@@ -186,7 +188,7 @@ When auto-fix is enabled (via `/code-review --config` Update or `export PI_REVIE
 
 ### Incremental re-reviews
 
-Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same `main`, `HEAD`, and changed-file set, `/code-review` reports `No changes since last review at <headSha>; N findings stand.` instead of re-running. A single-lens review never satisfies this skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review.
+Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same `main`, `HEAD`, and changed-file set, `/code-review` reports `No changes since last review at <headSha>; N findings stand.` instead of re-running. A single-lens review never satisfies this skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review with every lens.
 
 ### Reviewer model and thinking level
 
