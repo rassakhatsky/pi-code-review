@@ -16,6 +16,7 @@ export const REVIEW_COMMAND_OPTIONS = [
   { flag: "--nits", help: "Include nitpick (non-blocking) feedback; dropped by default" },
   { flag: "--reviewer", help: "Append compact per-issue comments for the PR author (location, issue, check, optional fix)" },
   { flag: "--pr <n>", help: "Add PR #n title/body as author-intent context (uses gh)" },
+  { flag: "--comment", help: "Post validated findings as inline PR comments (requires --pr <n>)" },
   { flag: "--loop", help: "Review, auto-fix, and re-review until clean (max 3 rounds)" },
   { flag: "--fix", help: "Apply fixes from the last review report (supports --all, --commit, --leave-unstaged)" },
   { flag: "--all", help: "Apply all findings without the selection menu (only with --fix)" },
@@ -61,6 +62,7 @@ export type ParsedReviewCommand =
     fixAll: boolean;
     noAutoFix: boolean;
     prNumber?: number;
+    commentReview: boolean;
     mode: ReviewTodoMode;
     agents?: ReviewAgentName[];
   };
@@ -83,6 +85,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   let fixAll = false;
   let noAutoFix = false;
   let prNumber: number | undefined;
+  let commentReview = false;
   const onlyAgents: ReviewAgentName[] = [];
 
   const unknownTokens: string[] = [];
@@ -138,6 +141,10 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     }
     if (token === "--loop") {
       loopReview = true;
+      continue;
+    }
+    if (token === "--comment") {
+      commentReview = true;
       continue;
     }
     if (token === "--only") {
@@ -236,16 +243,22 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   // Collapse the landing axis to a single optional once mutual exclusivity
   // above rules out the both-flags case, so the run type cannot express it.
   const fixLanding = commitPerFix ? "per-fix-commit" : leaveUnstaged ? "unstaged" : undefined;
-  if (fixReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || configReview || onlyAgents.length > 0 || prNumber !== undefined)) {
+  if (fixReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || configReview || onlyAgents.length > 0 || prNumber !== undefined || commentReview)) {
     return {
       kind: "error",
-      message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --config, --only <agent[,agent...]>, or --pr <n>; run it alone after a completed or incomplete review with a published report.",
+      message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --config, --only <agent[,agent...]>, --pr <n>, or --comment; run it alone after a completed or incomplete review with a published report.",
     };
   }
-  if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgents.length > 0 || prNumber !== undefined || fixLanding !== undefined || fixAll || noAutoFix)) {
+  if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgents.length > 0 || prNumber !== undefined || commentReview || fixLanding !== undefined || fixAll || noAutoFix)) {
     return {
       kind: "error",
-      message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --all, --commit, --leave-unstaged, --no-auto-fix, --only <agent[,agent...]>, or --pr <n>; run it alone to show the current configuration and re-run setup.",
+      message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --all, --commit, --leave-unstaged, --no-auto-fix, --only <agent[,agent...]>, --pr <n>, or --comment; run it alone to show the current configuration and re-run setup.",
+    };
+  }
+  if (commentReview && prNumber === undefined) {
+    return {
+      kind: "error",
+      message: "/code-review --comment requires --pr <n>, e.g. /code-review --pr 123 --comment.",
     };
   }
   // Fix overrides require --fix; --no-auto-fix also skips auto-fix
@@ -302,7 +315,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     mode = "single";
     agents = ["code-reviewer"];
   }
-  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, mode, agents };
+  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, commentReview, mode, agents };
 }
 
 export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] | null {

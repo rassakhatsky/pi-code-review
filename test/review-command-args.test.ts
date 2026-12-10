@@ -108,12 +108,13 @@ describe("review command args", () => {
       fixAll: false,
       noAutoFix: false,
       prNumber: undefined,
+      commentReview: false,
       mode: "full",
       agents: undefined,
     });
     expect(parseReviewCommandArgs("")).toEqual(expect.objectContaining({ kind: "run", configReview: false }));
     expect(parseReviewCommandArgs("--fix --config")).toMatchObject({ kind: "error" });
-    for (const args of ["--config --quick", "--config --deep", "--config --full", "--config --nits", "--config --reviewer", "--config --fix", "--config --all", "--config --only code-reviewer", "--config --pr 123"]) {
+    for (const args of ["--config --quick", "--config --deep", "--config --full", "--config --nits", "--config --reviewer", "--config --fix", "--config --all", "--config --only code-reviewer", "--config --pr 123", "--config --comment"]) {
       const parsed = parseReviewCommandArgs(args);
       expect(parsed.kind).toBe("error");
       if (parsed.kind === "error") expect(parsed.message).toContain("--config");
@@ -181,6 +182,30 @@ describe("review command args", () => {
     if (withLoop.kind === "error") expect(withLoop.message).toContain("--fix");
   });
 
+  test("parses --comment only with --pr <n> and rejects --fix", () => {
+    expect(parseReviewCommandArgs("--pr 42 --comment")).toEqual(
+      expect.objectContaining({ kind: "run", prNumber: 42, commentReview: true }),
+    );
+    expect(parseReviewCommandArgs("--comment --pr 42 --quick")).toEqual(
+      expect.objectContaining({ kind: "run", prNumber: 42, commentReview: true, quickReview: true }),
+    );
+    expect(parseReviewCommandArgs("--pr 42")).toEqual(
+      expect.objectContaining({ kind: "run", prNumber: 42, commentReview: false }),
+    );
+
+    const alone = parseReviewCommandArgs("--comment");
+    expect(alone.kind).toBe("error");
+    if (alone.kind === "error") expect(alone.message).toContain("--pr");
+
+    const withFix = parseReviewCommandArgs("--fix --comment");
+    expect(withFix.kind).toBe("error");
+    if (withFix.kind === "error") expect(withFix.message).toContain("--fix");
+
+    const withFixAndPr = parseReviewCommandArgs("--fix --pr 42 --comment");
+    expect(withFixAndPr.kind).toBe("error");
+    if (withFixAndPr.kind === "error") expect(withFixAndPr.message).toContain("--fix");
+  });
+
   test("keeps the help table in sync with the accepted flags", () => {
     const error = parseReviewCommandArgs("--bogus");
     if (error.kind !== "error") throw new Error("expected an unknown-flag error");
@@ -189,7 +214,7 @@ describe("review command args", () => {
       expect(error.message).toContain(flag);
       // And every tabled flag parses: --only/--pr need their values,
       // fix-scoped overrides need --fix (except --no-auto-fix).
-      const probe = flag === "--only <agent[,agent...]>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag === "--commit" || flag === "--leave-unstaged" || flag === "--all" ? `--fix ${flag}` : flag;
+      const probe = flag === "--only <agent[,agent...]>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag === "--comment" ? "--pr 1 --comment" : flag === "--commit" || flag === "--leave-unstaged" || flag === "--all" ? `--fix ${flag}` : flag;
       expect(parseReviewCommandArgs(probe).kind).not.toBe("error");
     }
   });
@@ -207,12 +232,13 @@ describe("review command args", () => {
 describe("getReviewCommandCompletions", () => {
   test("completes parser-compatible flags for an empty prefix and filters by flag prefix", () => {
     const all = getReviewCommandCompletions("");
-    expect(all?.length).toBe(REVIEW_COMMAND_OPTIONS.length - 3);
+    expect(all?.length).toBe(REVIEW_COMMAND_OPTIONS.length - 4);
     expect(all?.find((item) => item.label === "--only <agent[,agent...]>")?.value).toBe("--only ");
     expect(all?.find((item) => item.label === "--quick")?.value).toBe("--quick ");
     expect(all?.some((item) => item.label === "--all")).toBe(false);
     expect(all?.some((item) => item.label === "--commit")).toBe(false);
     expect(all?.some((item) => item.label === "--leave-unstaged")).toBe(false);
+    expect(all?.some((item) => item.label === "--comment")).toBe(false);
 
     const fixFlags = getReviewCommandCompletions("--fix ");
     expect(fixFlags?.map((item) => item.label)).toEqual(["--all", "--commit", "--leave-unstaged", "--no-auto-fix", "--help"]);
@@ -283,6 +309,7 @@ describe("getReviewCommandCompletions", () => {
 
     const afterPr = getReviewCommandCompletions("--pr 1 ");
     expect(afterPr?.some((item) => item.label === "--quick")).toBe(true);
+    expect(afterPr?.some((item) => item.label === "--comment")).toBe(true);
     expect(afterPr?.find((item) => item.label === "--only <agent[,agent...]>")?.value).toBe("--pr 1 --only ");
     expect(afterPr?.every((item) => item.value.startsWith("--pr 1 "))).toBe(true);
   });
