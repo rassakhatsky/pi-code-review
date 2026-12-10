@@ -486,7 +486,7 @@ export async function postPrReviewComments(options: {
     };
   }
 
-  try {
+  const postReview = async (comments: GitHubReviewInlineComment[]) => {
     await runner(
       [
         "api",
@@ -498,14 +498,50 @@ export async function postPrReviewComments(options: {
       ],
       {
         cwd: options.repoRoot,
-        stdin: JSON.stringify(built.payload),
+        stdin: JSON.stringify({ ...built.payload, comments }),
         timeoutMs: GH_API_TIMEOUT_MS,
       },
     );
+  };
+
+  try {
+    await postReview(built.payload.comments);
   } catch (error) {
+    const reason = prFailureReason(error, undefined, GH_API_TIMEOUT_MS) ?? "unknown error";
+    // A timed-out batch may already have landed; retrying per comment could
+    // duplicate it, so only fall back on definite rejections. GitHub rejects
+    // the whole review when one inline target is outside the diff, so one
+    // bad location must not sink the remaining comments.
+    const timedOut = (error as { killed?: unknown } | null)?.killed === true;
+    if (timedOut || built.payload.comments.length <= 1) {
+      return {
+        ok: false,
+        error: `Failed to post PR #${options.target.prNumber} review: ${reason}`,
+      };
+    }
+    let postedCount = 0;
+    let lastReason = reason;
+    for (const comment of built.payload.comments) {
+      try {
+        await postReview([comment]);
+        postedCount++;
+      } catch (commentError) {
+        lastReason = prFailureReason(commentError, undefined, GH_API_TIMEOUT_MS) ?? lastReason;
+      }
+    }
+    if (postedCount === 0) {
+      return {
+        ok: false,
+        error: `Failed to post PR #${options.target.prNumber} review: ${lastReason}`,
+      };
+    }
     return {
-      ok: false,
-      error: `Failed to post PR #${options.target.prNumber} review: ${prFailureReason(error, undefined, GH_API_TIMEOUT_MS) ?? "unknown error"}`,
+      ok: true,
+      kind: "review",
+      postedCount,
+      skippedDuplicates: built.skippedDuplicates,
+      skippedUnlocated: built.skippedUnlocated,
+      message: `Posted ${postedCount} of ${built.payload.comments.length} inline comments to PR #${options.target.prNumber} (${built.payload.comments.length - postedCount} rejected by GitHub).`,
     };
   }
 

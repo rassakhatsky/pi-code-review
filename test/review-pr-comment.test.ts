@@ -253,6 +253,40 @@ describe("gh wrapper functions", () => {
     expect(sent.commit_id).toBe(HEAD_SHA);
     expect(sent.event).toBe("COMMENT");
     expect(sent.comments).toHaveLength(1);
+
+    // One out-of-diff target must not sink the whole batch: the batch POST
+    // is rejected, then each comment is retried alone and the valid one lands.
+    const fallbackCalls: string[] = [];
+    const rejectingRunner: GhCommandRunner = async (_args, runOptions) => {
+      const payload = JSON.parse(runOptions.stdin!) as { comments: Array<{ path: string }> };
+      fallbackCalls.push(payload.comments.map((comment) => comment.path).join(","));
+      if (payload.comments.length > 1 || payload.comments[0]?.path === "src/bad.ts") {
+        throw new Error("422 line is not part of the diff");
+      }
+      return { stdout: "{}", stderr: "" };
+    };
+    const mixedReport = [
+      "3. **Findings**",
+      "1. issue (blocking): Good finding",
+      "   `src/app.ts:L10` · bug · confidence 95",
+      "",
+      "   Fix this.",
+      "",
+      "2. issue (blocking): Stale finding",
+      "   `src/bad.ts:L99` · bug · confidence 90",
+      "",
+      "   Line moved.",
+    ].join("\n");
+    const fallback = await postPrReviewComments({
+      repoRoot: "/tmp/repo",
+      target: TARGET,
+      headSha: HEAD_SHA,
+      reportText: mixedReport,
+      existingComments: [],
+      runner: rejectingRunner,
+    });
+    expect(fallback).toMatchObject({ ok: true, kind: "review", postedCount: 1 });
+    expect(fallbackCalls).toEqual(["src/app.ts,src/bad.ts", "src/app.ts", "src/bad.ts"]);
   });
 
   test("defaultGhRunner waits for child close after timeout and rejects early gh exit on stdin", async () => {
