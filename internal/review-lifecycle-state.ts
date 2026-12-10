@@ -52,7 +52,6 @@ export type ReviewLifecycleState = {
   reviewUnsupportedAsyncDiagnostic: string | undefined;
   reviewToolFailureDiagnostic: string | undefined;
   reviewSubagentResultDiagnostic: string | undefined;
-  reviewValidationDiagnostic: string | undefined;
   reviewFailedSubagentResults: ReviewSubagentResult[];
   reviewConcurrentSubagentDiagnostic: string | undefined;
   reviewValidatedForegroundFanout: boolean;
@@ -89,7 +88,6 @@ export function createReviewLifecycleState(): ReviewLifecycleState {
     reviewUnsupportedAsyncDiagnostic: undefined,
     reviewToolFailureDiagnostic: undefined,
     reviewSubagentResultDiagnostic: undefined,
-    reviewValidationDiagnostic: undefined,
     reviewFailedSubagentResults: [],
     reviewConcurrentSubagentDiagnostic: undefined,
     reviewValidatedForegroundFanout: false,
@@ -131,7 +129,6 @@ export function clearReviewTurnDiagnostics(state: ReviewLifecycleState): void {
   state.reviewUnsupportedAsyncDiagnostic = undefined;
   state.reviewToolFailureDiagnostic = undefined;
   state.reviewSubagentResultDiagnostic = undefined;
-  state.reviewValidationDiagnostic = undefined;
   state.reviewConcurrentSubagentDiagnostic = undefined;
   state.reviewValidatedForegroundFanout = false;
   state.reviewAsyncAwaitingReport = false;

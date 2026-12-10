@@ -736,7 +736,6 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           reviewGenerationRuntimeAgents(reviewGenerationForState(lifecycle.reviewTodoState)),
           VALIDATION_WORKFLOW_SCRIPT_PATH,
         ).diagnostic;
-      lifecycle.reviewValidationDiagnostic = validationDiagnostic || undefined;
       if (!validationDiagnostic) return;
       return {
         content: [...event.content, { type: "text" as const, text: validationDiagnostic }],
