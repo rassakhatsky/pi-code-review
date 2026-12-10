@@ -25,6 +25,7 @@ Internally, the package keeps separate source files for the workflow and special
 
 - `internal/code-review-workflow.md` — orchestration and reporting rules
 - `internal/code-review-workflow.js` — file-backed reviewer fan-out script
+- `internal/code-review-validation-workflow.js` — file-backed per-finding validation fan-out script
 - `internal/review-agents/code-reviewer.md`
 - `internal/review-agents/code-simplifier.md`
 - `internal/review-agents/comment-analyzer.md`
@@ -54,7 +55,8 @@ The review is intentionally local and compares the current branch with local `ma
 - summarize the local diff
 - run one file per specialized review agent, aligned with Claude's `pr-review-toolkit` (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`) plus `scale-lean-reviewer` (ponytail-inspired load, speed, and lean waste)
 - load the review scope guard as a child-only extension so foreground reviewers retain ambient provider extensions and can resolve the configured model
-- validate findings and keep only high-confidence issues (filtering out technical permutation, sub-branch, and trivial wiring test requests when the underlying user/business flow is already covered, while flagging redundant permutation test bloat)
+- validate each unique candidate finding in isolation through a second parallel file-backed validation fan-out that routes every finding to its checklist lens, retries a failed validation child once, and falls back to manual validation only for findings that still have no verified verdict
+- keep only high-confidence issues (filtering out technical permutation, sub-branch, and trivial wiring test requests when the underlying user/business flow is already covered, while flagging redundant permutation test bloat)
 - format review feedback using [Conventional Comments](https://conventionalcomments.org/), for example `issue (blocking): ...` or `nitpick (non-blocking): ...`
 - wrap small self-contained fixes (at most 5 lines) in fenced `suggestion` blocks so they can be committed or copy-pasted directly; larger fixes stay as prose
 - order blocking findings before non-blocking feedback so review intent is immediately clear
@@ -70,7 +72,7 @@ The review is intentionally local and compares the current branch with local `ma
 
 - Uses local `git` for branch and committed diff inspection.
 - Requires the checked-out repository to have a local `main` branch.
-- If Pi has the `subagent` tool available, the specialized review fanout can run in parallel using the bootstrapped named agents.
+- If Pi has the `subagent` tool available, the specialized review fanout and the per-finding validation fanout can run in parallel using the bootstrapped named agents.
 - The extension bootstraps one project-scoped Markdown file per review agent under `.pi/agents/pi-code-review/` and tries to add that path to `.git/info/exclude` so generated agent files do not dirty the repository.
 
 ## Install

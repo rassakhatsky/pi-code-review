@@ -113,6 +113,21 @@ describe("code review workflow delegation", () => {
     expect(workflow).toContain("Validation pass for each unique issue");
   });
 
+  test("validates unique findings through the file-backed validation workflow", () => {
+    expect(workflow).toContain("$VALIDATION_WORKFLOW_SCRIPT_PATH");
+    expect(workflow).toContain('subagent({ workflow: $VALIDATION_WORKFLOW_SCRIPT_PATH, context: "fresh", async: false, args: { ... } })');
+    expect(workflow).toContain("never in the same reply as the step 5 reviewer fan-out");
+    expect(workflow).toContain("`reviewerStates` (`$REVIEWER_STATES_JSON`)");
+    expect(workflow).toContain("more than 20 candidates");
+    expect(workflow).toContain("validate those named findings directly in the main session");
+    expect(workflow).toContain("If subagents are unavailable, validate every candidate manually in the main session.");
+    // Serial parent-side validation was a documented shortcut; the parallel
+    // file-backed validation workflow replaces it.
+    expect(workflow).not.toContain("shortcut: per-finding validation stays serial");
+    expect(workflow).not.toContain("validate the findings manually and serially in the parent session");
+    expect(workflow).not.toContain("is not a focused-validation task dispatcher");
+  });
+
   test("supports --reviewer author comments after the report", () => {
     expect(workflow).toContain("$REVIEWER_MODE_DIRECTIVE");
     expect(workflow).toContain("Comments for the author (reviewer mode only)");
