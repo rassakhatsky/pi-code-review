@@ -998,7 +998,7 @@ describe("code review workflow delegation", () => {
       expect(projected?.ok).toBe(classifyReviewerReceipt(receipt, failureStates, successStates) ?? false);
     }
 
-    // The validation workflow carries a third inline mirror of the same
+    // The validation workflow carries a second inline mirror of the same
     // classifier; pin it against the canonical module the same way, giving
     // every probe a full verdict block so only classification gates retry.
     const validationScript = readFileSync(new URL("../internal/code-review-validation-workflow.js", import.meta.url), "utf8");

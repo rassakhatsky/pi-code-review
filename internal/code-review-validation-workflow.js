@@ -216,11 +216,12 @@ function validationResultVerdictInfo(result) {
   const verdicts = new Set();
   let firstField;
   for (const value of candidates) {
+    if (typeof value !== "string") continue;
+    if ([...value.matchAll(VALIDATION_VERDICT_BLOCK)].length === 0) continue;
     const verdict = parseValidationVerdict(value);
-    if (verdict !== undefined) {
-      verdicts.add(verdict);
-      if (firstField === undefined) firstField = value;
-    }
+    if (verdict === undefined) return { verdict: undefined, field: undefined, conflict: true };
+    verdicts.add(verdict);
+    if (firstField === undefined) firstField = value;
   }
   if (verdicts.size > 1) return { verdict: undefined, field: undefined, conflict: true };
   if (verdicts.size === 1) return { verdict: [...verdicts][0], field: firstField, conflict: false };
@@ -333,7 +334,7 @@ let results;
 try {
   results = await runs.all(validationTasks);
 } catch (error) {
-  const diagnostic = error instanceof Error ? error.message : String(error);
+  const diagnostic = firstNonEmptyDiagnostic(error) ?? diagnosticValueTag(error);
   results = validationTasks.map(({ key }) =>
     syntheticValidationFailure(key, `Validation fan-out failed: ${diagnostic}`),
   );
@@ -355,16 +356,16 @@ for (const result of results) {
 // provider failure on one finding must not invalidate sibling verdicts. An
 // ok receipt without a structured verdict block is likewise unusable and
 // gets the one retry before falling back to manual validation upstream.
-// The gate must consider every receipt for the key, including duplicates
-// retained as extras: the TS parent fails closed over all of them, so an
-// [ok+verdict, failed] pair needs a retry just like the reversed order.
+// If a duplicate receipt retained in extraResults is already failed or
+// verdictless, skip the retry: extraResults are preserved for the TS parent's
+// fail-closed check, so a retry could never recover that finding.
 const retryTasks = validationTasks.filter((task) => {
-  const receipts = [
-    resultsByKey.get(task.key),
-    ...extraResults.filter((result) => validationResultKey(result) === task.key),
-  ].filter((result) => result !== undefined);
-  return receipts.length === 0
-    || receipts.some((result) => !validationResultSucceeded(result) || !validationResultHasVerdict(result));
+  const extras = extraResults.filter((result) => validationResultKey(result) === task.key);
+  if (extras.some((result) => !validationResultSucceeded(result) || !validationResultHasVerdict(result))) {
+    return false;
+  }
+  const primary = resultsByKey.get(task.key);
+  return primary === undefined || !validationResultSucceeded(primary) || !validationResultHasVerdict(primary);
 });
 
 if (retryTasks.length > 0 && MAX_VALIDATION_ATTEMPTS > 1) {
@@ -381,7 +382,7 @@ if (retryTasks.length > 0 && MAX_VALIDATION_ATTEMPTS > 1) {
     // Preserve genuine first-attempt receipts when the retry fan-out cannot
     // start, appending the retry diagnostic so the parent sees why the retry
     // failed. Replace synthetic placeholders or missing entries outright.
-    const diagnostic = error instanceof Error ? error.message : String(error);
+    const diagnostic = firstNonEmptyDiagnostic(error) ?? diagnosticValueTag(error);
     const retryDiagnostic = `Validation retry failed: ${diagnostic}`;
     for (const { task } of attempts) {
       const existing = resultsByKey.get(task.key);

@@ -412,8 +412,11 @@ export function parseValidationVerdict(value: unknown): ValidationVerdict | unde
 function validationReceiptVerdict(receipt: ReviewSubagentResult): ValidationVerdict | undefined {
   const verdicts = new Set<ValidationVerdict>();
   for (const candidate of [receipt.output, receipt.result, receipt.text]) {
+    if (typeof candidate !== "string") continue;
+    if ([...candidate.matchAll(VALIDATION_VERDICT_BLOCK)].length === 0) continue;
     const verdict = parseValidationVerdict(candidate);
-    if (verdict !== undefined) verdicts.add(verdict);
+    if (verdict === undefined) return undefined;
+    verdicts.add(verdict);
   }
   return verdicts.size === 1 ? [...verdicts][0] : undefined;
 }

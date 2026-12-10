@@ -252,10 +252,9 @@ describe("parallel per-finding validation workflow", () => {
     expect(duplicateFirstResult.filter((receipt) => receipt.key === "f1").map((receipt) => receipt.output))
       .toEqual([verdictBlock("first:f1"), rejectedBlock]);
 
-    // A failed duplicate retained as an extra must also trigger the retry:
-    // the gate considers every receipt for the key, not just the first-wins
-    // one, so [ok+verdict, failed] retries like the reversed order. The
-    // failed extra is still retained for the parent fail-closed check.
+    // A failed duplicate retained in extraResults already forces the TS parent
+    // to fail closed, so skip spending a retry wave while still returning both
+    // receipts for the parent check.
     const failedDuplicate = successfulRuns((tasks, callCount) => callCount > 1
       ? tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: verdictBlock(`retry:${key}`) }))
       : tasks.flatMap(({ key }) => (key === "f1"
@@ -265,12 +264,11 @@ describe("parallel per-finding validation workflow", () => {
         ]
         : [{ key, ok: true, state: "completed", output: verdictBlock(`first:${key}`) }])));
     const failedDuplicateResult = await runValidation(validArgs, failedDuplicate.runs) as Array<Record<string, unknown>>;
-    expect(failedDuplicate.calls).toHaveLength(2);
-    expect(failedDuplicate.calls[1]?.map(({ key }) => key)).toEqual(["f1-retry-1"]);
+    expect(failedDuplicate.calls).toHaveLength(1);
     expect(failedDuplicateResult.filter((receipt) => receipt.key === "f1")
       .map(({ key, ok, output, error }) => [key, ok, output, error]))
       .toEqual([
-        ["f1", true, verdictBlock("retry:f1-retry-1"), undefined],
+        ["f1", true, verdictBlock("first:f1"), undefined],
         ["f1", false, undefined, "duplicate provider failure"],
       ]);
 
@@ -475,6 +473,79 @@ describe("parallel per-finding validation workflow", () => {
     expect(result).toHaveLength(1);
     expect(result[0]?.output).toBeUndefined();
     expect(result[0]?.error).toContain("Conflicting validation verdicts across receipt fields");
+
+    // Multi-block or out-of-range confidence in one field must also fail closed
+    // when another field carries a clean verdict block.
+    const multiBlock = `${confirmed}\n\n${rejected}`;
+    const badConfidence = "VERDICT: confirmed\nCONFIDENCE: 101\nLABEL: issue (blocking)\nEVIDENCE: over 100";
+    for (const badOutput of [multiBlock, badConfidence]) {
+      const badCalls: ValidationTask[][] = [];
+      const badResult = (await runValidation(
+        { ...validArgs, findings: [finding("f1")] },
+        {
+          all: async (tasks) => {
+            badCalls.push(tasks);
+            return tasks.map(({ key }) => ({
+              key,
+              ok: true,
+              state: "completed",
+              output: badOutput,
+              text: confirmed,
+            }));
+          },
+        },
+      )) as ValidationResult[];
+      expect(badCalls).toHaveLength(2);
+      expect(badResult[0]?.output).toBeUndefined();
+      expect(badResult[0]?.error).toContain("Conflicting validation verdicts across receipt fields");
+    }
+  });
+
+  test("renders non-Error throws safely at both aggregate catch sites", async () => {
+    const runValidation = createValidationFunction();
+    function secretThrow() { return "do not leak"; }
+
+    let attempt = 0;
+    const objectThrowResult = (await runValidation(
+      { ...validArgs, findings: [finding("f1")] },
+      {
+        all: async () => {
+          attempt += 1;
+          if (attempt === 1) throw { message: "first object error" };
+          throw { reason: "retry object reason" };
+        },
+      },
+    )) as ValidationResult[];
+    expect(objectThrowResult[0]?.error).toBe("Validation retry failed: retry object reason");
+
+    attempt = 0;
+    const fnThrowResult = (await runValidation(
+      { ...validArgs, findings: [finding("f1")] },
+      {
+        all: async () => {
+          attempt += 1;
+          if (attempt === 1) throw secretThrow;
+          return [];
+        },
+      },
+    )) as ValidationResult[];
+    expect(fnThrowResult[0]?.error).toBe("Validation retry returned no receipt for 'f1'.");
+
+    attempt = 0;
+    const fnRetryThrowResult = (await runValidation(
+      { ...validArgs, findings: [finding("f1")] },
+      {
+        all: async (tasks) => {
+          attempt += 1;
+          if (attempt === 1) {
+            return tasks.map(({ key }) => ({ key, ok: false, state: "failed", error: "first failed" }));
+          }
+          throw secretThrow;
+        },
+      },
+    )) as ValidationResult[];
+    expect(fnRetryThrowResult[0]?.error).toBe("first failed; Validation retry failed: [function secretThrow]");
+    expect(fnRetryThrowResult[0]?.error).not.toContain("do not leak");
   });
 
   test("preserves retry diagnostic on genuine verdictless receipts when retry fails or drops receipt", async () => {

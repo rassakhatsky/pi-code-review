@@ -290,6 +290,23 @@ describe("validation workflow tool_result handling", () => {
     expect(conflictDiagnostic).toContain("finding-2");
     expect(conflictDiagnostic).toContain("validate those findings manually");
 
+    // Multi-block or out-of-range confidence in one field must fail closed even
+    // when another field on the same receipt carries a clean verdict block.
+    const badConfidenceBlock = "VERDICT: confirmed\nCONFIDENCE: 101\nLABEL: issue (blocking)\nEVIDENCE: over 100";
+    for (const badOutput of [`${confirmedBlock}\n\n${rejectedBlock}`, badConfidenceBlock]) {
+      const malformedCrossFieldDetails = workflowDetails([
+        { key: "finding-1", ok: true, state: "completed", output: confirmedBlock },
+        { key: "finding-2", ok: true, state: "completed", output: badOutput, text: confirmedBlock },
+      ]);
+      const malformedPatch = await harness.lifecycle.get("tool_result")?.(
+        validationToolResult(validationInput(reviewWorkflowInput(context)), malformedCrossFieldDetails),
+        context,
+      );
+      const malformedDiagnostic = appendedDiagnostic(malformedPatch);
+      expect(malformedDiagnostic).toContain("finding-2");
+      expect(malformedDiagnostic).toContain("validate those findings manually");
+    }
+
     await completeEveryTodo(harness, context);
     await finishReviewTurn(harness, context);
     // Validation gaps stay non-fatal: the parent fills them in manually.
