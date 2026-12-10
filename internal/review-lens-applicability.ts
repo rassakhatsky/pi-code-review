@@ -177,8 +177,8 @@ const MARKUP_COMMENT_EXTENSIONS = new Set([
   ".vue",
 ]);
 
-const ERROR_HANDLING_PATTERN = /\b(catch|try|err|error|errors|promise|promises|reject|rejected|throw|throws|except|rescue|panic)\b/;
-const TYPE_DEFINITION_PATTERN = /\b(interface|type|struct|enum|trait|protocol|typedef|class)\b/;
+const ERROR_HANDLING_PATTERN = /\b(catch|try|err|error|errors|promise|promises|reject|rejected|throw|throws|except|rescue|panic)\b/i;
+const TYPE_DEFINITION_PATTERN = /\b(interface|type|struct|enum|trait|protocol|typedef|class)\b/i;
 
 interface FileProfile {
   hasCode: boolean;

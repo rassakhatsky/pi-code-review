@@ -108,6 +108,18 @@ describe("review lens applicability", () => {
     expect(selection.skipped).toEqual([]);
   });
 
+  test("detects capitalized error-handling constructs in added lines", () => {
+    const selection = selectApplicableReviewLenses({
+      changedFiles: ["test/review-scope.test.ts"],
+      committedDiff: diffFor([
+        { path: "test/review-scope.test.ts", added: ['await Promise.reject(new Error("boom"));'] },
+      ]),
+    });
+
+    expect(selection.applicable).toContain("silent-failure-hunter");
+    expect(skippedAgents(selection)).not.toContain("silent-failure-hunter");
+  });
+
   test("skips comment analysis when code adds no comments or docs", () => {
     const selection = selectApplicableReviewLenses({
       changedFiles: ["internal/review-scope.ts"],
