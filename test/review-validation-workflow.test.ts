@@ -274,7 +274,7 @@ describe("parallel per-finding validation workflow", () => {
 
     // Aggregate first fan-out rejection synthesizes failures, then the
     // parallel retry replaces them with remapped verdicts; when the retry
-    // also throws, synthetics are replaced by the retry diagnostic.
+    // also throws, synthetics are preserved and the retry diagnostic appended.
     const aggregate = successfulRuns((tasks, callCount) => {
       if (callCount === 1) throw new Error("fan-out unavailable");
       return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: verdictBlock(`retry:${key}`) }));
