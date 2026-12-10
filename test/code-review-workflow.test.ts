@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 import { classifyReviewerReceipt } from "../internal/review-outcome.ts";
+import { parseValidationVerdict, type ValidationVerdict } from "../internal/review-fanout-validation.ts";
 
 const workflow = readFileSync(new URL("../internal/code-review-workflow.md", import.meta.url), "utf8");
 const workflowScript = readFileSync(new URL("../internal/code-review-workflow.js", import.meta.url), "utf8");
@@ -111,6 +112,21 @@ describe("code review workflow delegation", () => {
   test("supports --deep bounded-history lookup per finding", () => {
     expect(workflow).toContain("$DEEP_MODE_DIRECTIVE");
     expect(workflow).toContain("Validation pass for each unique issue");
+  });
+
+  test("validates unique findings through the file-backed validation workflow", () => {
+    expect(workflow).toContain("$VALIDATION_WORKFLOW_SCRIPT_PATH");
+    expect(workflow).toContain('subagent({ workflow: $VALIDATION_WORKFLOW_SCRIPT_PATH, context: "fresh", async: false, args: { ... } })');
+    expect(workflow).toContain("never in the same reply as the step 5 reviewer fan-out");
+    expect(workflow).toContain("`reviewerStates` (`$REVIEWER_STATES_JSON`)");
+    expect(workflow).toContain("more than 20 candidates");
+    expect(workflow).toContain("validate every candidate finding");
+    expect(workflow).toContain("If subagents are unavailable, validate every candidate manually in the main session.");
+    // Serial parent-side validation was a documented shortcut; the parallel
+    // file-backed validation workflow replaces it.
+    expect(workflow).not.toContain("shortcut: per-finding validation stays serial");
+    expect(workflow).not.toContain("validate the findings manually and serially in the parent session");
+    expect(workflow).not.toContain("is not a focused-validation task dispatcher");
   });
 
   test("supports --reviewer author comments after the report", () => {
@@ -980,6 +996,77 @@ describe("code review workflow delegation", () => {
         { all: async (tasks) => tasks.map(({ key }) => ({ ...receipt, key })) },
       )) as WorkflowResult[];
       expect(projected?.ok).toBe(classifyReviewerReceipt(receipt, failureStates, successStates) ?? false);
+    }
+
+    // The validation workflow carries a second inline mirror of the same
+    // classifier; pin it against the canonical module the same way, giving
+    // every probe a full verdict block so only classification gates retry.
+    const validationScript = readFileSync(new URL("../internal/code-review-validation-workflow.js", import.meta.url), "utf8");
+    const AsyncFunctionValidation = Object.getPrototypeOf(async function () {}).constructor as new (
+      ...parameters: string[]
+    ) => WorkflowFunction;
+    const runValidation = new AsyncFunctionValidation("args", "runs", validationScript);
+    const verdictBlock = "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: parity probe";
+    for (const receipt of receipts) {
+      const [projected] = (await runValidation(
+        {
+          ...validScopeArgs,
+          summary: "parity probe",
+          runtimeAgents: runtimeAgentNames,
+          findings: [{
+            id: "f1",
+            checklistId: "code-reviewer",
+            title: "Parity probe",
+            location: "src/a.ts:1",
+            description: "Parity probe candidate",
+            evidence: "Parity probe evidence",
+          }],
+        },
+        { all: async (tasks) => tasks.map(({ key }) => ({ ...receipt, key, output: verdictBlock })) },
+      )) as WorkflowResult[];
+      expect(projected?.ok).toBe(classifyReviewerReceipt(receipt, failureStates, successStates) ?? false);
+    }
+
+    // Pin the mirrored validation verdict parser in code-review-validation-workflow.js
+    // against TS parseValidationVerdict across a shared corpus: JS retries iff
+    // TS returns undefined.
+    const verdictCorpus = [
+      "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: ok",
+      "VERDICT: rejected\r\nCONFIDENCE: 100\r\nLABEL: suggestion (non-blocking)\r\nEVIDENCE: crlf",
+      "  VERDICT: Confirmed  \n  CONFIDENCE: 0  \n  LABEL: todo (non-blocking)\n  EVIDENCE: indented",
+      "VERDICT: confirmed\nCONFIDENCE: 101\nLABEL: issue (blocking)\nEVIDENCE: over-100",
+      "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)",
+      "VERDICT: maybe\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: bad-verdict",
+      "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: one\n\nVERDICT: rejected\nCONFIDENCE: 80\nLABEL: issue (blocking)\nEVIDENCE: two",
+      "Prose mentioning VERDICT: confirmed without a structured block.",
+      "",
+    ];
+    for (const output of verdictCorpus) {
+      let calls = 0;
+      await runValidation(
+        {
+          ...validScopeArgs,
+          summary: "verdict parity probe",
+          runtimeAgents: runtimeAgentNames,
+          findings: [{
+            id: "f1",
+            checklistId: "code-reviewer",
+            title: "Verdict parity",
+            location: "src/a.ts:1",
+            description: "Verdict parity candidate",
+            evidence: "Verdict parity evidence",
+          }],
+        },
+        {
+          all: async (tasks) => {
+            calls += 1;
+            return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output }));
+          },
+        },
+      );
+      const verdict: ValidationVerdict | undefined = parseValidationVerdict(output);
+      const expectedRetry = verdict === undefined;
+      expect(calls).toBe(expectedRetry ? 2 : 1);
     }
   });
 });

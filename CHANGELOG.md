@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- Validate each unique candidate finding in parallel through a dedicated file-backed validation fan-out that routes findings to their checklist lens, retries a failed validation child once, and falls back to manual validation only for findings left without a verified verdict.
+
 ## [0.2.3]
 
 - Refuse to write `.pi/code-review-settings.json` through a symlinked `.pi` directory or file.

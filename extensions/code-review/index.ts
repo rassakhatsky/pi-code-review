@@ -53,6 +53,7 @@ import {
   mergeReviewSubagentResultFailures,
   reviewSubagentResultFailures,
   validateReviewSubagentFanout,
+  validateReviewValidationWorkflow,
   NO_REVIEW_FAILURE_REASON,
   REVIEW_SUBAGENT_FAILURE_STATES,
   REVIEW_SUBAGENT_SUCCESS_STATES,
@@ -111,6 +112,7 @@ const SUBAGENT_CALL_IN_PROGRESS_DIAGNOSTIC = "Rejected: a subagent call is alrea
 // fan-out from the extension-resolved runtimeAgents mapping and accepts the
 // states via args so the two sides cannot disagree.
 const WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../../internal/code-review-workflow.js", import.meta.url));
+const VALIDATION_WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../../internal/code-review-validation-workflow.js", import.meta.url));
 let cachedReviewWorkflowPrompt: string | undefined;
 function loadReviewWorkflowPrompt(): string {
   // Lazy so a missing prompt file fails review start, never extension load.
@@ -121,7 +123,7 @@ function loadReviewWorkflowPrompt(): string {
 }
 const FULL_REVIEW_SELECTION = "full";
 
-function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): string {
+function formatReviewToolFailureDiagnostic(content: unknown, details: unknown, label = "Reviewer workflow tool failed"): string {
   const parts: string[] = [];
   if (Array.isArray(content)) {
     for (const item of content) {
@@ -142,8 +144,8 @@ function formatReviewToolFailureDiagnostic(content: unknown, details: unknown): 
   const detail = [...new Set(parts)].join("; ");
   const boundedDetail = boundReviewFailureDetail(detail);
   return boundedDetail
-    ? `Reviewer workflow tool failed: ${boundedDetail}`
-    : `Reviewer workflow tool failed: ${NO_REVIEW_FAILURE_REASON}`;
+    ? `${label}: ${boundedDetail}`
+    : `${label}: ${NO_REVIEW_FAILURE_REASON}`;
 }
 
 
@@ -168,6 +170,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const runtimeAgentName = (name: string) => assets?.agents.find((agent) => agent.name === name)?.runtimeName ?? "";
     return loadReviewWorkflowPrompt()
       .replaceAll("$WORKFLOW_SCRIPT_PATH", JSON.stringify(WORKFLOW_SCRIPT_PATH))
+      .replaceAll("$VALIDATION_WORKFLOW_SCRIPT_PATH", JSON.stringify(VALIDATION_WORKFLOW_SCRIPT_PATH))
       .replaceAll("$SELECTED_CHECKLIST_ID", selectedAgent?.name ?? FULL_REVIEW_SELECTION)
       .replaceAll("$SELECTED_RUNTIME_AGENT", selectedAgent?.runtimeName ?? FULL_REVIEW_SELECTION)
       .replaceAll("$RUNTIME_CODE_REVIEWER", runtimeAgentName("code-reviewer"))
@@ -718,6 +721,30 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (!lifecycle.reviewTurnActive || event.toolName !== "subagent") return;
     const input = isRecord(event.input) ? event.input : {};
     const details = isRecord(event.details) ? event.details : {};
+    // A per-finding validation fan-out is a second top-level call. Handle it
+    // separately so it can never overwrite the settled primary fan-out state
+    // or arm a primary retry; failures stay non-fatal and only tell the
+    // parent to validate the affected candidates by hand.
+    if (input.workflow === VALIDATION_WORKFLOW_SCRIPT_PATH) {
+      let validationDiagnostic: string;
+      if (event.isError) {
+        validationDiagnostic = `${formatReviewToolFailureDiagnostic(event.content, event.details, "Validation workflow failed")} Validate the affected findings manually.`;
+      } else {
+        const validation = validateReviewValidationWorkflow(
+          input,
+          details,
+          lifecycle.reviewValidatedForegroundFanout,
+          lifecycle.activeReviewScope,
+          reviewGenerationRuntimeAgents(reviewGenerationForState(lifecycle.reviewTodoState)),
+          VALIDATION_WORKFLOW_SCRIPT_PATH,
+        );
+        if (validation.valid) return;
+        validationDiagnostic = validation.diagnostic;
+      }
+      return {
+        content: [...event.content, { type: "text" as const, text: validationDiagnostic }],
+      };
+    }
     const hasExplicitAsyncMode = input.async === true
       || typeof details.asyncId === "string"
       || typeof details.asyncDir === "string"
