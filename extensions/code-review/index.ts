@@ -172,7 +172,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       : undefined;
     const runtimeAgentName = (name: string) => assets?.agents.find((agent) => agent.name === name)?.runtimeName ?? "";
     const applicableLensNames = applicableReviewAgentNames(state);
-    const applicableSpecs = REVIEW_AGENT_SPECS.filter(({ name }) => applicableLensNames.includes(name));
+    const applicableSpecs = state?.mode === "single"
+      ? REVIEW_AGENT_SPECS
+      : REVIEW_AGENT_SPECS.filter(({ name }) => applicableLensNames.includes(name));
     const runtimeAgents = Object.fromEntries(applicableSpecs.map(({ name }) => [name, runtimeAgentName(name)]));
     const reviewerLenses = Object.fromEntries(applicableSpecs.map(({ name, description }) => [name, description]));
     const autoSkippedLenses = (state?.autoSkippedLenses ?? []).map((agent) => ({

@@ -227,10 +227,10 @@ export function reviewWorkflowInput(context: ExtensionContext) {
   const state = (context.sessionManager.getEntries().at(-1) as unknown as { data?: unknown })?.data as ReviewTodoState | undefined;
   if (!state?.scope || !state.generation) throw new Error("No active review scope is available for the workflow fixture.");
   const generationKey = createHash("sha256").update(state.generation).digest("hex");
-  const applicableLenses = new Set<string>(applicableReviewAgentNames(state));
+  const applicableLenses = state.mode === "single" ? undefined : new Set<string>(applicableReviewAgentNames(state));
   const runtimeAgents = Object.fromEntries(
     REVIEWER_CHECKLIST_IDS
-      .filter((key) => applicableLenses.has(key))
+      .filter((key) => applicableLenses === undefined || applicableLenses.has(key))
       .map((key) => [
         key,
         `pcr-${generationKey.slice(0, 32)}-${REVIEWER_CHECKLIST_IDS.indexOf(key) + 1}-${key}`,

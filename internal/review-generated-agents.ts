@@ -125,7 +125,11 @@ export function reviewGenerationForState(state: ReviewTodoState | undefined) {
 
 /** Runtime-agent mapping limited to lenses the checklist will actually fan out. */
 export function reviewStateRuntimeAgents(state: ReviewTodoState | undefined): Record<string, string> | undefined {
-  return reviewGenerationRuntimeAgents(reviewGenerationForState(state), applicableReviewAgentNames(state));
+  // Single-agent runs keep the full mapping: the workflow filters to the one
+  // selected pass, and validation may fall back to code-reviewer for a
+  // finding that no lens owns.
+  const lensNames = state?.mode === "single" ? undefined : applicableReviewAgentNames(state);
+  return reviewGenerationRuntimeAgents(reviewGenerationForState(state), lensNames);
 }
 
 
