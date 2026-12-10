@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   buildPrReviewPayload,
   CLEAN_PR_REVIEW_COMMENT,
+  defaultGhRunner,
   fetchExistingPrReviewComments,
   formatBlobPermalink,
   parsePrFindingsFromReport,
@@ -238,6 +242,52 @@ describe("gh wrapper functions", () => {
     expect(sent.commit_id).toBe(HEAD_SHA);
     expect(sent.event).toBe("COMMENT");
     expect(sent.comments).toHaveLength(1);
+  });
+
+  test("defaultGhRunner waits for child close after timeout and rejects early gh exit on stdin", async () => {
+    const binDir = mkdtempSync(join(tmpdir(), "fake-gh-"));
+    const ghPath = join(binDir, "gh");
+    const originalPath = process.env.PATH;
+    const writeGh = (script: string) => {
+      writeFileSync(ghPath, script);
+      chmodSync(ghPath, 0o755);
+    };
+    process.env.PATH = `${binDir}:${originalPath ?? ""}`;
+    try {
+      // SIGTERM handler lingers, then exits 0: rejection must wait for close.
+      writeGh([
+        "#!/usr/bin/env python3",
+        "import signal, sys, time",
+        "def on_term(_sig, _frm):",
+        "    time.sleep(0.3)",
+        "    sys.exit(0)",
+        "signal.signal(signal.SIGTERM, on_term)",
+        "while True: time.sleep(0.05)",
+        "",
+      ].join("\n"));
+      const startedAt = Date.now();
+      let timeoutError: Error | undefined;
+      try {
+        await defaultGhRunner(["api", "x"], { cwd: binDir, stdin: "{}", timeoutMs: 300 });
+      } catch (error) {
+        timeoutError = error as Error;
+      }
+      expect(timeoutError?.message).toContain("timed out");
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(500);
+
+      // gh exits at once while a large payload is written: EPIPE on stdin
+      // rejects instead of throwing uncaught.
+      writeGh("#!/bin/sh\nexit 42\n");
+      let pipeError: Error | undefined;
+      try {
+        await defaultGhRunner(["api", "x"], { cwd: binDir, stdin: "x".repeat(2_000_000), timeoutMs: 5_000 });
+      } catch (error) {
+        pipeError = error as Error;
+      }
+      expect(pipeError).toBeInstanceOf(Error);
+    } finally {
+      process.env.PATH = originalPath;
+    }
   });
 
   test("postPrReviewComments posts clean comment via gh pr comment", async () => {

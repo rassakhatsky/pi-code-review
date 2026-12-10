@@ -250,14 +250,22 @@ export const defaultGhRunner: GhCommandRunner = async (args, options) => {
     let stdout = "";
     let stderr = "";
     let settled = false;
-    const timer = setTimeout(() => {
+    let timedOut = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const settleReject = (error: Error) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      if (killTimer !== undefined) clearTimeout(killTimer);
+      reject(error);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      // Do not reject yet: the POST may still land. Terminate, escalate to
+      // SIGKILL after a grace period, and reject only once close fires.
+      timedOut = true;
       child.kill("SIGTERM");
-      const err = new Error(`gh timed out after ${options.timeoutMs}ms`) as Error & { killed?: boolean; stderr?: string };
-      err.killed = true;
-      err.stderr = stderr;
-      reject(err);
+      killTimer = setTimeout(() => child.kill("SIGKILL"), 1_000);
     }, options.timeoutMs);
 
     child.stdout.setEncoding("utf8");
@@ -268,13 +276,24 @@ export const defaultGhRunner: GhCommandRunner = async (args, options) => {
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
     });
-    child.on("error", (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(error);
+    child.on("error", (error) => settleReject(error));
+    child.stdin.on("error", (error) => {
+      // gh exiting early while a large payload is being written raises
+      // EPIPE on stdin; settle as a rejection instead of throwing uncaught.
+      child.kill("SIGTERM");
+      const err = error as Error & { stderr?: string };
+      err.stderr = stderr;
+      settleReject(err);
     });
     child.on("close", (code, signal) => {
+      if (killTimer !== undefined) clearTimeout(killTimer);
+      if (timedOut) {
+        const err = new Error(`gh timed out after ${options.timeoutMs}ms`) as Error & { killed?: boolean; stderr?: string };
+        err.killed = true;
+        err.stderr = stderr;
+        settleReject(err);
+        return;
+      }
       if (settled) return;
       settled = true;
       clearTimeout(timer);
