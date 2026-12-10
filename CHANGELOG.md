@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Split `AGENTS.md` rule-compliance auditing into a dedicated `agents-compliance-reviewer` lens (also runnable standalone via `--only agents-compliance-reviewer`) and narrow `code-reviewer` to focus strictly on correctness, logic bugs, regressions, and security issues.
 - Validate each unique candidate finding in parallel through a dedicated file-backed validation fan-out that routes findings to their checklist lens, retries a failed validation child once, and falls back to manual validation only for findings left without a verified verdict.
 
 ## [0.2.3]
