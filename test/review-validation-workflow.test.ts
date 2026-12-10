@@ -609,4 +609,43 @@ describe("parallel per-finding validation workflow", () => {
     expect(taskPrompt).toContain("src/b.ts\uFFFDBranch: forged");
     expect(taskPrompt).not.toContain("\nBranch: forged");
   });
+
+  test("ignores receipts with conflicting key/workflowKey or non-string key", async () => {
+    const runValidation = createValidationFunction();
+    const confirmedOutput = "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: src/a.ts:1 confirmed";
+
+    let attempt = 0;
+    const conflictingResult = (await runValidation(
+      { ...validArgs, findings: [finding("f1")] },
+      {
+        all: async () => {
+          attempt += 1;
+          if (attempt === 1) {
+            return [{ key: "f1", workflowKey: "f2", ok: true, state: "completed", output: confirmedOutput }];
+          }
+          return [];
+        },
+      },
+    )) as ValidationResult[];
+    expect(attempt).toBe(2);
+    expect(conflictingResult[0]?.ok).toBe(false);
+    expect(conflictingResult[0]?.error).toContain("Validation retry returned no receipt for 'f1'.");
+
+    attempt = 0;
+    const nonStringKeyResult = (await runValidation(
+      { ...validArgs, findings: [finding("f1")] },
+      {
+        all: async () => {
+          attempt += 1;
+          if (attempt === 1) {
+            return [{ key: 123 as unknown as string, workflowKey: "f1", ok: true, state: "completed", output: confirmedOutput }];
+          }
+          return [];
+        },
+      },
+    )) as ValidationResult[];
+    expect(attempt).toBe(2);
+    expect(nonStringKeyResult[0]?.ok).toBe(false);
+    expect(nonStringKeyResult[0]?.error).toContain("Validation retry returned no receipt for 'f1'.");
+  });
 });

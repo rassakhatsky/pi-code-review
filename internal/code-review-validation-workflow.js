@@ -1,3 +1,8 @@
+// Keep this JS workflow script dumb: Pi executes it via AsyncFunction with no
+// TypeScript or module imports. Limit it to fan-out orchestration and the
+// minimal retry gate; all authoritative validation and normalization live in TS
+// (internal/review-fanout-validation.ts).
+
 function requiredScopeString(name) {
   const value = args?.[name];
   if (typeof value !== "string" || value.trim().length === 0) {
@@ -173,8 +178,17 @@ const MAX_VALIDATION_ATTEMPTS = 2;
 
 function validationResultKey(result) {
   if (!result || typeof result !== "object") return undefined;
-  const key = typeof result.key === "string" ? result.key : result.workflowKey;
-  return typeof key === "string" && key.length > 0 ? key : undefined;
+  const { key, workflowKey } = result;
+  if (typeof key === "string") {
+    if (workflowKey !== undefined && (typeof workflowKey !== "string" || workflowKey !== key)) {
+      return undefined;
+    }
+    return key.length > 0 ? key : undefined;
+  }
+  if (key === undefined && typeof workflowKey === "string") {
+    return workflowKey.length > 0 ? workflowKey : undefined;
+  }
+  return undefined;
 }
 
 // Canonical precedence lives in internal/review-outcome.ts
