@@ -285,6 +285,22 @@ export function hasExpectedRuntimeAgentMapping(
     && expectedKeys.every((key) => value[key] === expected[key]);
 }
 
+// Mirror of one finding element in internal/code-review-validation-workflow.js:
+// the TS validator is the authoritative/fail-closed layer, so it must reject
+// the same malformed finding shapes the workflow script rejects.
+export interface ValidationFindingInput {
+  id: string;
+  checklistId?: string;
+  title: string;
+  location: string;
+  description: string;
+  evidence?: string;
+}
+
+function isNonEmptyString(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 export function validateReviewValidationWorkflow(
   input: Record<string, unknown>,
   details: Record<string, unknown>,
@@ -325,7 +341,7 @@ export function validateReviewValidationWorkflow(
       diagnostic: `${scopeDiagnostic} Validate the affected findings manually.`,
     };
   }
-  const parsedFindings = parseValidationWorkflowFindingIds(inputArgs);
+  const parsedFindings = parseValidationWorkflowFindingIds(inputArgs, expectedRuntimeAgents);
   const findingIds = parsedFindings.ok ? parsedFindings.ids : undefined;
   if (!hasExpectedRuntimeAgentMapping(inputArgs?.runtimeAgents, expectedRuntimeAgents)) {
     const affected = findingIds !== undefined && findingIds.length > 0
@@ -339,6 +355,13 @@ export function validateReviewValidationWorkflow(
         `Expected: ${reviewRuntimeAgentMappingText(expectedRuntimeAgents)};`,
         `received: ${reviewRuntimeAgentMappingText(inputArgs?.runtimeAgents)}.`,
       ].join(" "),
+    };
+  }
+
+  if (!isNonEmptyString(inputArgs?.diffDelivery) || !isNonEmptyString(inputArgs?.summary)) {
+    return {
+      valid: false,
+      diagnostic: "Validation workflow input did not include required diffDelivery/summary arguments; validate every candidate finding manually.",
     };
   }
 
@@ -430,13 +453,15 @@ function validationReceiptHasVerdict(receipt: ReviewSubagentResult): boolean {
   return validationReceiptVerdict(receipt) !== undefined;
 }
 
-// Mirror of MAX_VALIDATION_FINDINGS in internal/code-review-validation-workflow.js:
-// the TS validator is the fail-closed layer, so it must reject the same
-// oversized or duplicate-ID fan-outs the workflow script rejects.
+// Mirror of MAX_VALIDATION_FINDINGS and the finding-element checks in
+// internal/code-review-validation-workflow.js: the TS validator is the
+// fail-closed layer, so it must reject the same oversized, duplicate-ID,
+// malformed-field, and unmapped-checklist fan-outs the workflow script rejects.
 const MAX_VALIDATION_FINDINGS = 20;
 
 function parseValidationWorkflowFindingIds(
   inputArgs: Record<string, unknown> | undefined,
+  runtimeAgents: Readonly<Record<string, string>> | undefined,
 ): { ok: true; ids: string[] } | { ok: false; diagnostic: string } {
   if (inputArgs === undefined || !Array.isArray(inputArgs.findings) || inputArgs.findings.length === 0) {
     return { ok: false, diagnostic: "Validation workflow input did not include the candidate finding IDs;" };
@@ -455,6 +480,22 @@ function parseValidationWorkflowFindingIds(
     }
     seen.add(finding.id);
     ids.push(finding.id);
+    for (const field of ["title", "location", "description"] as const) {
+      if (!isNonEmptyString(finding[field])) {
+        return { ok: false, diagnostic: `Validation workflow input contained an invalid candidate finding '${finding.id}': ${field} must be a non-empty string;` };
+      }
+    }
+    if (finding.checklistId !== undefined) {
+      if (!isNonEmptyString(finding.checklistId)) {
+        return { ok: false, diagnostic: `Validation workflow input contained an invalid candidate finding '${finding.id}': checklistId must be a non-empty string;` };
+      }
+      const checklistId = (finding.checklistId as string).trim();
+      if (!isNonEmptyString(runtimeAgents?.[checklistId])) {
+        return { ok: false, diagnostic: `Validation workflow input contained an invalid candidate finding '${finding.id}': checklist ID '${checklistId}' has no mapped runtime agent;` };
+      }
+    } else if (!isNonEmptyString(runtimeAgents?.["code-reviewer"])) {
+      return { ok: false, diagnostic: `Validation workflow input contained an invalid candidate finding '${finding.id}': runtimeAgents['code-reviewer'] is required as the fallback for findings without a checklist ID;` };
+    }
   }
   return { ok: true, ids };
 }

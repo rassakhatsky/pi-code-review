@@ -388,6 +388,26 @@ describe("validation workflow tool_result handling", () => {
     expect(appendedDiagnostic(wrongScopePatch)).toContain("did not match the frozen review scope");
     expect(appendedDiagnostic(wrongScopePatch)).toContain("Validate the affected findings manually.");
 
+    // Malformed args the JS workflow rejects must fail closed in TS too,
+    // even when every ID carries an ok verdict receipt.
+    const malformedCases: Array<{ mutate: (input: ReturnType<typeof validationInput>) => void; diagnostic: string }> = [
+      { mutate: (input) => { input.args.summary = ""; }, diagnostic: "required diffDelivery/summary" },
+      { mutate: (input) => { input.args.diffDelivery = ""; }, diagnostic: "required diffDelivery/summary" },
+      { mutate: (input) => { input.args.findings = [{ ...validationFindings[0]!, title: "" }, validationFindings[1]!]; }, diagnostic: "title must be a non-empty string" },
+      { mutate: (input) => { input.args.findings = [{ ...validationFindings[0]!, checklistId: 42 as unknown as string }, validationFindings[1]!]; }, diagnostic: "checklistId must be a non-empty string" },
+      { mutate: (input) => { input.args.findings = [{ ...validationFindings[0]!, checklistId: "no-such-lens" }, validationFindings[1]!]; }, diagnostic: "has no mapped runtime agent" },
+    ];
+    for (const { mutate, diagnostic } of malformedCases) {
+      const malformed = validationInput(primary);
+      mutate(malformed);
+      const malformedPatch = await harness.lifecycle.get("tool_result")?.(
+        validationToolResult(malformed, validationDetails()),
+        context,
+      );
+      expect(appendedDiagnostic(malformedPatch)).toContain(diagnostic);
+      expect(appendedDiagnostic(malformedPatch)).toContain("validate every candidate finding manually");
+    }
+
     await completeEveryTodo(harness, context);
     await finishReviewTurn(harness, context);
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
