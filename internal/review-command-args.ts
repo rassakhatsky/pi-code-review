@@ -12,7 +12,7 @@ export const REVIEW_COMMAND_OPTIONS = [
   { flag: "--quick", help: "Run only the code-reviewer lens" },
   { flag: "--only <agent>", help: "Run only the named review lens" },
   { flag: "--deep", help: "Full reviewer set plus per-finding history lookups" },
-  { flag: "--full", help: "Force a whole-diff re-review even when the diff is unchanged" },
+  { flag: "--full", help: "Force a whole-diff re-review even when the diff is unchanged, and run every lens (disables auto-skip)" },
   { flag: "--nits", help: "Include nitpick (non-blocking) feedback; dropped by default" },
   { flag: "--reviewer", help: "Append compact per-issue comments for the PR author (location, issue, check, optional fix)" },
   { flag: "--pr <n>", help: "Add PR #n title/body as author-intent context (uses gh)" },

@@ -61,6 +61,8 @@ export interface ReviewTodoState {
   findingsCount?: number;
   /** Intent flags of the review run; missing (legacy) means a plain full review. */
   reviewIntent?: ReviewIntent;
+  /** Lenses the extension auto-skipped for this diff; their skipped rows do not fail coverage. */
+  autoSkippedLenses?: readonly ReviewAgentName[];
 }
 
 const MAX_TUI_DETAIL_CHARS = 500;
@@ -216,6 +218,45 @@ export function createReviewTodoState(
   };
 }
 
+export interface AutoSkippedReviewLens {
+  readonly agent: ReviewAgentName;
+  readonly reason: string;
+}
+
+/**
+ * Pre-mark lenses the extension proved inapplicable for this diff. The rows
+ * stay in the checklist (canonical layout) but are skipped with the reason so
+ * the model never spawns them and coverage finalization accepts them.
+ */
+export function applyAutoSkippedReviewLenses(
+  state: ReviewTodoState,
+  skipped: readonly AutoSkippedReviewLens[],
+  now = state.updatedAt,
+): ReviewTodoState {
+  if (state.mode !== "full" || skipped.length === 0) return state;
+  const reasons = new Map(skipped.map(({ agent, reason }) => [agent, reason]));
+  return {
+    ...state,
+    autoSkippedLenses: [...reasons.keys()],
+    items: state.items.map((item) => {
+      const reason = reasons.get(item.id as ReviewAgentName);
+      if (reason === undefined || item.status === "blocked") return { ...item };
+      return { ...item, status: "skipped" as const, detail: `skipped: ${reason}` };
+    }),
+    updatedAt: now,
+  };
+}
+
+/** Lens names that should still fan out for the active checklist. */
+export function applicableReviewAgentNames(state: ReviewTodoState | undefined): readonly ReviewAgentName[] {
+  if (!state) return REVIEW_AGENT_NAMES;
+  if (state.mode === "single") {
+    return state.agent !== undefined && isReviewAgentName(state.agent) ? [state.agent] : [];
+  }
+  const autoSkipped = new Set(state.autoSkippedLenses ?? []);
+  return REVIEW_AGENT_NAMES.filter((name) => !autoSkipped.has(name));
+}
+
 function expectedReviewTodoIds(state: Pick<ReviewTodoState, "mode" | "agent">): readonly string[] | undefined {
   const reviewerNames = state.mode === "single"
     ? state.agent && (REVIEW_AGENT_NAMES as readonly string[]).includes(state.agent)
@@ -267,12 +308,15 @@ function canonicalReviewTodoItems(
   });
 }
 
-function reviewTodoStateIsIncomplete(state: Pick<ReviewTodoState, "mode" | "agent" | "items">): boolean {
+function reviewTodoStateIsIncomplete(
+  state: Pick<ReviewTodoState, "mode" | "agent" | "items" | "autoSkippedLenses">,
+): boolean {
+  const autoSkipped = new Set<string>(state.autoSkippedLenses ?? []);
   return !reviewTodoItemsAreCanonical(state) || state.items.some((item) =>
     item.status === "pending"
     || item.status === "in_progress"
     || item.status === "blocked"
-    || (item.status === "skipped" && !REVIEW_OPTIONAL_TODO_IDS.has(item.id)),
+    || (item.status === "skipped" && !REVIEW_OPTIONAL_TODO_IDS.has(item.id) && !autoSkipped.has(item.id)),
   );
 }
 
@@ -634,8 +678,7 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
   ) return undefined;
   const hasReviewIntent = Object.prototype.hasOwnProperty.call(value, "reviewIntent");
   let reviewIntent: ReviewIntent | undefined;
-  if (hasReviewIntent) {
-    const intent = value.reviewIntent;
+  if (hasReviewIntent) {    const intent = value.reviewIntent;
     if (!isRecord(intent) || typeof intent.nits !== "boolean" || typeof intent.deep !== "boolean") return undefined;
     const hasPr = Object.prototype.hasOwnProperty.call(intent, "prNumber");
     if (hasPr && (!Number.isInteger(intent.prNumber) || (intent.prNumber as number) < 1)) return undefined;
@@ -647,6 +690,15 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
       ...(typeof intent.prNumber === "number" ? { prNumber: intent.prNumber as number } : {}),
       ...(intent.reviewer === true ? { reviewer: true } : {}),
     };
+  }
+
+  const hasAutoSkippedLenses = Object.prototype.hasOwnProperty.call(value, "autoSkippedLenses");
+  let autoSkippedLenses: ReviewAgentName[] | undefined;
+  if (hasAutoSkippedLenses) {
+    if (value.mode !== "full" || !Array.isArray(value.autoSkippedLenses)) return undefined;
+    if (value.autoSkippedLenses.some((agent) => !isReviewAgentName(agent))) return undefined;
+    if (new Set(value.autoSkippedLenses).size !== value.autoSkippedLenses.length) return undefined;
+    autoSkippedLenses = [...value.autoSkippedLenses] as ReviewAgentName[];
   }
 
   const items: ReviewTodoItem[] = [];
@@ -678,6 +730,7 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
     ...(hasOutcome ? { outcome: value.outcome as ReviewTodoOutcome } : {}),
     ...(hasFindingsCount ? { findingsCount: value.findingsCount as number } : {}),
     ...(reviewIntent ? { reviewIntent } : {}),
+    ...(autoSkippedLenses ? { autoSkippedLenses } : {}),
   };
 }
 

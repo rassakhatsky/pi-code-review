@@ -2495,10 +2495,86 @@ describe("code review extension foreground lifecycle", () => {
     const injected = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
     expect(injected).toContain('`selectedChecklistId` to `"code-reviewer"`');
     expect(injected).toContain(`\`selectedRuntimeAgent\` to \`"${runtime}"\``);
-    expect(injected).toContain(`"code-reviewer": "${runtime}"`);
-    expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|VALIDATION_WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_)/);
+    expect(injected).toContain(`"code-reviewer":"${runtime}"`);
+    expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|VALIDATION_WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_|AUTO_SKIPPED_)/);
 
     await finishReviewTurn(harness, context);
+  });
+
+  test("auto-skips inapplicable lenses on a docs-only diff and accepts the partial fan-out", async () => {
+    const { repoRoot } = createReviewRepository();
+    runGit(repoRoot, "switch", "main");
+    runGit(repoRoot, "switch", "-c", "docs-only");
+    writeFileSync(join(repoRoot, "README.md"), "# Docs\n");
+    runGit(repoRoot, "add", "README.md");
+    runGit(repoRoot, "commit", "-m", "docs only");
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "", context);
+    const state = harness.appendedStates.at(-1);
+    if (!state) throw new Error("No active checklist was persisted.");
+    const skippedLenses = [
+      "code-simplifier",
+      "pr-test-analyzer",
+      "silent-failure-hunter",
+      "type-design-analyzer",
+      "scale-lean-reviewer",
+    ] as const;
+    const applicableLenses = ["agents-compliance-reviewer", "code-reviewer", "comment-analyzer"];
+
+    expect(state.autoSkippedLenses).toEqual(skippedLenses);
+    for (const name of skippedLenses) {
+      expect(state.items.find((item) => item.id === name)).toMatchObject({
+        status: "skipped",
+        detail: "skipped: docs-only diff",
+      });
+    }
+    for (const name of applicableLenses) {
+      expect(state.items.find((item) => item.id === name)).toMatchObject({ status: "pending" });
+    }
+    expect(prompt).toContain("Auto-skipped for this diff");
+    expect(prompt).toContain("type-design-analyzer (docs-only diff)");
+
+    const input = reviewWorkflowInput(context);
+    expect(Object.keys(input.args.runtimeAgents).sort()).toEqual([...applicableLenses].sort());
+    await emitSuccessfulReviewerFanout(harness, context, Object.keys(input.args.runtimeAgents));
+
+    const tool = harness.tools.get("review_todo");
+    if (!tool) throw new Error("review_todo was not registered.");
+    for (const item of state.items) {
+      if (item.status === "skipped") continue;
+      await tool.execute("tool-call", { action: "complete", id: item.id }, undefined, undefined, context);
+    }
+    const finalState = await finalizeReview(harness, context);
+    expect(finalState).toMatchObject({ active: false, outcome: "complete" });
+    expect(finalState?.items.filter((item) => item.status === "skipped").map((item) => item.id)).toEqual([...skippedLenses]);
+  });
+
+  test("runs every lens with --full on a docs-only diff", async () => {
+    const { repoRoot } = createReviewRepository();
+    runGit(repoRoot, "switch", "main");
+    runGit(repoRoot, "switch", "-c", "docs-only-full");
+    writeFileSync(join(repoRoot, "README.md"), "# Docs\n");
+    runGit(repoRoot, "add", "README.md");
+    runGit(repoRoot, "commit", "-m", "docs only");
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "--full", context);
+    const state = harness.appendedStates.at(-1);
+    if (!state) throw new Error("No active checklist was persisted.");
+
+    expect(state.autoSkippedLenses).toBeUndefined();
+    const lensRows = state.items.filter((item) => new Set<string>(REVIEWER_CHECKLIST_IDS).has(item.id));
+    expect(lensRows.map((item) => item.status)).toEqual(REVIEWER_CHECKLIST_IDS.map(() => "pending"));
+    expect(prompt).not.toContain("Auto-skipped for this diff");
+    const input = reviewWorkflowInput(context);
+    expect(Object.keys(input.args.runtimeAgents).sort()).toEqual([...REVIEWER_CHECKLIST_IDS].sort());
+
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    expect((await finalizeReview(harness, context))?.outcome).toBe("complete");
   });
 
   test("completes a successful single-agent foreground review", async () => {
