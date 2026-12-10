@@ -648,4 +648,29 @@ describe("parallel per-finding validation workflow", () => {
     expect(nonStringKeyResult[0]?.ok).toBe(false);
     expect(nonStringKeyResult[0]?.error).toContain("Validation retry returned no receipt for 'f1'.");
   });
+
+  test("remaps production-shaped workflowKey retry receipts without losing the finding ID", async () => {
+    const runValidation = createValidationFunction();
+    const confirmedOutput = "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: src/a.ts:1 confirmed";
+
+    let attempt = 0;
+    const result = (await runValidation(
+      { ...validArgs, findings: [finding("f1")] },
+      {
+        all: async (tasks) => {
+          attempt += 1;
+          if (attempt === 1) {
+            return [{ workflowKey: tasks[0]!.key, exitCode: 1, error: "transient failure" }];
+          }
+          return [{ workflowKey: tasks[0]!.key, exitCode: 0, output: confirmedOutput }];
+        },
+      },
+    )) as ValidationResult[];
+
+    expect(attempt).toBe(2);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.key).toBe("f1");
+    expect(result[0]?.ok).toBe(true);
+    expect(result[0]?.output).toBe(confirmedOutput);
+  });
 });

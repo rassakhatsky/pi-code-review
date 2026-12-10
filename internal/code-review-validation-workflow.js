@@ -340,7 +340,9 @@ function validationRetryTask(task, attempt) {
 
 function remapValidationResultKey(result, key) {
   const source = result && typeof result === "object" ? result : {};
-  return { ...source, key };
+  const remapped = { ...source, key };
+  delete remapped.workflowKey;
+  return remapped;
 }
 
 const validationTasks = findings.map(validationTask);
