@@ -375,17 +375,23 @@ export function validateReviewValidationWorkflow(
   });
   if (unvalidatedIds.length === 0) return { valid: true, diagnostic: "" };
 
-  const failureDetail = unvalidatedIds
+  // Emit every unverified finding ID in full so manual fallback never misses a
+  // candidate under mass provider failure; bound only the diagnostic reasons.
+  const idList = unvalidatedIds.join(", ");
+  const reasonDetail = unvalidatedIds
     .map((id) => {
       const reason = (receiptsById.get(id) ?? [])
         .map((receipt) => reviewSubagentReceiptDiagnostic(receipt))
         .find((value): value is string => value !== undefined);
-      return reason === undefined ? id : `${id}: ${reason}`;
+      return reason === undefined ? undefined : `${id}: ${reason}`;
     })
+    .filter((entry): entry is string => entry !== undefined)
     .join("; ");
   return {
     valid: false,
-    diagnostic: `Validation workflow returned no verified verdict for ${boundReviewFailureDetail(failureDetail)}; validate those findings manually.`,
+    diagnostic: reasonDetail.length === 0
+      ? `Validation workflow returned no verified verdict for ${idList}; validate those findings manually.`
+      : `Validation workflow returned no verified verdict for ${idList} (${boundReviewFailureDetail(reasonDetail)}); validate those findings manually.`,
   };
 }
 
@@ -402,12 +408,12 @@ export function parseValidationVerdict(value: unknown): string | undefined {
 }
 
 function validationReceiptVerdict(receipt: ReviewSubagentResult): string | undefined {
-  const candidates = [receipt.output, receipt.result, receipt.text];
-  for (const candidate of candidates) {
+  const verdicts = new Set<string>();
+  for (const candidate of [receipt.output, receipt.result, receipt.text]) {
     const verdict = parseValidationVerdict(candidate);
-    if (verdict !== undefined) return verdict;
+    if (verdict !== undefined) verdicts.add(verdict);
   }
-  return undefined;
+  return verdicts.size === 1 ? [...verdicts][0] : undefined;
 }
 
 function validationReceiptHasVerdict(receipt: ReviewSubagentResult): boolean {

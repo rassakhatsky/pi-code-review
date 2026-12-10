@@ -369,4 +369,63 @@ describe("validation workflow tool_result handling", () => {
     await finishReviewTurn(harness, context);
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
   });
+
+  test("fails closed on cross-field verdict conflicts in a single receipt", async () => {
+    const { harness, context } = startLifecycleTurn();
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+
+    const input = validationInput(reviewWorkflowInput(context));
+    const confirmed = "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: a";
+    const rejected = "VERDICT: rejected\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: b";
+    const patch = await harness.lifecycle.get("tool_result")?.(
+      validationToolResult(input, {
+        mode: "workflow",
+        results: [
+          { key: "finding-1", ok: true, state: "completed", output: confirmed, text: rejected },
+          { key: "finding-2", ok: true, state: "completed", output: confirmed },
+        ],
+      }),
+      context,
+    );
+    const diagnostic = appendedDiagnostic(patch);
+    expect(diagnostic).toContain("finding-1");
+    expect(diagnostic).toContain("validate those findings manually");
+  });
+
+  test("preserves every unverified finding ID when mass failure reasons exceed the diagnostic cap", async () => {
+    const { harness, context } = startLifecycleTurn();
+    await startReviewTurn(harness, "code-review", "", context);
+    await emitSuccessfulReviewerFanout(harness, context);
+
+    const input = validationInput(reviewWorkflowInput(context));
+    const twentyFindings = Array.from({ length: 20 }, (_, index) => ({
+      id: `finding-${index + 1}`,
+      checklistId: "code-reviewer",
+      title: `Finding ${index + 1}`,
+      location: `src/file-${index + 1}.ts:1`,
+      description: "desc",
+      evidence: "ev",
+    }));
+    input.args.findings = twentyFindings;
+
+    const longReason = "provider rate limit exceeded while validating candidate finding with extended diagnostic payload";
+    const patch = await harness.lifecycle.get("tool_result")?.(
+      validationToolResult(input, {
+        mode: "workflow",
+        results: twentyFindings.map(({ id }) => ({
+          key: id,
+          ok: false,
+          state: "failed",
+          error: longReason,
+        })),
+      }),
+      context,
+    );
+    const diagnostic = appendedDiagnostic(patch);
+    for (const { id } of twentyFindings) {
+      expect(diagnostic).toContain(id);
+    }
+    expect(diagnostic).toContain("validate those findings manually");
+  });
 });

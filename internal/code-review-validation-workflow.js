@@ -192,39 +192,71 @@ function validationResultSucceeded(result) {
 // Mirror of parseValidationVerdict in internal/review-fanout-validation.ts:
 // a usable receipt must carry exactly one anchored verdict block with all
 // four fields and an in-range confidence.
-function validationResultHasVerdict(result) {
-  if (!result || typeof result !== "object") return false;
-  const block = /^[ \t]*VERDICT:[ \t]*(confirmed|rejected)[ \t]*\r?\n[ \t]*CONFIDENCE:[ \t]*(\d{1,3})[ \t]*\r?\n[ \t]*LABEL:[ \t]*(\S[^\r\n]*)\r?\n[ \t]*EVIDENCE:[ \t]*(\S[^\r\n]*)$/gim;
+const VALIDATION_VERDICT_BLOCK =
+  /^[ \t]*VERDICT:[ \t]*(confirmed|rejected)[ \t]*\r?\n[ \t]*CONFIDENCE:[ \t]*(\d{1,3})[ \t]*\r?\n[ \t]*LABEL:[ \t]*(\S[^\r\n]*)\r?\n[ \t]*EVIDENCE:[ \t]*(\S[^\r\n]*)$/gim;
+
+function parseValidationVerdict(value) {
+  if (typeof value !== "string") return undefined;
+  const matches = [...value.matchAll(VALIDATION_VERDICT_BLOCK)];
+  if (matches.length !== 1) return undefined;
+  const [, verdict, confidence] = matches[0];
+  if (Number(confidence) > 100) return undefined;
+  return verdict.toLowerCase();
+}
+
+function validationResultVerdictInfo(result) {
+  if (!result || typeof result !== "object") return { verdict: undefined, field: undefined, conflict: false };
   const candidates = [result.output, result.result, result.text];
-  return candidates.some((value) => {
-    if (typeof value !== "string") return false;
-    const matches = [...value.matchAll(block)];
-    return matches.length === 1 && Number(matches[0][2]) <= 100;
-  });
+  const verdicts = new Set();
+  let firstField;
+  for (const value of candidates) {
+    const verdict = parseValidationVerdict(value);
+    if (verdict !== undefined) {
+      verdicts.add(verdict);
+      if (firstField === undefined) firstField = value;
+    }
+  }
+  if (verdicts.size > 1) return { verdict: undefined, field: undefined, conflict: true };
+  if (verdicts.size === 1) return { verdict: [...verdicts][0], field: firstField, conflict: false };
+  return { verdict: undefined, field: undefined, conflict: false };
+}
+
+function validationResultHasVerdict(result) {
+  return validationResultVerdictInfo(result).verdict !== undefined;
 }
 
 function projectedValidationResult(result) {
   const source = result && typeof result === "object" ? result : {};
   const key = validationResultKey(source);
   // The retry gate accepts a verdict in output/result/text; carry the
-  // verdict-bearing field into output so the parent validator (which sees
-  // only projected receipts) does not lose it.
-  const verdictOutput = [source.output, source.result, source.text]
-    .find((value) => validationResultHasVerdict({ output: value }));
+  // verdict-bearing field into output when unambiguous, and clear output on
+  // cross-field conflicts so the parent validator fails closed.
+  const verdictInfo = validationResultVerdictInfo(source);
+  const baseError = source.error ?? source.reason ?? source.message;
   const projected = {
     key,
     ok: validationResultSucceeded(source),
     state: source.state,
-    output: verdictOutput ?? source.output,
+    output: verdictInfo.conflict ? undefined : (verdictInfo.field ?? source.output),
     // Keep direct provider/model diagnostics in the canonical error field so
     // the parent can format them without changing success classification.
-    error: source.error ?? source.reason ?? source.message,
+    error: verdictInfo.conflict
+      ? (baseError ? `${baseError}; Conflicting validation verdicts across receipt fields.` : "Conflicting validation verdicts across receipt fields.")
+      : baseError,
     stopped: source.stopped,
     detached: source.detached,
     terminalOutcome: source.terminalOutcome,
   };
   if (source.exitCode !== undefined) projected.exitCode = source.exitCode;
   return projected;
+}
+
+function withRetryDiagnostic(existing, retryDiagnostic) {
+  const baseError = existing.error ?? existing.reason ?? existing.message;
+  return {
+    ...existing,
+    error: baseError ? `${baseError}; ${retryDiagnostic}` : retryDiagnostic,
+  };
 }
 
 function syntheticValidationFailure(key, diagnostic) {
@@ -294,15 +326,16 @@ if (retryTasks.length > 0 && MAX_VALIDATION_ATTEMPTS > 1) {
     retryOk = true;
   } catch (error) {
     // Preserve genuine first-attempt receipts when the retry fan-out cannot
-    // start. Replace only synthetic placeholders (from an aggregate fan-out
-    // failure) or missing entries so the parent sees the retry diagnostic.
+    // start, appending the retry diagnostic so the parent sees why the retry
+    // failed. Replace synthetic placeholders or missing entries outright.
     const diagnostic = error instanceof Error ? error.message : String(error);
+    const retryDiagnostic = `Validation retry failed: ${diagnostic}`;
     for (const { task } of attempts) {
-      if (resultsByKey.get(task.key)?.synthetic === true || !resultsByKey.has(task.key)) {
-        resultsByKey.set(
-          task.key,
-          syntheticValidationFailure(task.key, `Validation retry failed: ${diagnostic}`),
-        );
+      const existing = resultsByKey.get(task.key);
+      if (existing?.synthetic === true || existing === undefined) {
+        resultsByKey.set(task.key, syntheticValidationFailure(task.key, retryDiagnostic));
+      } else {
+        resultsByKey.set(task.key, withRetryDiagnostic(existing, retryDiagnostic));
       }
     }
     retryResults = [];
@@ -317,11 +350,14 @@ if (retryTasks.length > 0 && MAX_VALIDATION_ATTEMPTS > 1) {
       extraResults.push(...retryMatches.slice(1).map((result) => remapValidationResultKey(result, task.key)));
       if (retryResult !== undefined) {
         resultsByKey.set(task.key, remapValidationResultKey(retryResult, task.key));
-      } else if (resultsByKey.get(task.key)?.synthetic === true || !resultsByKey.has(task.key)) {
-        resultsByKey.set(
-          task.key,
-          syntheticValidationFailure(task.key, `Validation retry returned no receipt for '${task.key}'.`),
-        );
+      } else {
+        const retryDiagnostic = `Validation retry returned no receipt for '${task.key}'.`;
+        const existing = resultsByKey.get(task.key);
+        if (existing?.synthetic === true || existing === undefined) {
+          resultsByKey.set(task.key, syntheticValidationFailure(task.key, retryDiagnostic));
+        } else {
+          resultsByKey.set(task.key, withRetryDiagnostic(existing, retryDiagnostic));
+        }
       }
     }
   }

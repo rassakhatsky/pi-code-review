@@ -291,12 +291,14 @@ describe("parallel per-finding validation workflow", () => {
     const runValidation = createValidationFunction();
     const result = await runValidation(validArgs, failRetry) as Array<Record<string, unknown>>;
 
-    expect(result.find((receipt) => receipt.key === "f1")).toMatchObject({
+    const f1Receipt = result.find((receipt) => receipt.key === "f1");
+    expect(f1Receipt).toMatchObject({
       key: "f1",
       ok: false,
       state: "failed",
-      error: "provider unavailable",
     });
+    expect(f1Receipt?.error).toContain("provider unavailable");
+    expect(f1Receipt?.error).toContain("Validation retry failed:");
     expect(result.find((receipt) => receipt.key === "f2")).toMatchObject({ key: "f2", ok: true, output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first:f2" });
   });
 
@@ -361,5 +363,67 @@ describe("parallel per-finding validation workflow", () => {
       runtimeAgents: { "code-reviewer": "" },
     }, runs))).toContain("missing non-empty runtime agent for code-reviewer");
     expect(calls).toHaveLength(0);
+  });
+
+  test("treats cross-field verdict conflicts as unverified and retries them", async () => {
+    const runValidation = createValidationFunction();
+    const calls: ValidationTask[][] = [];
+    const confirmed = "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first";
+    const rejected = "VERDICT: rejected\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: second";
+
+    const result = (await runValidation(
+      { ...validArgs, findings: [finding("f1")] },
+      {
+        all: async (tasks) => {
+          calls.push(tasks);
+          return tasks.map(({ key }) => ({
+            key,
+            ok: true,
+            state: "completed",
+            output: confirmed,
+            text: rejected,
+          }));
+        },
+      },
+    )) as ValidationResult[];
+
+    expect(calls).toHaveLength(2);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.output).toBeUndefined();
+    expect(result[0]?.error).toContain("Conflicting validation verdicts across receipt fields");
+  });
+
+  test("preserves retry diagnostic on genuine verdictless receipts when retry fails or drops receipt", async () => {
+    const runValidation = createValidationFunction();
+
+    let attempt = 0;
+    const thrownResult = (await runValidation(
+      { ...validArgs, findings: [finding("f1")] },
+      {
+        all: async (tasks) => {
+          attempt += 1;
+          if (attempt === 1) {
+            return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: "prose without verdict" }));
+          }
+          throw new Error("retry boom");
+        },
+      },
+    )) as ValidationResult[];
+    expect(thrownResult[0]?.error).toContain("Validation retry failed: retry boom");
+
+    attempt = 0;
+    const missingResult = (await runValidation(
+      { ...validArgs, findings: [finding("f1")] },
+      {
+        all: async (tasks) => {
+          attempt += 1;
+          if (attempt === 1) {
+            return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: "prose without verdict" }));
+          }
+          return [];
+        },
+      },
+    )) as ValidationResult[];
+    expect(missingResult[0]?.error).toContain("Validation retry returned no receipt for 'f1'.");
   });
 });
