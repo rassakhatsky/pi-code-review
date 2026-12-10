@@ -231,6 +231,12 @@ function validationResultHasVerdict(result) {
   return validationResultVerdictInfo(result).verdict !== undefined;
 }
 
+// Mirror diagnosticText fallthrough: an empty/whitespace error must not
+// shadow a real reason/message diagnostic.
+function firstNonEmptyDiagnostic(...values) {
+  return values.find((value) => value != null && String(value).trim().length > 0);
+}
+
 function projectedValidationResult(result) {
   const source = result && typeof result === "object" ? result : {};
   const key = validationResultKey(source);
@@ -238,7 +244,7 @@ function projectedValidationResult(result) {
   // verdict-bearing field into output when unambiguous, and clear output on
   // cross-field conflicts so the parent validator fails closed.
   const verdictInfo = validationResultVerdictInfo(source);
-  const baseError = source.error ?? source.reason ?? source.message;
+  const baseError = firstNonEmptyDiagnostic(source.error, source.reason, source.message);
   const projected = {
     key,
     ok: validationResultSucceeded(source),
@@ -258,7 +264,7 @@ function projectedValidationResult(result) {
 }
 
 function withRetryDiagnostic(existing, retryDiagnostic) {
-  const baseError = existing.error ?? existing.reason ?? existing.message;
+  const baseError = firstNonEmptyDiagnostic(existing.error, existing.reason, existing.message);
   return {
     ...existing,
     error: baseError ? `${baseError}; ${retryDiagnostic}` : retryDiagnostic,

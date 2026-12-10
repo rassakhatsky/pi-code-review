@@ -300,6 +300,32 @@ describe("parallel per-finding validation workflow", () => {
     expect(f1Receipt?.error).toContain("provider unavailable");
     expect(f1Receipt?.error).toContain("Validation retry failed:");
     expect(result.find((receipt) => receipt.key === "f2")).toMatchObject({ key: "f2", ok: true, output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first:f2" });
+
+    // An empty error must not shadow the real reason diagnostic: the retry
+    // merge (withRetryDiagnostic) and the final projection both fall through
+    // to reason/message like TS diagnosticText does.
+    const emptyErrorFirst = successfulRuns((tasks, callCount) => callCount > 1
+      ? undefined
+      : tasks.map(({ key }) => (key === "f1"
+        ? { key, ok: false, state: "failed", error: "", reason: "first real reason" }
+        : { key, ok: true, state: "completed", output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first:f2" })));
+    const failRetryAfterEmptyError: ValidationRuns = {
+      all: async (tasks) => {
+        if (emptyErrorFirst.calls.length > 0) throw new Error("retry unavailable");
+        return emptyErrorFirst.runs.all(tasks);
+      },
+    };
+    const emptyErrorResult = await runValidation(validArgs, failRetryAfterEmptyError) as Array<Record<string, unknown>>;
+    expect(emptyErrorResult.find((receipt) => receipt.key === "f1")?.error).toContain("first real reason");
+    expect(emptyErrorResult.find((receipt) => receipt.key === "f1")?.error).toContain("Validation retry failed:");
+
+    const emptyErrorRetry = successfulRuns((tasks, callCount) => callCount > 1
+      ? tasks.map(({ key }) => ({ key, ok: false, state: "failed", error: "   ", reason: "retry real reason" }))
+      : tasks.map(({ key }) => (key === "f1"
+        ? { key, ok: false, state: "failed", error: "first unavailable" }
+        : { key, ok: true, state: "completed", output: "VERDICT: confirmed\nCONFIDENCE: 90\nLABEL: issue (blocking)\nEVIDENCE: first:f2" })));
+    const emptyErrorRetryResult = await runValidation(validArgs, emptyErrorRetry.runs) as Array<Record<string, unknown>>;
+    expect(emptyErrorRetryResult.find((receipt) => receipt.key === "f1")?.error).toBe("retry real reason");
   });
 
   test("rejects empty or malformed findings", async () => {
