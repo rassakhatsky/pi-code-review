@@ -289,6 +289,7 @@ export function validateReviewValidationWorkflow(
   input: Record<string, unknown>,
   details: Record<string, unknown>,
   primaryFanoutSettled: boolean,
+  expectedScope: ReviewDiffScope | undefined,
   expectedRuntimeAgents: Readonly<Record<string, string>> | undefined,
   workflowScriptPath: string,
 ): { valid: boolean; diagnostic: string } {
@@ -317,6 +318,13 @@ export function validateReviewValidationWorkflow(
   }
 
   const inputArgs = isRecord(input.args) ? input.args : undefined;
+  const scopeDiagnostic = reviewWorkflowScopeDiagnostic(input, expectedScope);
+  if (scopeDiagnostic) {
+    return {
+      valid: false,
+      diagnostic: `${scopeDiagnostic} Validate the affected findings manually.`,
+    };
+  }
   if (!hasExpectedRuntimeAgentMapping(inputArgs?.runtimeAgents, expectedRuntimeAgents)) {
     return {
       valid: false,

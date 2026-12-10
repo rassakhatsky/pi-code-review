@@ -336,6 +336,15 @@ describe("validation workflow tool_result handling", () => {
     );
     expect(appendedDiagnostic(mismatchedPatch)).toContain("did not match the active generation");
 
+    const wrongScope = validationInput(primary);
+    wrongScope.args.branch = "wrong-branch";
+    const wrongScopePatch = await harness.lifecycle.get("tool_result")?.(
+      validationToolResult(wrongScope, validationDetails()),
+      context,
+    );
+    expect(appendedDiagnostic(wrongScopePatch)).toContain("did not match the frozen review scope");
+    expect(appendedDiagnostic(wrongScopePatch)).toContain("Validate the affected findings manually.");
+
     await completeEveryTodo(harness, context);
     await finishReviewTurn(harness, context);
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });

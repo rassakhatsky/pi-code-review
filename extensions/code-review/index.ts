@@ -732,6 +732,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           input,
           details,
           lifecycle.reviewValidatedForegroundFanout,
+          lifecycle.activeReviewScope,
           reviewGenerationRuntimeAgents(reviewGenerationForState(lifecycle.reviewTodoState)),
           VALIDATION_WORKFLOW_SCRIPT_PATH,
         ).diagnostic;
