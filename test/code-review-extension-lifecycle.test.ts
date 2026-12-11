@@ -382,7 +382,7 @@ describe("code review extension foreground lifecycle", () => {
         expect(readCalls().some((line) => line.includes("reviews"))).toBe(false);
       }
 
-      // 5. Interactive confirm accepted refetches existing comments and posts.
+      // 5. Interactive confirm accepted posts the confirmed snapshot without refetching.
       {
         clearCalls();
         const { harness, context } = startLifecycleTurn();
@@ -394,7 +394,7 @@ describe("code review extension foreground lifecycle", () => {
         await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
         expect(harness.notifications).toContainEqual({ message: "Posted 1 inline comment to PR #42.", level: "info" });
         const calls = readCalls();
-        expect(calls.filter((line) => line.includes("pulls/42/comments")).length).toBe(2);
+        expect(calls.filter((line) => line.includes("pulls/42/comments")).length).toBe(1);
         expect(calls.some((line) => line.includes("pulls/42/reviews"))).toBe(true);
       }
 

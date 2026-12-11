@@ -255,7 +255,7 @@ async function maybePostPrReviewComments(
     );
     return;
   }
-  if (built.kind === "clean" && ctx.hasUI) {
+  if (built.kind === "clean") {
     const cleanCheck = await hasExistingCleanPrComment(commentRepoRoot, resolved.target);
     if (cleanCheck.error) {
       ctx.ui.notify(cleanCheck.error, "error");
@@ -277,7 +277,7 @@ async function maybePostPrReviewComments(
     ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}.`, "info");
     return;
   }
-  if (ctx.hasUI && !await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
+  if ((ctx.hasUI || built.kind === "clean") && !await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
     return;
   }
   const posted = await postPrReviewComments({
@@ -285,7 +285,8 @@ async function maybePostPrReviewComments(
     target: resolved.target,
     headSha: commentHeadSha,
     reportText,
-    existingComments: ctx.hasUI ? undefined : fetched?.comments,
+    existingComments: fetched?.comments,
+    skipCleanDuplicateCheck: built.kind === "clean",
   });
   const level = !posted.ok ? "error" : posted.kind === "review" && posted.partial ? "warning" : "info";
   ctx.ui.notify(posted.ok ? posted.message : posted.error, level);

@@ -217,6 +217,8 @@ describe("gh wrapper functions", () => {
         throw new Error("HTTP 500 Internal Server Error");
       }) as GhCommandRunner,
       (async () => ({ stdout: JSON.stringify({ message: "unexpected object" }), stderr: "" })) as GhCommandRunner,
+      (async () => ({ stdout: JSON.stringify([null]), stderr: "" })) as GhCommandRunner,
+      (async () => ({ stdout: JSON.stringify([{ path: 123, line: 1, body: "bad" }]), stderr: "" })) as GhCommandRunner,
     ]) {
       const fetchRes = await fetchExistingPrReviewComments("/tmp/repo", TARGET, badRunner);
       expect(fetchRes.error).toBeDefined();
@@ -512,19 +514,33 @@ describe("gh wrapper functions", () => {
     });
     expect(calls[1]).toEqual(["pr", "comment", "42", "--body", CLEAN_PR_REVIEW_COMMENT]);
 
-    // A rerun finds the prior clean summary and posts nothing new.
+    // A rerun finds the prior clean summary on page 1 without fetching page 2.
     alreadyPosted = true;
     const callCount = calls.length;
+    const pagedRunner: GhCommandRunner = async (args) => {
+      calls.push(args);
+      if (args[0] === "api") {
+        return {
+          stdout: JSON.stringify(
+            Array.from({ length: 100 }, (_, i) => ({
+              body: i === 0 ? CLEAN_PR_REVIEW_COMMENT : `comment ${i}`,
+            })),
+          ),
+          stderr: "",
+        };
+      }
+      return { stdout: "", stderr: "" };
+    };
     const duplicate = await postPrReviewComments({
       repoRoot: "/tmp/repo",
       target: TARGET,
       headSha: HEAD_SHA,
       reportText: report,
-      runner,
+      runner: pagedRunner,
     });
     expect(duplicate.ok).toBe(true);
     if (duplicate.ok && duplicate.kind === "clean") expect(duplicate.message).toContain("already posted");
-    expect(calls.slice(callCount).some((args) => args[0] === "pr")).toBe(false);
+    expect(calls.slice(callCount)).toEqual([["api", "repos/acme/widgets/issues/42/comments?per_page=100&page=1"]]);
   });
 
   test("fails closed on missing or prose-only Findings sections", async () => {

@@ -261,6 +261,7 @@ export const defaultGhRunner: GhCommandRunner = async (args, options) => {
     let stderr = "";
     let settled = false;
     let timedOut = false;
+    let stdinError: Error | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const settleReject = (error: Error) => {
       if (settled) return;
@@ -269,13 +270,18 @@ export const defaultGhRunner: GhCommandRunner = async (args, options) => {
       if (killTimer !== undefined) clearTimeout(killTimer);
       reject(error);
     };
+    const terminateChild = () => {
+      child.kill("SIGTERM");
+      if (killTimer === undefined) {
+        killTimer = setTimeout(() => child.kill("SIGKILL"), 1_000);
+      }
+    };
     const timer = setTimeout(() => {
       if (settled) return;
       // Do not reject yet: the request may still land. Terminate, escalate to
       // SIGKILL after a grace period, and reject only once close fires.
       timedOut = true;
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), 1_000);
+      terminateChild();
     }, options.timeoutMs);
 
     child.stdout!.setEncoding("utf8");
@@ -290,11 +296,9 @@ export const defaultGhRunner: GhCommandRunner = async (args, options) => {
     if (hasStdin && child.stdin) {
       child.stdin.on("error", (error) => {
         // gh exiting early while a large payload is being written raises
-        // EPIPE on stdin; settle as a rejection instead of throwing uncaught.
-        child.kill("SIGTERM");
-        const err = error as Error & { stderr?: string };
-        err.stderr = stderr;
-        settleReject(err);
+        // EPIPE on stdin; terminate and wait for close so full stderr is preserved.
+        stdinError = error;
+        terminateChild();
       });
     }
     child.on("close", (code, signal) => {
@@ -309,8 +313,14 @@ export const defaultGhRunner: GhCommandRunner = async (args, options) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (code === 0) {
+      if (code === 0 && stdinError === undefined) {
         resolve({ stdout, stderr });
+        return;
+      }
+      if (code === 0 && stdinError !== undefined) {
+        const err = stdinError as Error & { stderr?: string };
+        err.stderr = stderr;
+        reject(err);
         return;
       }
       const err = new Error(`gh exited with code ${code ?? "null"}`) as Error & {
@@ -387,12 +397,27 @@ export async function fetchPrHeadSha(
 
 const GH_COMMENTS_PAGE_SIZE = 100;
 
-async function fetchPaginatedGhComments(
+function parseCommentEntry(item: unknown): ExistingPrReviewComment | undefined {
+  if (typeof item !== "object" || item === null || Array.isArray(item)) return undefined;
+  const record = item as Record<string, unknown>;
+  if (record.path !== undefined && record.path !== null && typeof record.path !== "string") return undefined;
+  if (record.line !== undefined && record.line !== null && typeof record.line !== "number") return undefined;
+  if (record.original_line !== undefined && record.original_line !== null && typeof record.original_line !== "number") return undefined;
+  if (record.body !== undefined && record.body !== null && typeof record.body !== "string") return undefined;
+  return {
+    path: typeof record.path === "string" ? record.path : undefined,
+    line: typeof record.line === "number" ? record.line : null,
+    original_line: typeof record.original_line === "number" ? record.original_line : null,
+    body: typeof record.body === "string" ? record.body : undefined,
+  };
+}
+
+async function visitPaginatedGhComments(
   repoRoot: string,
   endpoint: string,
   runner: GhCommandRunner,
-): Promise<{ comments?: ExistingPrReviewComment[]; error?: string }> {
-  const comments: ExistingPrReviewComment[] = [];
+  onPage: (pageComments: ExistingPrReviewComment[]) => boolean | void,
+): Promise<{ error?: string }> {
   for (let page = 1; ; page++) {
     let stdout: string;
     try {
@@ -416,8 +441,16 @@ async function fetchPaginatedGhComments(
     if (!Array.isArray(parsed)) {
       return { error: `Failed to parse existing PR comments from ${endpoint}: expected JSON array.` };
     }
-    comments.push(...(parsed as ExistingPrReviewComment[]));
-    if (parsed.length < GH_COMMENTS_PAGE_SIZE) return { comments };
+    const pageComments: ExistingPrReviewComment[] = [];
+    for (const item of parsed) {
+      const entry = parseCommentEntry(item);
+      if (!entry) {
+        return { error: `Failed to parse existing PR comments from ${endpoint}: malformed comment entry.` };
+      }
+      pageComments.push(entry);
+    }
+    if (onPage(pageComments) === true) return {};
+    if (parsed.length < GH_COMMENTS_PAGE_SIZE) return {};
   }
 }
 
@@ -426,15 +459,19 @@ export async function fetchExistingPrReviewComments(
   target: PrRepoTarget,
   runner: GhCommandRunner = defaultGhRunner,
 ): Promise<{ comments?: ExistingPrReviewComment[]; error?: string }> {
-  const fetched = await fetchPaginatedGhComments(
+  const comments: ExistingPrReviewComment[] = [];
+  const fetched = await visitPaginatedGhComments(
     repoRoot,
     `repos/${target.owner}/${target.repo}/pulls/${target.prNumber}/comments`,
     runner,
+    (pageComments) => {
+      comments.push(...pageComments);
+    },
   );
   if (fetched.error) {
     return { error: fetched.error.replace("existing PR comments from", `existing PR #${target.prNumber} comments from`) };
   }
-  return fetched;
+  return { comments };
 }
 
 export async function hasExistingCleanPrComment(
@@ -443,15 +480,21 @@ export async function hasExistingCleanPrComment(
   runner: GhCommandRunner = defaultGhRunner,
 ): Promise<{ duplicate?: boolean; error?: string }> {
   // Clean summaries post as ordinary issue comments, not review comments.
-  const fetched = await fetchPaginatedGhComments(
+  // Scan page-by-page and stop as soon as a matching summary is found.
+  let duplicate = false;
+  const fetched = await visitPaginatedGhComments(
     repoRoot,
     `repos/${target.owner}/${target.repo}/issues/${target.prNumber}/comments`,
     runner,
+    (pageComments) => {
+      if (pageComments.some((comment) => typeof comment.body === "string" && comment.body.trim() === CLEAN_PR_REVIEW_COMMENT)) {
+        duplicate = true;
+        return true;
+      }
+      return false;
+    },
   );
   if (fetched.error) return { error: fetched.error };
-  const duplicate = (fetched.comments ?? []).some(
-    (comment) => typeof comment.body === "string" && comment.body.trim() === CLEAN_PR_REVIEW_COMMENT,
-  );
   return { duplicate };
 }
 
@@ -461,6 +504,7 @@ export async function postPrReviewComments(options: {
   headSha: string;
   reportText: string;
   existingComments?: readonly ExistingPrReviewComment[];
+  skipCleanDuplicateCheck?: boolean;
   runner?: GhCommandRunner;
 }): Promise<PostPrReviewResult> {
   const runner = options.runner ?? defaultGhRunner;
@@ -473,7 +517,7 @@ export async function postPrReviewComments(options: {
   }
   // Clean verdicts need no review-comment dedupe fetch; check prior clean
   // summaries instead so a rerun does not repost the identical comment.
-  if (findingsCount === 0) {
+  if (findingsCount === 0 && !options.skipCleanDuplicateCheck) {
     const cleanCheck = await hasExistingCleanPrComment(options.repoRoot, options.target, runner);
     if (cleanCheck.error) {
       return { ok: false, error: cleanCheck.error };
@@ -599,14 +643,14 @@ export async function postPrReviewComments(options: {
       }
     }
     const failureDetails = failures.map((f) => `${f.path}:L${f.line} (${f.reason})`).join("; ");
+    const notAttempted = built.payload.comments.length - postedCount - failures.length;
+    const notAttemptedNote = notAttempted > 0 ? `; ${notAttempted} not attempted` : "";
     if (postedCount === 0) {
       return {
         ok: false,
-        error: `Failed to post PR #${options.target.prNumber} review: ${failureDetails || reason}`,
+        error: `Failed to post PR #${options.target.prNumber} review: ${failureDetails || reason}${notAttemptedNote}`,
       };
     }
-    const notAttempted = built.payload.comments.length - postedCount - failures.length;
-    const notAttemptedNote = notAttempted > 0 ? `; ${notAttempted} not attempted` : "";
     return {
       ok: true,
       kind: "review",
