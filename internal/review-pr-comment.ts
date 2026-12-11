@@ -490,6 +490,7 @@ export async function postPrReviewComments(options: {
     ? ` Skipped ${built.skippedDuplicates} duplicate and ${built.skippedUnlocated} without file/line.`
     : "";
   const postReview = async (comments: GitHubReviewInlineComment[]) => {
+    const body = `Code review found ${comments.length} ${comments.length === 1 ? "issue" : "issues"}.`;
     await runner(
       [
         "api",
@@ -501,7 +502,7 @@ export async function postPrReviewComments(options: {
       ],
       {
         cwd: options.repoRoot,
-        stdin: JSON.stringify({ ...built.payload, comments }),
+        stdin: JSON.stringify({ ...built.payload, body, comments }),
         timeoutMs: GH_API_TIMEOUT_MS,
       },
     );

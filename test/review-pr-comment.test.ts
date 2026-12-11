@@ -256,10 +256,10 @@ describe("gh wrapper functions", () => {
 
     // One out-of-diff target must not sink the whole batch: the batch POST
     // is rejected, then each comment is retried alone and the valid one lands.
-    const fallbackCalls: string[] = [];
+    const fallbackCalls: Array<{ paths: string; body: string }> = [];
     const rejectingRunner: GhCommandRunner = async (_args, runOptions) => {
-      const payload = JSON.parse(runOptions.stdin!) as { comments: Array<{ path: string }> };
-      fallbackCalls.push(payload.comments.map((comment) => comment.path).join(","));
+      const payload = JSON.parse(runOptions.stdin!) as { body: string; comments: Array<{ path: string }> };
+      fallbackCalls.push({ paths: payload.comments.map((comment) => comment.path).join(","), body: payload.body });
       if (payload.comments.length > 1 || payload.comments[0]?.path === "src/bad.ts") {
         throw new Error("422 line is not part of the diff");
       }
@@ -286,7 +286,11 @@ describe("gh wrapper functions", () => {
       runner: rejectingRunner,
     });
     expect(fallback).toMatchObject({ ok: true, kind: "review", postedCount: 1 });
-    expect(fallbackCalls).toEqual(["src/app.ts,src/bad.ts", "src/app.ts", "src/bad.ts"]);
+    expect(fallbackCalls).toEqual([
+      { paths: "src/app.ts,src/bad.ts", body: "Code review found 2 issues." },
+      { paths: "src/app.ts", body: "Code review found 1 issue." },
+      { paths: "src/bad.ts", body: "Code review found 1 issue." },
+    ]);
 
     // Findings without a usable location are disclosed, not silently dropped.
     const partialReport = [

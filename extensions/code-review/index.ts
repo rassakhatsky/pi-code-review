@@ -164,6 +164,84 @@ const REVIEWER_MODE_OFF =
 const REVIEWER_MODE_ON = 'Reviewer-comment mode is enabled for this review (--reviewer): after publishing the report, append a "Comments for the author" section exactly as the reviewer-mode subsection below specifies; omit it when Findings is empty.';
 
 
+async function maybePostPrReviewComments(
+  ctx: ExtensionContext,
+  commentPrNumber: number,
+  completedState: ReviewTodoState,
+  reportText: string | undefined,
+): Promise<void> {
+  if (!completedState.scope) return;
+  if (completedState.outcome !== "complete") {
+    ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}: review outcome is ${completedState.outcome ?? "unknown"}, not complete.`, "warning");
+    return;
+  }
+  if (!reportText) {
+    ctx.ui.notify(`Unable to post comments to PR #${commentPrNumber}: no published review report text found.`, "warning");
+    return;
+  }
+  const commentRepoRoot = completedState.scope.repoRoot ?? ctx.cwd;
+  const commentHeadSha = completedState.scope.headSha;
+  const resolved = await resolvePrRepoTarget(commentRepoRoot, commentPrNumber);
+  if (!resolved.target) {
+    ctx.ui.notify(resolved.error ?? `Unable to resolve GitHub repository for PR #${commentPrNumber}.`, "error");
+    return;
+  }
+  // Clean verdicts skip the review-comment fetch entirely; interactive inline
+  // posting refetches after confirmation below (no stale snapshot).
+  const peeked = buildPrReviewPayload({
+    reportText,
+    headSha: commentHeadSha,
+    target: resolved.target,
+    existingComments: [],
+  });
+  const fetched = peeked.kind === "clean"
+    ? undefined
+    : await fetchExistingPrReviewComments(commentRepoRoot, resolved.target);
+  if (fetched?.error) {
+    ctx.ui.notify(fetched.error, "error");
+    return;
+  }
+  const built = fetched === undefined ? peeked : buildPrReviewPayload({
+    reportText,
+    headSha: commentHeadSha,
+    target: resolved.target,
+    existingComments: fetched.comments ?? [],
+  });
+  if (built.kind === "empty") {
+    ctx.ui.notify(
+      `No new inline comments to post to PR #${commentPrNumber} (${built.skippedDuplicates} duplicate, ${built.skippedUnlocated} without file/line).`,
+      "info",
+    );
+    return;
+  }
+  if (built.kind === "clean" && completedState.mode !== "full") {
+    ctx.ui.notify(
+      `Skipped posting clean summary to PR #${commentPrNumber}: a clean verdict requires a full review, not a selected-lens run.`,
+      "info",
+    );
+    return;
+  }
+  const skippedNote = built.kind === "review" && (built.skippedDuplicates > 0 || built.skippedUnlocated > 0)
+    ? ` Skipped ${built.skippedDuplicates} duplicate and ${built.skippedUnlocated} without file/line will not be posted.`
+    : "";
+  const summary = built.kind === "clean"
+    ? `Post clean review summary comment to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?`
+    : `Post ${built.payload.comments.length} inline ${built.payload.comments.length === 1 ? "comment" : "comments"} to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?${skippedNote}`;
+  const confirmed = !ctx.hasUI || await ctx.ui.confirm("Post GitHub PR comments", summary);
+  if (!confirmed) {
+    ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}.`, "info");
+    return;
+  }
+  const posted = await postPrReviewComments({
+    repoRoot: commentRepoRoot,
+    target: resolved.target,
+    headSha: commentHeadSha,
+    reportText,
+    existingComments: ctx.hasUI ? undefined : fetched?.comments,
+  });
+  ctx.ui.notify(posted.ok ? posted.message : posted.error, posted.ok ? "info" : "error");
+}
+
 export default function codeReviewExtension(pi: ExtensionAPI) {
   const lifecycle = createReviewLifecycleState();
 
@@ -1041,74 +1119,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       lifecycle.reviewNoAutoFix = false;
       const commentPrNumber = lifecycle.reviewCommentPrNumber;
       lifecycle.reviewCommentPrNumber = undefined;
-      if (commentPrNumber !== undefined && completedState?.scope) {
-        if (completedState.outcome !== "complete") {
-          ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}: review outcome is ${completedState.outcome ?? "unknown"}, not complete.`, "warning");
-        } else {
-        const commentRepoRoot = completedState.scope.repoRoot ?? ctx.cwd;
-        const commentHeadSha = completedState.scope.headSha;
-        const reportText = assistantMessageText(lastAssistantMessage);
-        if (!reportText) {
-          ctx.ui.notify(`Unable to post comments to PR #${commentPrNumber}: no published review report text found.`, "warning");
-        } else {
-          const resolved = await resolvePrRepoTarget(commentRepoRoot, commentPrNumber);
-          if (!resolved.target) {
-            ctx.ui.notify(resolved.error ?? `Unable to resolve GitHub repository for PR #${commentPrNumber}.`, "error");
-          } else {
-            // Clean verdicts skip the review-comment fetch entirely; inline
-            // posting refetches after the confirm below (no stale snapshot).
-            const peeked = buildPrReviewPayload({
-              reportText,
-              headSha: commentHeadSha,
-              target: resolved.target,
-              existingComments: [],
-            });
-            const fetched = peeked.kind === "clean"
-              ? undefined
-              : await fetchExistingPrReviewComments(commentRepoRoot, resolved.target);
-            if (fetched?.error) {
-              ctx.ui.notify(fetched.error, "error");
-            } else {
-              const built = fetched === undefined ? peeked : buildPrReviewPayload({
-                reportText,
-                headSha: commentHeadSha,
-                target: resolved.target,
-                existingComments: fetched.comments ?? [],
-              });
-              if (built.kind === "empty") {
-                ctx.ui.notify(
-                  `No new inline comments to post to PR #${commentPrNumber} (${built.skippedDuplicates} duplicate, ${built.skippedUnlocated} without file/line).`,
-                  "info",
-                );
-              } else if (built.kind === "clean" && completedState.mode !== "full") {
-                ctx.ui.notify(
-                  `Skipped posting clean summary to PR #${commentPrNumber}: a clean verdict requires a full review, not a selected-lens run.`,
-                  "info",
-                );
-              } else {
-                const skippedNote = built.kind === "review" && (built.skippedDuplicates > 0 || built.skippedUnlocated > 0)
-                  ? ` Skipped ${built.skippedDuplicates} duplicate and ${built.skippedUnlocated} without file/line will not be posted.`
-                  : "";
-                const summary = built.kind === "clean"
-                  ? `Post clean review summary comment to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?`
-                  : `Post ${built.payload.comments.length} inline ${built.payload.comments.length === 1 ? "comment" : "comments"} to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?${skippedNote}`;
-                const confirmed = !ctx.hasUI || await ctx.ui.confirm("Post GitHub PR comments", summary);
-                if (!confirmed) {
-                  ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}.`, "info");
-                } else {
-                  const posted = await postPrReviewComments({
-                    repoRoot: commentRepoRoot,
-                    target: resolved.target,
-                    headSha: commentHeadSha,
-                    reportText,
-                  });
-                  ctx.ui.notify(posted.ok ? posted.message : posted.error, posted.ok ? "info" : "error");
-                }
-              }
-            }
-          }
-        }
-        }
+      if (commentPrNumber !== undefined && completedState) {
+        await maybePostPrReviewComments(ctx, commentPrNumber, completedState, assistantMessageText(lastAssistantMessage));
       }
       // Snapshot at settlement entry: review-settled turns run the forced
       // loop auto-fix, fix-settled turns (reviewTurnActive false) re-review.
