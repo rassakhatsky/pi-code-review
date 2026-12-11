@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
+  cpSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -274,28 +276,39 @@ export function runGit(repoRoot: string, ...args: string[]) {
   return execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" }).trim();
 }
 
-export function createReviewRepository() {
-  const temporaryRoot = mkdtempSync(join(testRoot, "review-repo-"));
+let reviewRepositoryTemplate: { templateRoot: string; mainSha: string } | undefined;
+
+function getReviewRepositoryTemplate() {
+  if (reviewRepositoryTemplate) return reviewRepositoryTemplate;
+  const temporaryRoot = mkdtempSync(join(testRoot, "review-repo-template-"));
   runGit(temporaryRoot, "init", "-b", "main");
-  const repoRoot = runGit(temporaryRoot, "rev-parse", "--show-toplevel");
-  runGit(repoRoot, "config", "user.name", "Pi Code Review Test");
-  runGit(repoRoot, "config", "user.email", "pi-code-review-test@example.com");
-  writeFileSync(join(repoRoot, "base.txt"), "base\n");
-  runGit(repoRoot, "add", "base.txt");
-  runGit(repoRoot, "commit", "-m", "base");
-  const mainSha = runGit(repoRoot, "rev-parse", "HEAD");
+  const templateRoot = runGit(temporaryRoot, "rev-parse", "--show-toplevel");
+  runGit(templateRoot, "config", "user.name", "Pi Code Review Test");
+  runGit(templateRoot, "config", "user.email", "pi-code-review-test@example.com");
+  writeFileSync(join(templateRoot, "base.txt"), "base\n");
+  runGit(templateRoot, "add", "base.txt");
+  runGit(templateRoot, "commit", "-m", "base");
+  const mainSha = runGit(templateRoot, "rev-parse", "HEAD");
 
-  runGit(repoRoot, "switch", "-c", "review-a");
-  writeFileSync(join(repoRoot, "a.txt"), "A scope\n");
-  runGit(repoRoot, "add", "a.txt");
-  runGit(repoRoot, "commit", "-m", "review A change");
+  runGit(templateRoot, "switch", "-c", "review-a");
+  writeFileSync(join(templateRoot, "a.txt"), "A scope\n");
+  runGit(templateRoot, "add", "a.txt");
+  runGit(templateRoot, "commit", "-m", "review A change");
 
-  runGit(repoRoot, "switch", "main");
-  runGit(repoRoot, "switch", "-c", "review-b");
-  writeFileSync(join(repoRoot, "b.txt"), "B scope\n");
-  runGit(repoRoot, "add", "b.txt");
-  runGit(repoRoot, "commit", "-m", "review B change");
-  return { repoRoot, mainSha };
+  runGit(templateRoot, "switch", "main");
+  runGit(templateRoot, "switch", "-c", "review-b");
+  writeFileSync(join(templateRoot, "b.txt"), "B scope\n");
+  runGit(templateRoot, "add", "b.txt");
+  runGit(templateRoot, "commit", "-m", "review B change");
+  reviewRepositoryTemplate = { templateRoot, mainSha };
+  return reviewRepositoryTemplate;
+}
+
+export function createReviewRepository() {
+  const { templateRoot, mainSha } = getReviewRepositoryTemplate();
+  const temporaryRoot = mkdtempSync(join(testRoot, "review-repo-"));
+  cpSync(templateRoot, temporaryRoot, { recursive: true });
+  return { repoRoot: realpathSync(temporaryRoot), mainSha };
 }
 
 export function branchScopeFiles(repoRoot: string) {
