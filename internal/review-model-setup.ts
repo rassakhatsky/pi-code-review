@@ -537,7 +537,7 @@ export async function ensureReviewModelSetup(
     return true;
   };
   if (missing.length > 1) {
-    const shareOne = await ctx.ui.confirm("Review models", "Use one model and thinking level for all seven review lenses?");
+    const shareOne = await ctx.ui.confirm("Review models", "Use one model and thinking level for all review lenses?");
     if (shareOne) {
       const { ids, byId } = getCatalogue();
       const model = await promptForReviewModel(ctx, "Review model", ids);

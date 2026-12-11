@@ -1,3 +1,8 @@
+// Keep this JS workflow script dumb: Pi executes it via AsyncFunction with no
+// TypeScript or module imports. Limit it to fan-out orchestration and the
+// minimal retry gate; all authoritative validation and normalization live in TS
+// (internal/review-fanout-validation.ts).
+
 function requiredScopeString(name) {
   const value = args?.[name];
   if (typeof value !== "string" || value.trim().length === 0) {
@@ -90,7 +95,13 @@ const findings = findingsValue.map((finding, index) => {
     throw new Error(`Invalid validation findings: duplicate finding id '${id}'.`);
   }
   seenFindingIds.add(id);
-  const checklistId = typeof finding.checklistId === "string" ? finding.checklistId.trim() : "";
+  let checklistId = "";
+  if (finding.checklistId !== undefined) {
+    if (typeof finding.checklistId !== "string" || finding.checklistId.trim().length === 0) {
+      throw new Error(`Invalid validation finding '${id}': checklistId must be a non-empty string when provided.`);
+    }
+    checklistId = finding.checklistId.trim();
+  }
   if (
     checklistId.length > 0
     && (typeof runtimeAgents[checklistId] !== "string" || runtimeAgents[checklistId].trim().length === 0)
@@ -167,8 +178,17 @@ const MAX_VALIDATION_ATTEMPTS = 2;
 
 function validationResultKey(result) {
   if (!result || typeof result !== "object") return undefined;
-  const key = typeof result.key === "string" ? result.key : result.workflowKey;
-  return typeof key === "string" && key.length > 0 ? key : undefined;
+  const { key, workflowKey } = result;
+  if (typeof key === "string") {
+    if (workflowKey !== undefined && (typeof workflowKey !== "string" || workflowKey !== key)) {
+      return undefined;
+    }
+    return key.length > 0 ? key : undefined;
+  }
+  if (key === undefined && typeof workflowKey === "string") {
+    return workflowKey.length > 0 ? workflowKey : undefined;
+  }
+  return undefined;
 }
 
 // Canonical precedence lives in internal/review-outcome.ts
@@ -189,23 +209,115 @@ function validationResultSucceeded(result) {
   return state !== undefined && reviewerSuccessStates.has(state);
 }
 
+// Mirror of parseValidationVerdict in internal/review-fanout-validation.ts:
+// a usable receipt must carry exactly one anchored verdict block with all
+// four fields and an in-range confidence.
+const VALIDATION_VERDICT_BLOCK =
+  /^[ \t]*VERDICT:[ \t]*(confirmed|rejected)[ \t]*\r?\n[ \t]*CONFIDENCE:[ \t]*(\d{1,3})[ \t]*\r?\n[ \t]*LABEL:[ \t]*(\S[^\r\n]*)\r?\n[ \t]*EVIDENCE:[ \t]*(\S[^\r\n]*)$/gim;
+
+function parseValidationVerdict(value) {
+  if (typeof value !== "string") return undefined;
+  const matches = [...value.matchAll(VALIDATION_VERDICT_BLOCK)];
+  if (matches.length !== 1) return undefined;
+  const [, verdict, confidence] = matches[0];
+  if (Number(confidence) > 100) return undefined;
+  return verdict.toLowerCase();
+}
+
+function validationResultVerdictInfo(result) {
+  if (!result || typeof result !== "object") return { verdict: undefined, field: undefined, conflict: false };
+  const candidates = [result.output, result.result, result.text];
+  const verdicts = new Set();
+  let firstField;
+  for (const value of candidates) {
+    if (typeof value !== "string") continue;
+    if ([...value.matchAll(VALIDATION_VERDICT_BLOCK)].length === 0) continue;
+    const verdict = parseValidationVerdict(value);
+    if (verdict === undefined) return { verdict: undefined, field: undefined, conflict: true };
+    verdicts.add(verdict);
+    if (firstField === undefined) firstField = value;
+  }
+  if (verdicts.size > 1) return { verdict: undefined, field: undefined, conflict: true };
+  if (verdicts.size === 1) return { verdict: [...verdicts][0], field: firstField, conflict: false };
+  return { verdict: undefined, field: undefined, conflict: false };
+}
+
+function validationResultHasVerdict(result) {
+  return validationResultVerdictInfo(result).verdict !== undefined;
+}
+
+// Mirror diagnosticText in internal/review-fanout-validation.ts: an
+// empty/whitespace error must not shadow a real reason/message diagnostic,
+// and object diagnostics must expose their message/reason instead of
+// "[object Object]". Non-renderable values are tagged, never String()ed,
+// so function source cannot leak into prompt diagnostics.
+function diagnosticValueTag(value) {
+  if (typeof value === "function") return `[function ${value.name || "anonymous"}]`;
+  if (typeof value === "symbol") {
+    return value.description === undefined ? "Symbol()" : `Symbol(${value.description})`;
+  }
+  if (typeof value === "bigint") return `${value}`;
+  return "[unserializable value]";
+}
+
+function diagnosticTextValue(value) {
+  let text;
+  if (typeof value === "string") text = value;
+  else if (typeof value === "number" || typeof value === "boolean") text = String(value);
+  else if (value instanceof Error) text = value.message || value.name || String(value);
+  else if (value !== null && typeof value === "object" && typeof value.message === "string") text = value.message;
+  else if (value !== null && typeof value === "object" && typeof value.reason === "string") text = value.reason;
+  else if (value !== undefined && value !== null) {
+    try {
+      text = JSON.stringify(value) ?? diagnosticValueTag(value);
+    } catch {
+      text = diagnosticValueTag(value);
+    }
+  }
+  const normalized = text?.replace(/\s+/g, " ").trim();
+  return normalized || undefined;
+}
+
+function firstNonEmptyDiagnostic(...values) {
+  for (const value of values) {
+    const text = diagnosticTextValue(value);
+    if (text !== undefined) return text;
+  }
+  return undefined;
+}
+
 function projectedValidationResult(result) {
   const source = result && typeof result === "object" ? result : {};
   const key = validationResultKey(source);
+  // The retry gate accepts a verdict in output/result/text; carry the
+  // verdict-bearing field into output when unambiguous, and clear output on
+  // cross-field conflicts so the parent validator fails closed.
+  const verdictInfo = validationResultVerdictInfo(source);
+  const baseError = firstNonEmptyDiagnostic(source.error, source.reason, source.message);
   const projected = {
     key,
     ok: validationResultSucceeded(source),
     state: source.state,
-    output: source.output,
+    output: verdictInfo.conflict ? undefined : (verdictInfo.field ?? source.output),
     // Keep direct provider/model diagnostics in the canonical error field so
     // the parent can format them without changing success classification.
-    error: source.error ?? source.reason ?? source.message,
+    error: verdictInfo.conflict
+      ? (baseError ? `${baseError}; Conflicting validation verdicts across receipt fields.` : "Conflicting validation verdicts across receipt fields.")
+      : baseError,
     stopped: source.stopped,
     detached: source.detached,
     terminalOutcome: source.terminalOutcome,
   };
   if (source.exitCode !== undefined) projected.exitCode = source.exitCode;
   return projected;
+}
+
+function withRetryDiagnostic(existing, retryDiagnostic) {
+  const baseError = firstNonEmptyDiagnostic(existing.error, existing.reason, existing.message);
+  return {
+    ...existing,
+    error: baseError ? `${baseError}; ${retryDiagnostic}` : retryDiagnostic,
+  };
 }
 
 function syntheticValidationFailure(key, diagnostic) {
@@ -228,7 +340,9 @@ function validationRetryTask(task, attempt) {
 
 function remapValidationResultKey(result, key) {
   const source = result && typeof result === "object" ? result : {};
-  return { ...source, key };
+  const remapped = { ...source, key };
+  delete remapped.workflowKey;
+  return remapped;
 }
 
 const validationTasks = findings.map(validationTask);
@@ -236,7 +350,7 @@ let results;
 try {
   results = await runs.all(validationTasks);
 } catch (error) {
-  const diagnostic = error instanceof Error ? error.message : String(error);
+  const diagnostic = firstNonEmptyDiagnostic(error) ?? diagnosticValueTag(error);
   results = validationTasks.map(({ key }) =>
     syntheticValidationFailure(key, `Validation fan-out failed: ${diagnostic}`),
   );
@@ -255,10 +369,19 @@ for (const result of results) {
 }
 
 // Retry only the candidates with no usable successful receipt: a transient
-// provider failure on one finding must not invalidate sibling verdicts.
+// provider failure on one finding must not invalidate sibling verdicts. An
+// ok receipt without a structured verdict block is likewise unusable and
+// gets the one retry before falling back to manual validation upstream.
+// If a duplicate receipt retained in extraResults is already failed or
+// verdictless, skip the retry: extraResults are preserved for the TS parent's
+// fail-closed check, so a retry could never recover that finding.
 const retryTasks = validationTasks.filter((task) => {
-  const result = resultsByKey.get(task.key);
-  return result === undefined || !validationResultSucceeded(result);
+  const extras = extraResults.filter((result) => validationResultKey(result) === task.key);
+  if (extras.some((result) => !validationResultSucceeded(result) || !validationResultHasVerdict(result))) {
+    return false;
+  }
+  const primary = resultsByKey.get(task.key);
+  return primary === undefined || !validationResultSucceeded(primary) || !validationResultHasVerdict(primary);
 });
 
 if (retryTasks.length > 0 && MAX_VALIDATION_ATTEMPTS > 1) {
@@ -272,35 +395,51 @@ if (retryTasks.length > 0 && MAX_VALIDATION_ATTEMPTS > 1) {
     retryResults = await runs.all(attempts.map(({ retry }) => retry));
     retryOk = true;
   } catch (error) {
-    // Preserve genuine first-attempt receipts when the retry fan-out cannot
-    // start. Replace only synthetic placeholders (from an aggregate fan-out
-    // failure) or missing entries so the parent sees the retry diagnostic.
-    const diagnostic = error instanceof Error ? error.message : String(error);
+    // Preserve first-attempt diagnostics (including synthetic fan-out failures)
+    // when the retry fan-out cannot start, appending the retry diagnostic so
+    // the parent sees both the original cause and why the retry failed.
+    const diagnostic = firstNonEmptyDiagnostic(error) ?? diagnosticValueTag(error);
+    const retryDiagnostic = `Validation retry failed: ${diagnostic}`;
     for (const { task } of attempts) {
-      if (resultsByKey.get(task.key)?.synthetic === true || !resultsByKey.has(task.key)) {
-        resultsByKey.set(
-          task.key,
-          syntheticValidationFailure(task.key, `Validation retry failed: ${diagnostic}`),
-        );
+      const existing = resultsByKey.get(task.key);
+      if (existing === undefined) {
+        resultsByKey.set(task.key, syntheticValidationFailure(task.key, retryDiagnostic));
+      } else {
+        resultsByKey.set(task.key, withRetryDiagnostic(existing, retryDiagnostic));
       }
     }
     retryResults = [];
   }
   if (retryOk) {
-    // Other attempts' receipts are expected here, not extras: only results
-    // with no matching retry key are extras.
+    // Results with no matching retry key are extras; duplicate receipts that
+    // match a retry key are also appended below under the finding ID so the
+    // parent can fail closed on conflicting deliveries.
     extraResults.push(...retryResults.filter((result) => !retryKeys.has(validationResultKey(result))));
     for (const { task, retry } of attempts) {
       const retryMatches = retryResults.filter((result) => validationResultKey(result) === retry.key);
       const retryResult = retryMatches[0];
-      extraResults.push(...retryMatches.slice(1));
+      extraResults.push(...retryMatches.slice(1).map((result) => remapValidationResultKey(result, task.key)));
+      const existing = resultsByKey.get(task.key);
       if (retryResult !== undefined) {
-        resultsByKey.set(task.key, remapValidationResultKey(retryResult, task.key));
-      } else if (resultsByKey.get(task.key)?.synthetic === true || !resultsByKey.has(task.key)) {
-        resultsByKey.set(
-          task.key,
-          syntheticValidationFailure(task.key, `Validation retry returned no receipt for '${task.key}'.`),
-        );
+        const remapped = remapValidationResultKey(retryResult, task.key);
+        if (
+          existing !== undefined
+          && !(validationResultSucceeded(remapped) && validationResultHasVerdict(remapped))
+        ) {
+          const firstError = firstNonEmptyDiagnostic(existing.error, existing.reason, existing.message);
+          const retryError = firstNonEmptyDiagnostic(remapped.error, remapped.reason, remapped.message);
+          if (firstError) {
+            remapped.error = retryError ? `${firstError}; Validation retry failed: ${retryError}` : firstError;
+          }
+        }
+        resultsByKey.set(task.key, remapped);
+      } else {
+        const retryDiagnostic = `Validation retry returned no receipt for '${task.key}'.`;
+        if (existing === undefined) {
+          resultsByKey.set(task.key, syntheticValidationFailure(task.key, retryDiagnostic));
+        } else {
+          resultsByKey.set(task.key, withRetryDiagnostic(existing, retryDiagnostic));
+        }
       }
     }
   }

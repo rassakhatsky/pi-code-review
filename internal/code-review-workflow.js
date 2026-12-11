@@ -1,3 +1,8 @@
+// Keep this JS workflow script dumb: Pi executes it via AsyncFunction with no
+// TypeScript or module imports. Limit it to fan-out orchestration; all
+// authoritative validation and normalization live in TS
+// (internal/review-fanout-validation.ts).
+
 function requiredScopeString(name) {
   const value = args?.[name];
   if (typeof value !== "string" || value.trim().length === 0) {

@@ -287,13 +287,30 @@ export function hasExpectedRuntimeAgentMapping(
     && expectedKeys.every((key) => value[key] === expected[key]);
 }
 
+// Mirror of one finding element in internal/code-review-validation-workflow.js:
+// the TS validator is the authoritative/fail-closed layer, so it must reject
+// the same malformed finding shapes the workflow script rejects.
+export interface ValidationFindingInput {
+  id: string;
+  checklistId?: string;
+  title: string;
+  location: string;
+  description: string;
+  evidence?: string;
+}
+
+function isNonEmptyString(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 export function validateReviewValidationWorkflow(
   input: Record<string, unknown>,
   details: Record<string, unknown>,
   primaryFanoutSettled: boolean,
+  expectedScope: ReviewDiffScope | undefined,
   expectedRuntimeAgents: Readonly<Record<string, string>> | undefined,
   workflowScriptPath: string,
-): { valid: boolean; diagnostic: string } {
+): { valid: true; diagnostic: "" } | { valid: false; diagnostic: string } {
   if (workflowScriptPath === undefined || input.workflow !== workflowScriptPath) {
     return {
       valid: false,
@@ -319,24 +336,44 @@ export function validateReviewValidationWorkflow(
   }
 
   const inputArgs = isRecord(input.args) ? input.args : undefined;
+  const scopeDiagnostic = reviewWorkflowScopeDiagnostic(input, expectedScope);
+  if (scopeDiagnostic) {
+    return {
+      valid: false,
+      diagnostic: `${scopeDiagnostic} Validate the affected findings manually.`,
+    };
+  }
+  const parsedFindings = parseValidationWorkflowFindingIds(inputArgs, expectedRuntimeAgents);
+  const findingIds = parsedFindings.ok ? parsedFindings.ids : undefined;
   if (!hasExpectedRuntimeAgentMapping(inputArgs?.runtimeAgents, expectedRuntimeAgents)) {
+    const affected = findingIds !== undefined && findingIds.length > 0
+      ? `Validate finding(s) ${findingIds.join(", ")} manually.`
+      : "Validate every candidate finding manually.";
     return {
       valid: false,
       diagnostic: [
         "Validation workflow runtime-agent mapping did not match the active generation.",
+        affected,
         `Expected: ${reviewRuntimeAgentMappingText(expectedRuntimeAgents)};`,
         `received: ${reviewRuntimeAgentMappingText(inputArgs?.runtimeAgents)}.`,
       ].join(" "),
     };
   }
 
-  const findingIds = validationWorkflowFindingIds(inputArgs);
-  if (findingIds === undefined || findingIds.length === 0) {
+  if (!isNonEmptyString(inputArgs?.diffDelivery) || !isNonEmptyString(inputArgs?.summary)) {
     return {
       valid: false,
-      diagnostic: "Validation workflow input did not include the candidate finding IDs; validate every candidate finding manually.",
+      diagnostic: "Validation workflow input did not include required diffDelivery/summary arguments; validate every candidate finding manually.",
     };
   }
+
+  if (!parsedFindings.ok) {
+    return {
+      valid: false,
+      diagnostic: `${parsedFindings.diagnostic} validate every candidate finding manually.`,
+    };
+  }
+  const validatedFindingIds = parsedFindings.ids;
   if (details.mode !== "workflow" || !Array.isArray(details.results)) {
     return {
       valid: false,
@@ -347,48 +384,122 @@ export function validateReviewValidationWorkflow(
   // Fail closed on conflicting receipts: a failure receipt for an ID means the
   // candidate was not verified, even when a duplicate success receipt arrived.
   const receiptsById = new Map<string, ReviewSubagentResult[]>();
-  const expectedIds = new Set(findingIds);
+  const expectedIds = new Set(validatedFindingIds);
   for (const receipt of normalizedReviewSubagentResults(details)) {
     if (typeof receipt.key !== "string" || !expectedIds.has(receipt.key)) continue;
     const receipts = receiptsById.get(receipt.key) ?? [];
     receipts.push(receipt);
     receiptsById.set(receipt.key, receipts);
   }
-  const unvalidatedIds = findingIds.filter((id) => {
+  const unvalidatedIds = validatedFindingIds.filter((id) => {
     const receipts = receiptsById.get(id) ?? [];
-    return receipts.length === 0 || receipts.some((receipt) => receipt.ok !== true || !validationReceiptHasVerdict(receipt));
+    const verdicts = new Set(
+      receipts.map((receipt) => validationReceiptVerdict(receipt)).filter((verdict) => verdict !== undefined),
+    );
+    return receipts.length === 0
+      || verdicts.size > 1
+      || receipts.some((receipt) => receipt.ok !== true || !validationReceiptHasVerdict(receipt));
   });
   if (unvalidatedIds.length === 0) return { valid: true, diagnostic: "" };
 
-  const failureDetail = unvalidatedIds
+  // Emit every unverified finding ID in full so manual fallback never misses a
+  // candidate under mass provider failure; bound only the diagnostic reasons.
+  const idList = unvalidatedIds.join(", ");
+  const reasonDetail = unvalidatedIds
     .map((id) => {
       const reason = (receiptsById.get(id) ?? [])
         .map((receipt) => reviewSubagentReceiptDiagnostic(receipt))
         .find((value): value is string => value !== undefined);
-      return reason === undefined ? id : `${id}: ${reason}`;
+      return reason === undefined ? undefined : `${id}: ${reason}`;
     })
+    .filter((entry): entry is string => entry !== undefined)
     .join("; ");
   return {
     valid: false,
-    diagnostic: `Validation workflow returned no verified verdict for ${boundReviewFailureDetail(failureDetail)}; validate those findings manually.`,
+    diagnostic: reasonDetail.length === 0
+      ? `Validation workflow returned no verified verdict for ${idList}; validate those findings manually.`
+      : `Validation workflow returned no verified verdict for ${idList} (${boundReviewFailureDetail(reasonDetail)}); validate those findings manually.`,
   };
 }
 
-function validationReceiptHasVerdict(receipt: ReviewSubagentResult): boolean {
-  // An ok receipt without the required verdict shape never verified the
-  // candidate: empty or prose output must fall back to manual validation.
-  const candidates = [receipt.output, receipt.result, receipt.text];
-  return candidates.some((value) => typeof value === "string" && /\bVERDICT:\s*(confirmed|rejected)\b/i.test(value));
+const VALIDATION_VERDICT_BLOCK =
+  /^[ \t]*VERDICT:[ \t]*(confirmed|rejected)[ \t]*\r?\n[ \t]*CONFIDENCE:[ \t]*(\d{1,3})[ \t]*\r?\n[ \t]*LABEL:[ \t]*(\S[^\r\n]*)\r?\n[ \t]*EVIDENCE:[ \t]*(\S[^\r\n]*)$/gim;
+
+export type ValidationVerdict = "confirmed" | "rejected";
+
+export function parseValidationVerdict(value: unknown): ValidationVerdict | undefined {
+  if (typeof value !== "string") return undefined;
+  const matches = [...value.matchAll(VALIDATION_VERDICT_BLOCK)];
+  if (matches.length !== 1) return undefined;
+  const [, verdict, confidence] = matches[0]!;
+  if (Number(confidence) > 100) return undefined;
+  return verdict!.toLowerCase() as ValidationVerdict;
 }
 
-function validationWorkflowFindingIds(inputArgs: Record<string, unknown> | undefined): string[] | undefined {
-  if (inputArgs === undefined || !Array.isArray(inputArgs.findings)) return undefined;
-  const ids: string[] = [];
-  for (const finding of inputArgs.findings) {
-    if (!isRecord(finding) || typeof finding.id !== "string" || finding.id.trim().length === 0) return undefined;
-    ids.push(finding.id);
+function validationReceiptVerdict(receipt: ReviewSubagentResult): ValidationVerdict | undefined {
+  const verdicts = new Set<ValidationVerdict>();
+  for (const candidate of [receipt.output, receipt.result, receipt.text]) {
+    if (typeof candidate !== "string") continue;
+    if ([...candidate.matchAll(VALIDATION_VERDICT_BLOCK)].length === 0) continue;
+    const verdict = parseValidationVerdict(candidate);
+    if (verdict === undefined) return undefined;
+    verdicts.add(verdict);
   }
-  return ids;
+  return verdicts.size === 1 ? [...verdicts][0] : undefined;
+}
+
+function validationReceiptHasVerdict(receipt: ReviewSubagentResult): boolean {
+  // An ok receipt without the full structured verdict block (VERDICT,
+  // CONFIDENCE, LABEL, EVIDENCE) never verified the candidate: empty,
+  // prose, or merely mentioned verdicts must fall back to manual validation.
+  return validationReceiptVerdict(receipt) !== undefined;
+}
+
+// Mirror of MAX_VALIDATION_FINDINGS and the finding-element checks in
+// internal/code-review-validation-workflow.js: the TS validator is the
+// fail-closed layer, so it must reject the same oversized, duplicate-ID,
+// malformed-field, and unmapped-checklist fan-outs the workflow script rejects.
+const MAX_VALIDATION_FINDINGS = 20;
+
+function parseValidationWorkflowFindingIds(
+  inputArgs: Record<string, unknown> | undefined,
+  runtimeAgents: Readonly<Record<string, string>> | undefined,
+): { ok: true; ids: string[] } | { ok: false; diagnostic: string } {
+  if (inputArgs === undefined || !Array.isArray(inputArgs.findings) || inputArgs.findings.length === 0) {
+    return { ok: false, diagnostic: "Validation workflow input did not include the candidate finding IDs;" };
+  }
+  if (inputArgs.findings.length > MAX_VALIDATION_FINDINGS) {
+    return { ok: false, diagnostic: `Validation workflow input exceeded the maximum of ${MAX_VALIDATION_FINDINGS} candidate findings;` };
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const finding of inputArgs.findings) {
+    if (!isRecord(finding) || typeof finding.id !== "string" || finding.id.trim().length === 0) {
+      return { ok: false, diagnostic: "Validation workflow input contained an invalid candidate finding ID;" };
+    }
+    if (seen.has(finding.id)) {
+      return { ok: false, diagnostic: `Validation workflow input contained duplicate candidate finding ID '${finding.id}';` };
+    }
+    seen.add(finding.id);
+    ids.push(finding.id);
+    for (const field of ["title", "location", "description"] as const) {
+      if (!isNonEmptyString(finding[field])) {
+        return { ok: false, diagnostic: `Validation workflow input contained an invalid candidate finding '${finding.id}': ${field} must be a non-empty string;` };
+      }
+    }
+    if (finding.checklistId !== undefined) {
+      if (!isNonEmptyString(finding.checklistId)) {
+        return { ok: false, diagnostic: `Validation workflow input contained an invalid candidate finding '${finding.id}': checklistId must be a non-empty string;` };
+      }
+      const checklistId = (finding.checklistId as string).trim();
+      if (!isNonEmptyString(runtimeAgents?.[checklistId])) {
+        return { ok: false, diagnostic: `Validation workflow input contained an invalid candidate finding '${finding.id}': checklist ID '${checklistId}' has no mapped runtime agent;` };
+      }
+    } else if (!isNonEmptyString(runtimeAgents?.["code-reviewer"])) {
+      return { ok: false, diagnostic: `Validation workflow input contained an invalid candidate finding '${finding.id}': runtimeAgents['code-reviewer'] is required as the fallback for findings without a checklist ID;` };
+    }
+  }
+  return { ok: true, ids };
 }
 
 export function validateReviewSubagentFanout(

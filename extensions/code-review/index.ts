@@ -261,7 +261,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       );
     }
 
-    // A single-lens review does not cover the seven lenses, so it cannot satisfy a full re-review.
+    // A single-lens review does not cover the eight lenses, so it cannot satisfy a full re-review.
     const previousCompleted = mode === "full"
       && lifecycle.reviewTodoState
       && lifecycle.reviewTodoState.mode === "full"
@@ -756,15 +756,20 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     // or arm a primary retry; failures stay non-fatal and only tell the
     // parent to validate the affected candidates by hand.
     if (input.workflow === VALIDATION_WORKFLOW_SCRIPT_PATH) {
-      const validationDiagnostic = event.isError
-        ? `${formatReviewToolFailureDiagnostic(event.content, event.details, "Validation workflow failed")} Validate the affected findings manually.`
-        : validateReviewValidationWorkflow(
+      let validationDiagnostic: string;
+      if (event.isError) {
+        validationDiagnostic = `${formatReviewToolFailureDiagnostic(event.content, event.details, "Validation workflow failed")} Validate the affected findings manually.`;
+      } else {
+        const validation = validateReviewValidationWorkflow(
           input,
           details,
           lifecycle.reviewValidatedForegroundFanout,
+          lifecycle.activeReviewScope,
           reviewStateRuntimeAgents(lifecycle.reviewTodoState),
           VALIDATION_WORKFLOW_SCRIPT_PATH,
-        ).diagnostic;
+        );
+        validationDiagnostic = validation.valid ? "" : validation.diagnostic;
+      }
       lifecycle.reviewValidationDiagnostic = validationDiagnostic || undefined;
       if (!validationDiagnostic) return;
       return {
@@ -1055,7 +1060,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "Staged, unstaged, and untracked files are not reviewed.",
     "",
     "Options:",
-    formatReviewCommandOption("(none)", "Full review with all eight lenses (inapplicable lenses auto-skipped)"),
+    formatReviewCommandOption("(none)", `Full review with all ${REVIEW_AGENT_SPECS.length} lenses (inapplicable lenses auto-skipped)`),
     ...formatReviewCommandOptions(),
     "",
     "Agents:",
