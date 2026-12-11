@@ -78,6 +78,8 @@ const TYPED_SOURCE_EXTENSIONS = new Set([
   ".fs",
   ".fsx",
   ".go",
+  ".gql",
+  ".graphql",
   ".h",
   ".hpp",
   ".hs",
@@ -93,6 +95,7 @@ const TYPED_SOURCE_EXTENSIONS = new Set([
   ".php",
   ".pl",
   ".pm",
+  ".proto",
   ".py",
   ".r",
   ".rb",
@@ -112,8 +115,6 @@ const OTHER_SOURCE_EXTENSIONS = new Set([
   ".ejs",
   ".elm",
   ".fish",
-  ".gql",
-  ".graphql",
   ".hbs",
   ".htm",
   ".html",
@@ -122,7 +123,6 @@ const OTHER_SOURCE_EXTENSIONS = new Set([
   ".less",
   ".lua",
   ".mjs",
-  ".proto",
   ".sass",
   ".scss",
   ".sh",
@@ -134,38 +134,58 @@ const OTHER_SOURCE_EXTENSIONS = new Set([
 
 const SOURCE_EXTENSIONS = new Set([...TYPED_SOURCE_EXTENSIONS, ...OTHER_SOURCE_EXTENSIONS]);
 
-const C_LIKE_COMMENT_EXTENSIONS = new Set([
-  ...TYPED_SOURCE_EXTENSIONS,
-  ".cjs",
-  ".css",
-  ".js",
-  ".jsx",
-  ".less",
-  ".mjs",
-  ".proto",
-  ".sass",
-  ".scss",
-  ".tf",
-]);
-
 const HASH_COMMENT_EXTENSIONS = new Set([
   ".bash",
   ".ex",
   ".exs",
   ".fish",
+  ".gql",
+  ".graphql",
   ".jl",
+  ".nim",
+  ".php",
   ".pl",
   ".pm",
   ".py",
   ".r",
   ".rb",
   ".sh",
+  ".tf",
+  ".yaml",
+  ".yml",
   ".zsh",
 ]);
 
 const DASH_COMMENT_EXTENSIONS = new Set([".elm", ".hs", ".lua", ".sql"]);
 
 const SEMICOLON_COMMENT_EXTENSIONS = new Set([".clj", ".cljs", ".el", ".lisp", ".rkt", ".scm"]);
+
+const PERCENT_COMMENT_EXTENSIONS = new Set([".erl"]);
+
+const PAREN_STAR_COMMENT_EXTENSIONS = new Set([".fs", ".fsx", ".ml"]);
+
+const C_LIKE_COMMENT_EXTENSIONS = new Set([
+  ...[...TYPED_SOURCE_EXTENSIONS].filter(
+    (ext) => !HASH_COMMENT_EXTENSIONS.has(ext)
+      && !DASH_COMMENT_EXTENSIONS.has(ext)
+      && !SEMICOLON_COMMENT_EXTENSIONS.has(ext)
+      && !PERCENT_COMMENT_EXTENSIONS.has(ext),
+  ),
+  ".astro",
+  ".cjs",
+  ".css",
+  ".js",
+  ".jsx",
+  ".less",
+  ".mjs",
+  ".php",
+  ".proto",
+  ".sass",
+  ".scss",
+  ".svelte",
+  ".tf",
+  ".vue",
+]);
 
 const MARKUP_COMMENT_EXTENSIONS = new Set([
   ".astro",
@@ -177,11 +197,11 @@ const MARKUP_COMMENT_EXTENSIONS = new Set([
   ".vue",
 ]);
 
-// Word-embedded idioms count too: `rejects` and `toThrow` must match even
-// though a leading word boundary would miss them (`toThrow` has no boundary
-// before `Throw`). A false positive only keeps the lens running (safe side).
-const ERROR_HANDLING_PATTERN = /\b\w*(?:catch|reject|throw|except|rescue|panic)\w*|\b(?:try|err|errors?|promises?)\b/i;
-const TYPE_DEFINITION_PATTERN = /\b(interface|type|struct|enum|trait|protocol|typedef|class)\b/i;
+// Word-embedded idioms count too: `rejects`, `toThrow`, `assertRaises`, and
+// `NoError` must match even though a leading word boundary would miss them.
+// A false positive only keeps the lens running (safe side).
+const ERROR_HANDLING_PATTERN = /\b\w*(?:catch|reject|throw|except|rescue|panic|raise|error)\w*|\b(?:try|err|promises?)\b|\bvoid\s|\.then\s*\(/i;
+const TYPE_DEFINITION_PATTERN = /\b(interface|type|typealias|struct|enum|trait|protocol|typedef|class|record)\b/i;
 
 interface FileProfile {
   hasCode: boolean;
@@ -223,6 +243,10 @@ function isTestFile(file: string): boolean {
   return /(?:^|[._-])(?:test|spec)\.[^/]+$/i.test(base);
 }
 
+function isCiWorkflowFile(file: string): boolean {
+  return /(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$/i.test(file);
+}
+
 function classifyFiles(files: readonly string[]): FileProfile {
   const profile: FileProfile = {
     hasCode: false,
@@ -235,21 +259,22 @@ function classifyFiles(files: readonly string[]): FileProfile {
   for (const file of files) {
     const extension = extensionOf(file);
     const base = basename(file).toLowerCase();
+    if (DOC_EXTENSIONS.has(extension) || DOC_FILENAMES.has(base)) {
+      profile.hasDocs = true;
+      continue;
+    }
+    if (isCiWorkflowFile(file)) {
+      profile.hasCode = true;
+      profile.hasSource = true;
+      continue;
+    }
     if (isTestFile(file)) {
       // Tests are code for the general lenses but never typed production
       // source for type-design.
       profile.hasCode = true;
       continue;
     }
-    if (DOC_EXTENSIONS.has(extension) || DOC_FILENAMES.has(base)) {
-      profile.hasDocs = true;
-      continue;
-    }
-    if (
-      CONFIG_EXTENSIONS.has(extension)
-      || CONFIG_FILENAMES.has(base)
-      || (base.startsWith(".") && !SOURCE_EXTENSIONS.has(extension))
-    ) {
+    if (CONFIG_EXTENSIONS.has(extension) || CONFIG_FILENAMES.has(base)) {
       profile.hasConfig = true;
       continue;
     }
@@ -277,6 +302,7 @@ function diffPath(raw: string): string {
 }
 
 function isScannableCodeFile(file: string): boolean {
+  if (isCiWorkflowFile(file)) return true;
   if (isTestFile(file)) return true;
   const extension = extensionOf(file);
   return extension.length > 0
@@ -286,17 +312,21 @@ function isScannableCodeFile(file: string): boolean {
 }
 
 function isCommentLine(text: string, file: string): boolean {
-  if (!isScannableCodeFile(file)) return false;
+  const extension = extensionOf(file);
+  if (!isScannableCodeFile(file) && extension !== ".yaml" && extension !== ".yml") return false;
   const trimmed = text.trimStart();
   if (trimmed.length === 0) return false;
-  const extension = extensionOf(file);
   // Trailing comments count too: a marker after code still adds a comment,
   // and a false positive only keeps the comment lens running (safe side).
-  if (MARKUP_COMMENT_EXTENSIONS.has(extension)) return text.includes("<!--");
-  if (C_LIKE_COMMENT_EXTENSIONS.has(extension)) return /^(?:\/\/|\/\*|\*|\{\/\*)/.test(trimmed) || /(?:\/\/|\/\*)/.test(text);
-  if (HASH_COMMENT_EXTENSIONS.has(extension)) return /^(?:#|"""|''')/.test(trimmed) || /(?:^|\s)#/.test(text);
-  if (DASH_COMMENT_EXTENSIONS.has(extension)) return /(?:^|\s)--/.test(text);
-  if (SEMICOLON_COMMENT_EXTENSIONS.has(extension)) return /(?:^|\s);/.test(text);
+  // Checks are additive so multi-syntax files (.vue/.svelte/.astro, .tf)
+  // match any of their supported comment forms.
+  if (MARKUP_COMMENT_EXTENSIONS.has(extension) && (text.includes("<!--") || text.includes("<%#") || text.includes("{{!"))) return true;
+  if (C_LIKE_COMMENT_EXTENSIONS.has(extension) && (/^(?:\/\/|\/\*|\*|\{\/\*)/.test(trimmed) || /(?:\/\/|\/\*)/.test(text))) return true;
+  if (HASH_COMMENT_EXTENSIONS.has(extension) && (/^(?:#|"""|''')/.test(trimmed) || /(?:^|\s)#/.test(text))) return true;
+  if (DASH_COMMENT_EXTENSIONS.has(extension) && (/(?:^|\s)--/.test(text) || text.includes("{-"))) return true;
+  if (SEMICOLON_COMMENT_EXTENSIONS.has(extension) && /(?:^|\s);/.test(text)) return true;
+  if (PERCENT_COMMENT_EXTENSIONS.has(extension) && /(?:^|\s)%/.test(text)) return true;
+  if (PAREN_STAR_COMMENT_EXTENSIONS.has(extension) && text.includes("(*")) return true;
   return false;
 }
 
@@ -326,15 +356,24 @@ function changedLineSignals(diff: string): AddedLineSignals {
     typeDefinitions: false,
   };
   let currentFile = "";
+  let inHunk = false;
   for (const line of diff.split("\n")) {
-    if (isAddedFileHeader(line)) {
+    if (line.startsWith("diff --git ")) {
+      inHunk = false;
+      continue;
+    }
+    if (line.startsWith("@@ ")) {
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk && isAddedFileHeader(line)) {
       const addedPath = diffPath(line.slice(4));
       // Deleted-file diffs head `+++ /dev/null`; the `--- a/<path>` header
       // already named the file, so keep it for signal scanning.
       if (addedPath) currentFile = addedPath;
       continue;
     }
-    if (isRemovedFileHeader(line)) {
+    if (!inHunk && isRemovedFileHeader(line)) {
       const removedPath = diffPath(line.slice(4));
       currentFile = removedPath.startsWith("a/") ? removedPath.slice(2) : removedPath;
       continue;
@@ -398,8 +437,9 @@ function lensSkipReason(
 
 /**
  * Pure, deterministic predicate for which specialized lenses can produce a
- * finding on the resolved diff. Unknown file types, unreadable diffs, and
- * ambiguous heuristics stay applicable so coverage is never silently dropped.
+ * finding on the resolved diff. Unknown file types, ambiguous heuristics, and
+ * non-inlined diffs stay applicable so coverage is never silently dropped,
+ * except when the changed filenames alone prove a docs- or config-only diff.
  */
 export function selectApplicableReviewLenses(
   scope: ReviewLensApplicabilityScope,

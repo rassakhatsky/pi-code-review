@@ -25,7 +25,6 @@ Internally, the package keeps separate source files for the workflow and special
 
 - `internal/code-review-workflow.md` — orchestration and reporting rules
 - `internal/code-review-workflow.js` — file-backed reviewer fan-out script
-- `internal/code-review-validation-workflow.js` — file-backed per-finding validation fan-out script
 - `internal/review-agents/agents-compliance-reviewer.md`
 - `internal/review-agents/code-reviewer.md`
 - `internal/review-agents/code-simplifier.md`
@@ -56,7 +55,7 @@ The review is intentionally local and compares the current branch with local `ma
 - summarize the local diff
 - run one file per specialized review agent, aligned with Claude's `pr-review-toolkit` (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`) plus `agents-compliance-reviewer` (dedicated `AGENTS.md` rule-compliance auditing) and `scale-lean-reviewer` (ponytail-inspired load, speed, and lean waste)
 - load the review scope guard as a child-only extension so foreground reviewers retain ambient provider extensions and can resolve the configured model
-- validate each unique candidate finding in isolation through a second parallel file-backed validation fan-out that routes every finding to its checklist lens, retries a failed validation child once, and falls back to manual validation only for findings that still have no verified verdict
+- validate deduplicated candidate findings in a single fresh foreground validator subagent (reading each relevant file's diff once and returning one structured verdict per finding ID), falling back to manual validation in the main session if the validator fails or is unavailable
 - keep only high-confidence issues (filtering out technical permutation, sub-branch, and trivial wiring test requests when the underlying user/business flow is already covered, while flagging redundant permutation test bloat)
 - format review feedback using [Conventional Comments](https://conventionalcomments.org/), for example `issue (blocking): ...` or `nitpick (non-blocking): ...`
 - wrap small self-contained fixes (at most 5 lines) in fenced `suggestion` blocks so they can be committed or copy-pasted directly; larger fixes stay as prose
@@ -73,7 +72,7 @@ The review is intentionally local and compares the current branch with local `ma
 
 - Uses local `git` for branch and committed diff inspection.
 - Requires the checked-out repository to have a local `main` branch.
-- If Pi has the `subagent` tool available, the specialized review fanout and the per-finding validation fanout can run in parallel using the bootstrapped named agents.
+- If Pi has the `subagent` tool available, the specialized review fanout runs in parallel using the bootstrapped named agents, followed by a single fresh foreground validator subagent for candidate findings.
 - The extension bootstraps one project-scoped Markdown file per review agent under `.pi/agents/pi-code-review/` and tries to add that path to `.git/info/exclude` so generated agent files do not dirty the repository.
 
 ## Install
@@ -134,7 +133,7 @@ pi install git:github.com/rassakhatsky/pi-code-review
 - `--nits` re-enables `nitpick` comments, which are dropped by default because nitpicks on agent-authored commits mostly cost a round. `--full` and `--nits` can be combined in either order.
 - Mutual exclusions: `--quick`, `--deep`, and `--only` cannot be combined; `--full` cannot be combined with `--quick` or `--only`.
 
-Full reviews automatically skip lenses that clearly cannot apply to the resolved `main...HEAD` diff. `code-reviewer` and `agents-compliance-reviewer` always run. Docs- and config-only diffs skip the code-focused lenses; test-only diffs skip type-design and silent-failure analysis unless added lines include type definitions or error handling; `comment-analyzer` runs only when docs changed or added lines include comments. Skipped lenses stay visible in the checklist as `skipped` with the reason and do not weaken review completion. When the diff is too large to inline, or a file type is unknown, the heuristic keeps the lens instead of dropping coverage. Pass `--full` to run every lens regardless.
+Full reviews automatically skip lenses that clearly cannot apply to the resolved `main...HEAD` diff. `code-reviewer` and `agents-compliance-reviewer` always run. Docs- and config-only diffs skip the code-focused lenses (CI workflow YAML under `.github/workflows/` counts as code); test-only diffs skip type-design and silent-failure analysis unless changed (added or removed) lines include type definitions or error handling; `comment-analyzer` runs only when docs changed or changed lines include comments. Skipped lenses stay visible in the checklist as `skipped` with the reason and do not weaken review completion. When a file type is unknown, or when the diff is too large to inline (except filename-proven docs- or config-only diffs), the heuristic keeps the lens instead of dropping coverage. Pass `--full` to run every lens regardless.
 
 `--pr <n>` fetches the pull request's title, body, and base ref via `gh pr view` and adds them as author-intent context (not ground truth). Titles and refs are collapsed to a single line and bodies have control characters stripped before reaching the model. If `gh` is missing, unauthenticated, or cannot find the PR, the command warns and continues with the local diff only. If the PR base ref differs from local `main`, the mismatch is flagged in the review scope.
 

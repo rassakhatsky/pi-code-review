@@ -27,6 +27,7 @@ describe("review command args", () => {
     expect(parseReviewCommandArgs("--pr abc").kind).toBe("error");
     expect(parseReviewCommandArgs("--pr 0").kind).toBe("error");
     expect(parseReviewCommandArgs("--only code-reviewer,").kind).toBe("error");
+    expect(parseReviewCommandArgs("--only code-reviewer, silent-failure-hunter").kind).toBe("error");
     expect(parseReviewCommandArgs("--only ,code-reviewer").kind).toBe("error");
     expect(parseReviewCommandArgs("--only code-reviewer,,silent-failure-hunter").kind).toBe("error");
     expect(parseReviewCommandArgs("--only code-reviewer,nope").kind).toBe("error");
@@ -284,8 +285,7 @@ describe("getReviewCommandCompletions", () => {
       { value: "--nits --only code-reviewer,silent-failure-hunter ", label: "silent-failure-hunter" },
     ]);
 
-    const afterCommaSpace = getReviewCommandCompletions("--only code-reviewer, ");
-    expect(afterCommaSpace?.map((item) => item.label)).toEqual(afterComma?.map((item) => item.label));
+    expect(getReviewCommandCompletions("--only code-reviewer, ")).toBeNull();
 
     expect(getReviewCommandCompletions("--only nope")).toBeNull();
     expect(getReviewCommandCompletions("--pr ")).toBeNull();

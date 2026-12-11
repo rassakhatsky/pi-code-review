@@ -115,19 +115,14 @@ describe("code review workflow delegation", () => {
     expect(workflow).toContain("Validation pass for each unique issue");
   });
 
-  test("validates unique findings through the file-backed validation workflow", () => {
-    expect(workflow).toContain("$VALIDATION_WORKFLOW_SCRIPT_PATH");
-    expect(workflow).toContain('subagent({ workflow: $VALIDATION_WORKFLOW_SCRIPT_PATH, context: "fresh", async: false, args: { ... } })');
-    expect(workflow).toContain("never in the same reply as the step 5 reviewer fan-out");
-    expect(workflow).toContain("`reviewerStates` (`$REVIEWER_STATES_JSON`)");
-    expect(workflow).toContain("more than 20 candidates");
-    expect(workflow).toContain("validate those named findings directly in the main session");
+  test("validates unique findings through a single fresh validator subagent", () => {
+    expect(workflow).toContain("using the runtime agent mapped to `code-reviewer`");
+    expect(workflow).toContain('`context: "fresh"` and `async: false`');
+    expect(workflow).toContain("never in the same reply as step 5");
+    expect(workflow).toContain("validate every candidate finding in the list");
     expect(workflow).toContain("If subagents are unavailable, validate every candidate manually in the main session.");
-    // Serial parent-side validation was a documented shortcut; the parallel
-    // file-backed validation workflow replaces it.
-    expect(workflow).not.toContain("shortcut: per-finding validation stays serial");
-    expect(workflow).not.toContain("validate the findings manually and serially in the parent session");
-    expect(workflow).not.toContain("is not a focused-validation task dispatcher");
+    expect(workflow).not.toContain("$VALIDATION_WORKFLOW_SCRIPT_PATH");
+    expect(workflow).not.toContain("code-review-validation-workflow.js");
   });
 
   test("supports --reviewer author comments after the report", () => {
@@ -239,21 +234,44 @@ describe("code review workflow delegation", () => {
       missingError = error;
     }
     expect(String(missingError)).toContain("reviewerLenses");
-    let partialError: unknown;
+    let blankError: unknown;
     try {
       await runWorkflow({
         ...validScopeArgs,
         runtimeAgents: runtimeAgentNames,
-        reviewerLenses: Object.fromEntries(
-          reviewerConfig.reviewerKeys.filter((key) => key !== "code-reviewer").map((key) => [key, `Lens for ${key}`]),
-        ),
+        reviewerLenses: {
+          ...Object.fromEntries(reviewerConfig.reviewerKeys.map((key) => [key, `Lens for ${key}`])),
+          "code-reviewer": "",
+        },
         selectedChecklistId: "full",
         selectedRuntimeAgent: "full",
       }, runs);
     } catch (error) {
-      partialError = error;
+      blankError = error;
     }
-    expect(String(partialError)).toContain("code-reviewer");
+    expect(String(blankError)).toContain("code-reviewer");
+  });
+
+  test("fans out only lenses present in reviewerLenses when runtimeAgents has all lenses", async () => {
+    const runWorkflow = createWorkflowFunction();
+    const calls: WorkflowTask[][] = [];
+    const subsetKeys = ["code-reviewer", "agents-compliance-reviewer"];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        return tasks.map(({ key, agent }) => ({ key, agent, ok: true, state: "completed", output: "No findings." }));
+      },
+    };
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      reviewerLenses: Object.fromEntries(subsetKeys.map((key) => [key, `Lens for ${key}`])),
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as Array<{ key: string }>;
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.map(({ key }) => key)).toEqual(subsetKeys);
+    expect(result.map(({ key }) => key)).toEqual(subsetKeys);
   });
 
   test("executes the full reviewer fan-out and projects results", async () => {

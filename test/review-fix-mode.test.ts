@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -52,8 +52,14 @@ const SAMPLE_REPORT = [
   "  File: `src/parser.ts:55`",
 ].join("\n");
 
-function makeRepo(): { root: string; git: (...args: string[]) => string } {
-  const root = mkdtempSync(join(tmpdir(), "pi-review-fix-mode-"));
+let fixModeRepoTemplateRoot: string | undefined;
+
+function getFixModeRepoTemplateRoot(): string {
+  if (fixModeRepoTemplateRoot) return fixModeRepoTemplateRoot;
+  const root = mkdtempSync(join(tmpdir(), "pi-review-fix-mode-template-"));
+  process.once("exit", () => {
+    rmSync(root, { recursive: true, force: true });
+  });
   const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
   git("init", "-b", "main");
   git("config", "user.name", "Pi Code Review Test");
@@ -65,6 +71,14 @@ function makeRepo(): { root: string; git: (...args: string[]) => string } {
   writeFileSync(join(root, "topic.txt"), "topic\n");
   git("add", "topic.txt");
   git("commit", "-m", "topic");
+  fixModeRepoTemplateRoot = root;
+  return root;
+}
+
+function makeRepo(): { root: string; git: (...args: string[]) => string } {
+  const root = mkdtempSync(join(tmpdir(), "pi-review-fix-mode-"));
+  cpSync(getFixModeRepoTemplateRoot(), root, { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
   return { root, git };
 }
 

@@ -1,3 +1,8 @@
+// Keep this JS workflow script dumb: Pi executes it via AsyncFunction with no
+// TypeScript or module imports. Limit it to fan-out orchestration; all
+// authoritative validation and normalization live in TS
+// (internal/review-fanout-validation.ts).
+
 function requiredScopeString(name) {
   const value = args?.[name];
   if (typeof value !== "string" || value.trim().length === 0) {
@@ -35,7 +40,17 @@ const runtimeAgents = args?.runtimeAgents && typeof args.runtimeAgents === "obje
 function runtimeAgent(key) {
   return typeof runtimeAgents[key] === "string" ? runtimeAgents[key] : "";
 }
-const reviewerKeys = Object.keys(runtimeAgents);
+// Single source of truth is the parent extension (REVIEW_AGENT_SPECS): it
+// always passes reviewerLenses in args (filtered to applicable lenses in full
+// mode). Derive the primary fan-out keys from reviewerLenses while keeping
+// runtimeAgents complete for validation routing.
+const reviewerLensesArg = args?.reviewerLenses && typeof args.reviewerLenses === "object" && !Array.isArray(args.reviewerLenses)
+  ? args.reviewerLenses
+  : undefined;
+if (!reviewerLensesArg) {
+  throw new Error("Invalid reviewer lenses: reviewerLenses must be a non-empty object of reviewer key to lens description.");
+}
+const reviewerKeys = Object.keys(reviewerLensesArg);
 if (reviewerKeys.length === 0) {
   throw new Error("Invalid reviewer runtime mapping: runtimeAgents must include at least one reviewer.");
 }
@@ -90,15 +105,6 @@ const sharedContext = [
   "If the Change summary marks this run as an incremental re-review, prioritize the newly changed files and hunks; do not manufacture new nitpicks, suggestions, or sub-branch test permutations on untouched files.",
 ].join(String.fromCharCode(10));
 
-// Single source of truth is the parent extension (REVIEW_AGENT_SPECS): it
-// always passes reviewerLenses in args. Fail fast when absent instead of
-// silently falling back to a stale copy.
-const reviewerLensesArg = args?.reviewerLenses && typeof args.reviewerLenses === "object" && !Array.isArray(args.reviewerLenses)
-  ? args.reviewerLenses
-  : undefined;
-if (!reviewerLensesArg) {
-  throw new Error("Invalid reviewer lenses: reviewerLenses must be a non-empty object of reviewer key to lens description.");
-}
 const reviewerLenses = {};
 for (const key of reviewerKeys) {
   const provided = reviewerLensesArg[key];

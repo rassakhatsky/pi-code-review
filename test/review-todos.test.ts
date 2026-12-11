@@ -565,6 +565,70 @@ describe("review todo persistence", () => {
       diagnostic: "The newest code-review checklist entry is malformed and no valid predecessor was available.",
     });
   });
+
+  test("enforces autoSkippedLenses invariants on apply and restore", () => {
+    const base = createReviewTodoState("full", undefined, scope, 123);
+    const withBlockedAndCompleted = {
+      ...base,
+      items: base.items.map((item) => item.id === "code-simplifier"
+        ? { ...item, status: "blocked" as const, detail: "unavailable" }
+        : item.id === "pr-test-analyzer"
+          ? { ...item, status: "completed" as const }
+          : item),
+    };
+    const applied = applyAutoSkippedReviewLenses(withBlockedAndCompleted, [
+      { agent: "code-reviewer", reason: "always-on must not skip" },
+      { agent: "agents-compliance-reviewer", reason: "always-on must not skip" },
+      { agent: "code-simplifier", reason: "docs-only diff" },
+      { agent: "pr-test-analyzer", reason: "docs-only diff" },
+      { agent: "type-design-analyzer", reason: "docs-only diff" },
+    ]);
+    expect(applied.autoSkippedLenses).toEqual(["type-design-analyzer"]);
+    expect(applied.items.find((item) => item.id === "code-reviewer")?.status).toBe("pending");
+    expect(applied.items.find((item) => item.id === "agents-compliance-reviewer")?.status).toBe("pending");
+    expect(applied.items.find((item) => item.id === "code-simplifier")?.status).toBe("blocked");
+    expect(applied.items.find((item) => item.id === "pr-test-analyzer")?.status).toBe("completed");
+    expect(applied.items.find((item) => item.id === "type-design-analyzer")).toMatchObject({
+      status: "skipped",
+      detail: "skipped: docs-only diff",
+    });
+
+    const alwaysOnCorrupt = {
+      ...base,
+      autoSkippedLenses: ["code-reviewer"],
+      items: base.items.map((item) => item.id === "code-reviewer"
+        ? { ...item, status: "skipped" as const, detail: "skipped: docs-only diff" }
+        : item),
+    };
+    expect(restoreReviewTodoStateResult(contextWithState(alwaysOnCorrupt)).kind).toBe("corrupt");
+
+    const unboundRowCorrupt = {
+      ...base,
+      autoSkippedLenses: ["type-design-analyzer"],
+    };
+    expect(restoreReviewTodoStateResult(contextWithState(unboundRowCorrupt)).kind).toBe("corrupt");
+
+    const mutated = applyReviewTodoAction(applied, { action: "complete", id: "type-design-analyzer" }, 456);
+    expect(mutated.error).toBe("cannot complete auto-skipped item");
+    expect(mutated.state).toEqual(applied);
+    expect(restoreReviewTodoStateResult(contextWithState(mutated.state)).kind).toBe("restored");
+  });
+
+  test("preserves earlier auto-skipped lenses when applyAutoSkippedReviewLenses is called again", () => {
+    const initial = createReviewTodoState("full", undefined, scope, 123);
+    const first = applyAutoSkippedReviewLenses(
+      initial,
+      [{ agent: "type-design-analyzer", reason: "no typed files" }],
+      124,
+    );
+    const second = applyAutoSkippedReviewLenses(
+      first,
+      [{ agent: "comment-analyzer", reason: "no comments" }],
+      125,
+    );
+    expect(second.autoSkippedLenses).toEqual(["comment-analyzer", "type-design-analyzer"]);
+    expect(restoreReviewTodoStateResult(contextWithState(second)).kind).toBe("restored");
+  });
 });
 
 describe("renderReviewTodo status color", () => {

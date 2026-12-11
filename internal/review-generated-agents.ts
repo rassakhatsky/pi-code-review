@@ -19,7 +19,7 @@ import {
 } from "./review-agent-settings.js";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import type { ReviewDiffScope } from "./review-git-scope.js";
-import { applicableReviewAgentNames, REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoState } from "./review-todos.js";
+import { REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoState } from "./review-todos.js";
 
 export const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
 // Fallback staging root when the repo `.pi` blocks writes; teardown prunes it too.
@@ -123,13 +123,9 @@ export function reviewGenerationForState(state: ReviewTodoState | undefined) {
   ].join("\u0000");
 }
 
-/** Runtime-agent mapping limited to lenses the checklist will actually fan out. */
+/** Runtime-agent mapping for all lenses in the active generation (validation may route any owning lens even when primary fan-out auto-skipped it). */
 export function reviewStateRuntimeAgents(state: ReviewTodoState | undefined): Record<string, string> | undefined {
-  // Selected-lens runs keep the full mapping: the workflow filters to the
-  // selected passes, and validation may fall back to code-reviewer for a
-  // finding that no lens owns.
-  const lensNames = state?.mode === "single" ? undefined : applicableReviewAgentNames(state);
-  return reviewGenerationRuntimeAgents(reviewGenerationForState(state), lensNames);
+  return reviewGenerationRuntimeAgents(reviewGenerationForState(state));
 }
 
 
@@ -197,10 +193,9 @@ export async function ensureProjectReviewAgents(
   const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
   writeReviewAgentAssetIfChanged(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME, scopeGuardBridge);
 
-  // Callers pass the exact runtime names to stage (full runs: applicable
-  // lenses; selected-lens runs: every agent, since validation may route to
-  // any mapped lens). Full runs skip auto-skipped lenses so nothing unused
-  // is written or spawned there.
+  // Callers pass the exact runtime names to stage (selected-lens runs stage
+  // every generated agent; full runs skip auto-skipped lenses
+  // so nothing unused is written or spawned).
   const wantedAgents = wantedRuntimeNames
     ? agents.filter((agent) => wantedRuntimeNames.includes(agent.runtimeName))
     : agents;

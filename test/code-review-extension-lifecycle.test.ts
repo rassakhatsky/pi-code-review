@@ -521,7 +521,7 @@ describe("code review extension foreground lifecycle", () => {
         expect(content(name)).toContain('model: "reviewer-model"');
         expect(content(name)).toContain('thinking: "xhigh"');
       }
-      for (const name of ["code-simplifier", "comment-analyzer", "pr-test-analyzer"] as const) {
+      for (const name of ["agents-compliance-reviewer", "code-simplifier", "comment-analyzer", "pr-test-analyzer"] as const) {
         expect(content(name)).toContain('model: "light-model"');
         expect(content(name)).toContain('thinking: "minimal"');
       }
@@ -649,6 +649,46 @@ describe("code review extension foreground lifecycle", () => {
       for (const lens of REVIEWER_CHECKLIST_IDS) {
         expect(staged.some((name) => name.endsWith(`${lens}.md`))).toBe(true);
       }
+      await finishReviewTurn(harness, context);
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
+  test("prompts for both missing tiers when --only spans light and reviewer lenses", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = {
+      PI_REVIEW_MODEL: process.env.PI_REVIEW_MODEL,
+      PI_REVIEW_THINKING: process.env.PI_REVIEW_THINKING,
+      PI_REVIEW_MODEL_LIGHT: process.env.PI_REVIEW_MODEL_LIGHT,
+      PI_REVIEW_THINKING_LIGHT: process.env.PI_REVIEW_THINKING_LIGHT,
+    };
+    for (const key of Object.keys(saved)) delete process.env[key];
+
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      const selectAnswers: Array<string | undefined> = ["inherit", "low", "inherit", "high"];
+      let selectCalls = 0;
+      let confirmCalls = 0;
+      context.ui.select = async () => {
+        selectCalls += 1;
+        return selectAnswers.shift();
+      };
+      context.ui.confirm = async () => {
+        confirmCalls += 1;
+        return false;
+      };
+      await startReviewTurn(harness, "code-review", "--only pr-test-analyzer,silent-failure-hunter", context);
+
+      expect(confirmCalls).toBe(1);
+      expect(selectCalls).toBe(4);
+      const settingsPath = join(repoRoot, ".pi", "code-review-settings.json");
+      expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+        light: { thinking: "low" },
+        reviewer: { thinking: "high" },
+      });
       await finishReviewTurn(harness, context);
     } finally {
       restoreReviewEnv(saved);
@@ -2580,7 +2620,7 @@ describe("code review extension foreground lifecycle", () => {
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
 
-    const prompt = await startReviewTurn(harness, "code-review", "", context);
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
     const state = harness.appendedStates.at(-1);
     if (!state) throw new Error("No active checklist was persisted.");
     const skippedLenses = [
@@ -2605,9 +2645,19 @@ describe("code review extension foreground lifecycle", () => {
     expect(prompt).toContain("Auto-skipped for this diff");
     expect(prompt).toContain("type-design-analyzer (docs-only diff)");
 
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt,
+      systemPrompt: "base system",
+    }, context);
+    const injected = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
     const input = reviewWorkflowInput(context);
-    expect(Object.keys(input.args.runtimeAgents).sort()).toEqual([...applicableLenses].sort());
-    await emitSuccessfulReviewerFanout(harness, context, Object.keys(input.args.runtimeAgents));
+    expect(Object.keys(input.args.runtimeAgents).sort()).toEqual([...REVIEWER_CHECKLIST_IDS].sort());
+    expect(injected).toContain(JSON.stringify(input.args.runtimeAgents));
+    for (const name of skippedLenses) {
+      expect(injected).toContain(JSON.stringify({ agent: name, reason: "docs-only diff" }));
+    }
+    expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|VALIDATION_WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_|AUTO_SKIPPED_)/);
+    await emitSuccessfulReviewerFanout(harness, context, applicableLenses);
 
     const tool = harness.tools.get("review_todo");
     if (!tool) throw new Error("review_todo was not registered.");
