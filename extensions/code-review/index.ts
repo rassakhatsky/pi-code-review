@@ -14,6 +14,7 @@ import type { ReviewDiffScope } from "../../internal/review-git-scope.js";
 import {
   buildPrReviewPayload,
   fetchExistingPrReviewComments,
+  fetchPrHeadSha,
   postPrReviewComments,
   resolvePrRepoTarget,
 } from "../../internal/review-pr-comment.js";
@@ -186,6 +187,14 @@ async function maybePostPrReviewComments(
     ctx.ui.notify(resolved.error ?? `Unable to resolve GitHub repository for PR #${commentPrNumber}.`, "error");
     return;
   }
+  const prHead = await fetchPrHeadSha(commentRepoRoot, commentPrNumber);
+  if (prHead.headSha && prHead.headSha !== commentHeadSha) {
+    ctx.ui.notify(
+      `Skipped posting comments to PR #${commentPrNumber}: PR head (${prHead.headSha.slice(0, 7)}) differs from reviewed local HEAD (${commentHeadSha.slice(0, 7)}). Push or re-review before posting.`,
+      "warning",
+    );
+    return;
+  }
   // Clean verdicts skip the review-comment fetch entirely; interactive inline
   // posting refetches after confirmation below (no stale snapshot).
   const peeked = buildPrReviewPayload({
@@ -194,6 +203,10 @@ async function maybePostPrReviewComments(
     target: resolved.target,
     existingComments: [],
   });
+  if (peeked.kind === "unparsable") {
+    ctx.ui.notify(peeked.error, "warning");
+    return;
+  }
   const fetched = peeked.kind === "clean"
     ? undefined
     : await fetchExistingPrReviewComments(commentRepoRoot, resolved.target);
@@ -207,6 +220,10 @@ async function maybePostPrReviewComments(
     target: resolved.target,
     existingComments: fetched.comments ?? [],
   });
+  if (built.kind === "unparsable") {
+    ctx.ui.notify(built.error, "warning");
+    return;
+  }
   if (built.kind === "empty") {
     ctx.ui.notify(
       `No new inline comments to post to PR #${commentPrNumber} (${built.skippedDuplicates} duplicate, ${built.skippedUnlocated} without file/line).`,

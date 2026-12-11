@@ -296,6 +296,115 @@ describe("code review extension foreground lifecycle", () => {
     }
   });
 
+  test("enforces --comment settlement gates for incomplete, clean-mode, and interactive confirm", async () => {
+    const binDir = mkdtempSync(join(testRoot, "fake-gh-gates-"));
+    const callLog = join(binDir, "calls.log");
+    writeFileSync(join(binDir, "gh"), [
+      "#!/bin/sh",
+      'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+      'case "$*" in',
+      '  *"pr view"*) printf \'{\\"title\\":\\"T\\",\\"body\\":\\"B\\",\\"baseRefName\\":\\"main\\"}\\n\' ;;',
+      '  *"repo view"*) printf \'{\\"owner\\":{\\"login\\":\\"octo\\"},\\"name\\":\\"repo\\"}\\n\' ;;',
+      '  *reviews*) cat > /dev/null ;;',
+      '  *"pr comment"*) printf \'commented\\n\' ;;',
+      '  *comments*) printf \'[]\\n\' ;;',
+      "  *) printf '{}\\n' ;;",
+      "esac",
+      "",
+    ].join("\n"));
+    chmodSync(join(binDir, "gh"), 0o755);
+    const savedPath = process.env.PATH;
+    const savedCallLog = process.env.GH_CALL_LOG;
+    process.env.PATH = `${binDir}:${savedPath ?? ""}`;
+    process.env.GH_CALL_LOG = callLog;
+    const readCalls = () => (existsSync(callLog) ? readFileSync(callLog, "utf8").trim().split("\n").filter(Boolean) : []);
+    const clearCalls = () => writeFileSync(callLog, "");
+    const findingReport = "## Code overview\n\nsummary\n\n## Findings\n\n1. issue (blocking): Broken thing\n   `b.txt:L1` · bug · confidence 90\n\n   It breaks.";
+    const cleanReport = "## Code overview\n\nsummary\n\n## Findings\n\nNo issues found. Checked for bugs and AGENTS.md compliance.";
+    const completeAllTodos = async (harness: ReturnType<typeof createExtensionHarness>, context: ExtensionContext) => {
+      const reviewTodo = harness.tools.get("review_todo");
+      if (!reviewTodo) throw new Error("review_todo was not registered.");
+      const state = harness.appendedStates.at(-1);
+      if (!state) throw new Error("No active checklist was persisted.");
+      for (const item of state.items) {
+        if (item.id === "report") continue;
+        await reviewTodo.execute("tool-call", { action: "complete", id: item.id }, undefined, undefined, context);
+      }
+    };
+    try {
+      // 1. Incomplete outcome refuses to post.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.appendedStates.at(-1)).toMatchObject({ outcome: "incomplete" });
+        expect(harness.notifications.some((n) => n.level === "warning" && n.message.includes("not complete"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("reviews") || line.includes("pr comment"))).toBe(false);
+      }
+
+      // 2. Clean selected-lens (--only) run refuses to post a clean summary.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--only code-reviewer --pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context, ["code-reviewer"]);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: cleanReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "info" && n.message.includes("requires a full review"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("pr comment"))).toBe(false);
+      }
+
+      // 3. Clean full-mode run posts via `gh pr comment`.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: cleanReport }] }]);
+        expect(harness.notifications).toContainEqual({ message: "Posted clean review summary comment to PR #42.", level: "info" });
+        expect(readCalls().some((line) => line.includes("pr comment 42"))).toBe(true);
+      }
+
+      // 4. Interactive confirm declined skips posting.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        (context as unknown as { hasUI: boolean }).hasUI = true;
+        context.ui.confirm = async () => false;
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications).toContainEqual({ message: "Skipped posting comments to PR #42.", level: "info" });
+        expect(readCalls().some((line) => line.includes("reviews"))).toBe(false);
+      }
+
+      // 5. Interactive confirm accepted refetches existing comments and posts.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        (context as unknown as { hasUI: boolean }).hasUI = true;
+        context.ui.confirm = async () => true;
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications).toContainEqual({ message: "Posted 1 inline comment to PR #42.", level: "info" });
+        const calls = readCalls();
+        expect(calls.filter((line) => line.includes("pulls/42/comments")).length).toBe(2);
+        expect(calls.some((line) => line.includes("pulls/42/reviews"))).toBe(true);
+      }
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      if (savedCallLog === undefined) delete process.env.GH_CALL_LOG;
+      else process.env.GH_CALL_LOG = savedCallLog;
+    }
+  });
+
   test("keeps the report incomplete when a successful review omits todo updates", async () => {
     const { harness, context } = startLifecycleTurn();
 

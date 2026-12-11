@@ -52,6 +52,7 @@ export interface ExistingPrReviewComment {
 
 export type BuiltPrReview =
   | { kind: "clean"; body: string }
+  | { kind: "unparsable"; error: string }
   | { kind: "empty"; skippedDuplicates: number; skippedUnlocated: number }
   | { kind: "review"; payload: GitHubPrReviewPayload; skippedDuplicates: number; skippedUnlocated: number };
 
@@ -131,6 +132,12 @@ export function parsePrFindingsFromReport(reportText: string): { findings: Parse
     }
 
     const bodyLines = lines.slice(locationLineIndex + 1);
+    // Drop trailing grouping subheaders (e.g. `### Non-blocking`) that sit
+    // between findings inside the Findings section so they do not leak into
+    // the previous finding's body or force dedentLines min-indent to 0.
+    while (bodyLines.length > 0 && (/^\s*$/.test(bodyLines[bodyLines.length - 1]!) || /^#{2,6}\s+/.test(bodyLines[bodyLines.length - 1]!))) {
+      bodyLines.pop();
+    }
     const body = dedentLines(bodyLines);
     findings.push({ header, path, startLine, endLine, body });
   }
@@ -180,6 +187,12 @@ export function buildPrReviewPayload(options: {
 }): BuiltPrReview {
   const { reportText, headSha, target, existingComments = [] } = options;
   const count = publishedReviewFindingsCount(reportText);
+  if (count === undefined) {
+    return {
+      kind: "unparsable",
+      error: "Unable to parse a structured Findings section from the review report; skipped posting PR comments.",
+    };
+  }
   if (count === 0) {
     return { kind: "clean", body: CLEAN_PR_REVIEW_COMMENT };
   }
@@ -345,6 +358,32 @@ export async function resolvePrRepoTarget(
   }
 }
 
+export async function fetchPrHeadSha(
+  repoRoot: string,
+  prNumber: number,
+  runner: GhCommandRunner = defaultGhRunner,
+): Promise<{ headSha?: string; error?: string }> {
+  let stdout: string;
+  try {
+    ({ stdout } = await runner(["pr", "view", String(prNumber), "--json", "headRefOid"], {
+      cwd: repoRoot,
+      timeoutMs: GH_API_TIMEOUT_MS,
+    }));
+  } catch (error) {
+    return { error: `Failed to verify PR #${prNumber} head commit via gh: ${prFailureReason(error, undefined, GH_API_TIMEOUT_MS) ?? "unknown error"}` };
+  }
+  try {
+    const parsed = JSON.parse(stdout) as { headRefOid?: unknown };
+    const headSha = typeof parsed?.headRefOid === "string" ? parsed.headRefOid.trim() : "";
+    if (!headSha) {
+      return { error: `Failed to verify PR #${prNumber} head commit via gh: missing headRefOid.` };
+    }
+    return { headSha };
+  } catch (error) {
+    return { error: `Failed to parse gh pr view output for PR #${prNumber}: ${prFailureReason(undefined, error, GH_API_TIMEOUT_MS) ?? "invalid JSON"}` };
+  }
+}
+
 const GH_COMMENTS_PAGE_SIZE = 100;
 
 async function fetchPaginatedGhComments(
@@ -425,6 +464,12 @@ export async function postPrReviewComments(options: {
 }): Promise<PostPrReviewResult> {
   const runner = options.runner ?? defaultGhRunner;
   const findingsCount = publishedReviewFindingsCount(options.reportText);
+  if (findingsCount === undefined) {
+    return {
+      ok: false,
+      error: "Unable to parse a structured Findings section from the review report; skipped posting PR comments.",
+    };
+  }
   // Clean verdicts need no review-comment dedupe fetch; check prior clean
   // summaries instead so a rerun does not repost the identical comment.
   if (findingsCount === 0) {
@@ -456,6 +501,10 @@ export async function postPrReviewComments(options: {
     target: options.target,
     existingComments: existingComments ?? [],
   });
+
+  if (built.kind === "unparsable") {
+    return { ok: false, error: built.error };
+  }
 
   if (built.kind === "clean") {
     try {
@@ -539,13 +588,14 @@ export async function postPrReviewComments(options: {
         error: `Failed to post PR #${options.target.prNumber} review: ${lastReason}`,
       };
     }
+    const failedCount = built.payload.comments.length - postedCount;
     return {
       ok: true,
       kind: "review",
       postedCount,
       skippedDuplicates: built.skippedDuplicates,
       skippedUnlocated: built.skippedUnlocated,
-      message: `Posted ${postedCount} of ${built.payload.comments.length} inline comments to PR #${options.target.prNumber} (${built.payload.comments.length - postedCount} rejected by GitHub).${skippedNote}`,
+      message: `Posted ${postedCount} of ${built.payload.comments.length} inline comments to PR #${options.target.prNumber} (${failedCount} failed: ${lastReason}).${skippedNote}`,
     };
   }
 

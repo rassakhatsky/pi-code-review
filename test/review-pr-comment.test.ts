@@ -286,11 +286,34 @@ describe("gh wrapper functions", () => {
       runner: rejectingRunner,
     });
     expect(fallback).toMatchObject({ ok: true, kind: "review", postedCount: 1 });
+    if (fallback.ok && fallback.kind === "review") {
+      expect(fallback.message).toContain("1 failed: 422 line is not part of the diff");
+    }
     expect(fallbackCalls).toEqual([
       { paths: "src/app.ts,src/bad.ts", body: "Code review found 2 issues." },
       { paths: "src/app.ts", body: "Code review found 1 issue." },
       { paths: "src/bad.ts", body: "Code review found 1 issue." },
     ]);
+
+    // A timed-out batch POST (killed: true) must NOT retry per-comment because
+    // the batch may already have landed on GitHub.
+    let timeoutPostCalls = 0;
+    const timeoutRunner: GhCommandRunner = async () => {
+      timeoutPostCalls++;
+      const err = new Error("gh timed out after 15000ms") as Error & { killed?: boolean };
+      err.killed = true;
+      throw err;
+    };
+    const timedOut = await postPrReviewComments({
+      repoRoot: "/tmp/repo",
+      target: TARGET,
+      headSha: HEAD_SHA,
+      reportText: mixedReport,
+      existingComments: [],
+      runner: timeoutRunner,
+    });
+    expect(timedOut.ok).toBe(false);
+    expect(timeoutPostCalls).toBe(1);
 
     // Findings without a usable location are disclosed, not silently dropped.
     const partialReport = [
@@ -401,5 +424,48 @@ describe("gh wrapper functions", () => {
     expect(duplicate.ok).toBe(true);
     if (duplicate.ok && duplicate.kind === "clean") expect(duplicate.message).toContain("already posted");
     expect(calls.slice(callCount).some((args) => args[0] === "pr")).toBe(false);
+  });
+
+  test("fails closed on missing or prose-only Findings sections", async () => {
+    const noHeader = "Everything looks fine overall.";
+    const proseOnly = ["3. **Findings**", "Some prose without numbered or bulleted findings."].join("\n");
+    for (const reportText of [noHeader, proseOnly]) {
+      const built = buildPrReviewPayload({ reportText, headSha: HEAD_SHA, target: TARGET });
+      expect(built.kind).toBe("unparsable");
+      let called = false;
+      const posted = await postPrReviewComments({
+        repoRoot: "/tmp/repo",
+        target: TARGET,
+        headSha: HEAD_SHA,
+        reportText,
+        runner: async () => {
+          called = true;
+          return { stdout: "[]", stderr: "" };
+        },
+      });
+      expect(posted.ok).toBe(false);
+      expect(called).toBe(false);
+    }
+  });
+
+  test("strips grouping subheaders from previous finding body before dedenting", () => {
+    const grouped = [
+      "3. **Findings**",
+      "### Blocking",
+      "1. issue (blocking): First issue",
+      "   `src/a.ts:L10` · bug · confidence 95",
+      "",
+      "   Fix this line.",
+      "",
+      "### Non-blocking",
+      "2. suggestion (non-blocking): Second issue",
+      "   `src/b.ts:L20` · style · confidence 85",
+      "",
+      "   Consider renaming.",
+    ].join("\n");
+    const parsed = parsePrFindingsFromReport(grouped);
+    expect(parsed.findings).toHaveLength(2);
+    expect(parsed.findings[0]?.body).toBe("Fix this line.");
+    expect(parsed.findings[1]?.body).toBe("Consider renaming.");
   });
 });
