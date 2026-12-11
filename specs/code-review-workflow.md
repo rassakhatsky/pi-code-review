@@ -21,9 +21,9 @@ Define what a review *does*. `code-review-workflow.md` is the rule set the exten
 ## Invariants
 
 - Every reviewer task begins with `Return findings only.` and carries merge-base, HEAD, branch, changed files, and the change summary — reviewer children start with no session context.
-- Exactly one top-level `subagent` call per fan-out, foreground (`async: false`) and in its own turn: the reviewer fan-out and the per-finding validation fan-out each issue one call, and the scripts' `runs.all` is the only supported parallelism.
-- Every validation task begins with `Return findings only.` and carries the shared scope plus exactly one candidate finding; each child returns a structured confirmed or rejected verdict with confidence, label, and evidence.
-- A validation child that still fails after its retry is reported as an unverified finding ID so the parent validates only that finding manually; it never blocks the review.
+- Exactly one top-level `subagent` call for the reviewer fan-out, foreground (`async: false`) and in its own turn, where `code-review-workflow.js`'s `runs.all` is the only supported parallelism.
+- After the reviewer fan-out settles, candidate validation runs in a single fresh foreground `subagent` call (`async: false`, `context: "fresh"`) carrying the shared scope and all deduplicated candidate findings; it returns one structured confirmed or rejected verdict block per finding ID.
+- If the validation subagent fails, is detached, or omits verdicts for any candidates, the parent validates the affected findings manually in the main session; validation failures never block the review.
 - Only generation-mapped runtime names are launched; a stable checklist ID is never passed as an agent name.
 - Full mode uses the `"full"` sentinel pair, single-agent mode filters to exactly one mapping, and empty strings are never passed.
 - A pass that still fails after its retry is returned as an explicit failure for its checklist row, not dropped.
