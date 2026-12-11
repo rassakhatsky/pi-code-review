@@ -182,7 +182,7 @@ export async function ensureProjectReviewAgents(
   const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
   writeReviewAgentAssetIfChanged(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME, scopeGuardBridge);
 
-  // Single-lens runs only fan out the selected reviewer; skip the six
+  // Single-lens runs only fan out the selected reviewer; skip the seven
   // agent files nothing reads so --quick/--only stays lean.
   const wantedAgents = selectedRuntimeName
     ? agents.filter((agent) => agent.runtimeName === selectedRuntimeName)

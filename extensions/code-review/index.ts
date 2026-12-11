@@ -253,7 +253,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       );
     }
 
-    // A single-lens review does not cover the seven lenses, so it cannot satisfy a full re-review.
+    // A single-lens review does not cover the eight lenses, so it cannot satisfy a full re-review.
     const previousCompleted = mode === "full"
       && lifecycle.reviewTodoState
       && lifecycle.reviewTodoState.mode === "full"
@@ -1030,7 +1030,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "Staged, unstaged, and untracked files are not reviewed.",
     "",
     "Options:",
-    formatReviewCommandOption("(none)", "Full review with all seven lenses"),
+    formatReviewCommandOption("(none)", `Full review with all ${REVIEW_AGENT_SPECS.length} lenses`),
     ...formatReviewCommandOptions(),
     "",
     "Agents:",
