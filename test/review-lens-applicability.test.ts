@@ -48,10 +48,10 @@ describe("review lens applicability", () => {
 
   test("skips code-focused lenses on a config-only diff", () => {
     const selection = selectApplicableReviewLenses({
-      changedFiles: ["package.json", ".github/workflows/ci.yml"],
+      changedFiles: ["package.json", "config/settings.yml"],
       committedDiff: diffFor([
         { path: "package.json", added: ['  "version": "0.2.3",'] },
-        { path: ".github/workflows/ci.yml", added: ["  runs-on: ubuntu-latest"] },
+        { path: "config/settings.yml", added: ["  timeout: 30"] },
       ]),
     });
 
@@ -223,5 +223,44 @@ describe("review lens applicability", () => {
 
     expect(selection.applicable).toEqual(ALL_LENSES);
     expect(selection.skipped).toEqual([]);
+  });
+
+  test("detects comments in hash, dash, semicolon, markup-script, Terraform, and GraphQL files", () => {
+    const cases = [
+      { path: "src/app.py", added: ["# explain retry behavior"] },
+      { path: "src/Main.hs", added: ["-- keep invariant"] },
+      { path: "src/core.clj", added: ["; note on ordering"] },
+      { path: "src/App.vue", added: ["// script block comment"] },
+      { path: "infra/main.tf", added: ["# terraform hash comment"] },
+      { path: "schema/api.graphql", added: ["# graphql schema comment"] },
+    ];
+    for (const { path, added } of cases) {
+      const selection = selectApplicableReviewLenses({
+        changedFiles: [path],
+        committedDiff: diffFor([{ path, added }]),
+      });
+      expect(selection.applicable).toContain("comment-analyzer");
+      expect(skippedAgents(selection)).not.toContain("comment-analyzer");
+    }
+  });
+
+  test("classifies docs under test/ as docs rather than test code", () => {
+    const selection = selectApplicableReviewLenses({
+      changedFiles: ["test/README.md"],
+      committedDiff: diffFor([{ path: "test/README.md", added: ["# Test guide"] }]),
+    });
+
+    expect(selection.applicable).toEqual(["agents-compliance-reviewer", "code-reviewer", "comment-analyzer"]);
+    expect(skippedAgents(selection)).not.toContain("comment-analyzer");
+  });
+
+  test("treats GitHub Actions workflow YAML as code so silent-failure-hunter runs", () => {
+    const selection = selectApplicableReviewLenses({
+      changedFiles: [".github/workflows/ci.yml"],
+      committedDiff: diffFor([{ path: ".github/workflows/ci.yml", added: ["        continue-on-error: true"] }]),
+    });
+
+    expect(selection.applicable).toContain("silent-failure-hunter");
+    expect(skippedAgents(selection)).not.toContain("silent-failure-hunter");
   });
 });

@@ -62,7 +62,7 @@ export interface ReviewTodoState {
   /** Intent flags of the review run; missing (legacy) means a plain full review. */
   reviewIntent?: ReviewIntent;
   /** Lenses the extension auto-skipped for this diff; their skipped rows do not fail coverage. */
-  autoSkippedLenses?: readonly ReviewAgentName[];
+  autoSkippedLenses?: readonly AutoSkippableReviewAgentName[];
 }
 
 const MAX_TUI_DETAIL_CHARS = 500;
@@ -120,6 +120,20 @@ type ReviewAgentNameTuple = readonly [
 export const REVIEW_AGENT_NAMES = reviewerConfig.reviewerKeys as unknown as ReviewAgentNameTuple;
 
 export type ReviewAgentName = (typeof REVIEW_AGENT_NAMES)[number];
+
+const ALWAYS_ON_REVIEW_AGENT_NAMES = new Set<ReviewAgentName>([
+  "agents-compliance-reviewer",
+  "code-reviewer",
+]);
+
+export type AutoSkippableReviewAgentName = Exclude<
+  ReviewAgentName,
+  "agents-compliance-reviewer" | "code-reviewer"
+>;
+
+function isAutoSkippableReviewAgentName(value: unknown): value is AutoSkippableReviewAgentName {
+  return isReviewAgentName(value) && !ALWAYS_ON_REVIEW_AGENT_NAMES.has(value);
+}
 
 const REVIEW_SETUP_TODOS = [
   { id: "scope", label: "Freeze the extension-provided main...HEAD scope" },
@@ -234,15 +248,24 @@ export function applyAutoSkippedReviewLenses(
   now = state.updatedAt,
 ): ReviewTodoState {
   if (state.mode !== "full" || skipped.length === 0) return state;
-  const reasons = new Map(skipped.map(({ agent, reason }) => [agent, reason]));
+  const reasons = new Map<AutoSkippableReviewAgentName, string>();
+  for (const { agent, reason } of skipped) {
+    if (isAutoSkippableReviewAgentName(agent)) reasons.set(agent, reason);
+  }
+  if (reasons.size === 0) return state;
+  const applied: AutoSkippableReviewAgentName[] = [];
+  const items = state.items.map((item) => {
+    if (!isAutoSkippableReviewAgentName(item.id) || item.status !== "pending") return { ...item };
+    const reason = reasons.get(item.id);
+    if (reason === undefined) return { ...item };
+    applied.push(item.id);
+    return { ...item, status: "skipped" as const, detail: `skipped: ${reason}` };
+  });
+  if (applied.length === 0) return state;
   return {
     ...state,
-    autoSkippedLenses: [...reasons.keys()],
-    items: state.items.map((item) => {
-      const reason = reasons.get(item.id as ReviewAgentName);
-      if (reason === undefined || item.status === "blocked") return { ...item };
-      return { ...item, status: "skipped" as const, detail: `skipped: ${reason}` };
-    }),
+    autoSkippedLenses: applied,
+    items,
     updatedAt: now,
   };
 }
@@ -253,7 +276,7 @@ export function applicableReviewAgentNames(state: ReviewTodoState | undefined): 
   if (state.mode === "single") {
     return state.agent !== undefined && isReviewAgentName(state.agent) ? [state.agent] : [];
   }
-  const autoSkipped = new Set(state.autoSkippedLenses ?? []);
+  const autoSkipped = new Set<ReviewAgentName>(state.autoSkippedLenses ?? []);
   return REVIEW_AGENT_NAMES.filter((name) => !autoSkipped.has(name));
 }
 
@@ -693,12 +716,12 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
   }
 
   const hasAutoSkippedLenses = Object.prototype.hasOwnProperty.call(value, "autoSkippedLenses");
-  let autoSkippedLenses: ReviewAgentName[] | undefined;
+  let autoSkippedLenses: AutoSkippableReviewAgentName[] | undefined;
   if (hasAutoSkippedLenses) {
     if (value.mode !== "full" || !Array.isArray(value.autoSkippedLenses)) return undefined;
-    if (value.autoSkippedLenses.some((agent) => !isReviewAgentName(agent))) return undefined;
+    if (value.autoSkippedLenses.some((agent) => !isAutoSkippableReviewAgentName(agent))) return undefined;
     if (new Set(value.autoSkippedLenses).size !== value.autoSkippedLenses.length) return undefined;
-    autoSkippedLenses = [...value.autoSkippedLenses] as ReviewAgentName[];
+    autoSkippedLenses = [...value.autoSkippedLenses] as AutoSkippableReviewAgentName[];
   }
 
   const items: ReviewTodoItem[] = [];
@@ -714,6 +737,16 @@ function parseReviewTodoState(value: unknown): ReviewTodoState | undefined {
       status: item.status,
       ...(hasDetail ? { detail: item.detail as string } : {}),
     });
+  }
+
+  if (autoSkippedLenses !== undefined) {
+    const itemsById = new Map(items.map((item) => [item.id, item]));
+    for (const agent of autoSkippedLenses) {
+      const row = itemsById.get(agent);
+      if (!row || row.status !== "skipped" || typeof row.detail !== "string" || !row.detail.startsWith("skipped: ")) {
+        return undefined;
+      }
+    }
   }
 
   return {
