@@ -335,4 +335,36 @@ describe("review lens applicability", () => {
 
     expect(selection.applicable).toContain("comment-analyzer");
   });
+
+  test("detects comments in plain YAML files", () => {
+    const mixed = selectApplicableReviewLenses({
+      changedFiles: ["internal/review-scope.ts", "config/settings.yml"],
+      committedDiff: diffFor([
+        { path: "internal/review-scope.ts", added: ["const value = 1;"] },
+        { path: "config/settings.yml", added: ["# timeout in seconds", "timeout: 30"] },
+      ]),
+    });
+    expect(mixed.applicable).toContain("comment-analyzer");
+    expect(skippedAgents(mixed)).not.toContain("comment-analyzer");
+
+    const yamlOnly = selectApplicableReviewLenses({
+      changedFiles: ["config/settings.yaml"],
+      committedDiff: diffFor([
+        { path: "config/settings.yaml", added: ["# explain fallback", "retries: 2"] },
+      ]),
+    });
+    expect(yamlOnly.applicable).toContain("comment-analyzer");
+    expect(skippedAgents(yamlOnly)).not.toContain("comment-analyzer");
+  });
+
+  test("detects dropped-promise idioms in test-only diffs", () => {
+    for (const line of ["void saveFixture();", "task.then(onOk, () => {});"]) {
+      const selection = selectApplicableReviewLenses({
+        changedFiles: ["test/review-scope.test.ts"],
+        committedDiff: diffFor([{ path: "test/review-scope.test.ts", added: [line] }]),
+      });
+      expect(selection.applicable).toContain("silent-failure-hunter");
+      expect(skippedAgents(selection)).not.toContain("silent-failure-hunter");
+    }
+  });
 });

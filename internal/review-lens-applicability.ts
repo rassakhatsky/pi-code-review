@@ -200,7 +200,7 @@ const MARKUP_COMMENT_EXTENSIONS = new Set([
 // Word-embedded idioms count too: `rejects`, `toThrow`, `assertRaises`, and
 // `NoError` must match even though a leading word boundary would miss them.
 // A false positive only keeps the lens running (safe side).
-const ERROR_HANDLING_PATTERN = /\b\w*(?:catch|reject|throw|except|rescue|panic|raise|error)\w*|\b(?:try|err|promises?)\b/i;
+const ERROR_HANDLING_PATTERN = /\b\w*(?:catch|reject|throw|except|rescue|panic|raise|error)\w*|\b(?:try|err|promises?)\b|\bvoid\s|\.then\s*\(/i;
 const TYPE_DEFINITION_PATTERN = /\b(interface|type|typealias|struct|enum|trait|protocol|typedef|class|record)\b/i;
 
 interface FileProfile {
@@ -312,10 +312,10 @@ function isScannableCodeFile(file: string): boolean {
 }
 
 function isCommentLine(text: string, file: string): boolean {
-  if (!isScannableCodeFile(file)) return false;
+  const extension = extensionOf(file);
+  if (!isScannableCodeFile(file) && extension !== ".yaml" && extension !== ".yml") return false;
   const trimmed = text.trimStart();
   if (trimmed.length === 0) return false;
-  const extension = extensionOf(file);
   // Trailing comments count too: a marker after code still adds a comment,
   // and a false positive only keeps the comment lens running (safe side).
   // Checks are additive so multi-syntax files (.vue/.svelte/.astro, .tf)
