@@ -314,14 +314,8 @@ export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] 
   // Complete the value of --only, including continuations after a trailing
   // comma (`--only a,` or `--only a,b`). A completed value followed by a
   // space falls through to flag completion instead.
-  const insideOnlyValue = previousToken === "--only"
-    || (previousToken !== undefined && previousToken.endsWith(",") && priorTokens.slice(0, -1).includes("--only") && !currentToken.startsWith("--"));
-  if (insideOnlyValue) {
-    const onlyLead = previousToken === "--only"
-      ? lead
-      : `${priorTokens.slice(0, -1).join(" ")} `;
-    const valueSoFar = previousToken === "--only" ? currentToken : `${previousToken}${currentToken}`;
-    const segments = valueSoFar.split(",");
+  if (previousToken === "--only") {
+    const segments = currentToken.split(",");
     const partial = segments[segments.length - 1]?.trim().toLowerCase() ?? "";
     const alreadySelected = new Set(
       segments.slice(0, -1).map((name) => name.trim().toLowerCase()).filter((name) => name.length > 0),
@@ -329,7 +323,7 @@ export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] 
     const selectedPrefix = [...alreadySelected].map((name) => `${name},`).join("");
     const items = REVIEW_AGENT_NAMES
       .filter((name) => !alreadySelected.has(name) && name.startsWith(partial))
-      .map((name) => ({ value: `${onlyLead}${selectedPrefix}${name} `, label: name }))
+      .map((name) => ({ value: `${lead}${selectedPrefix}${name} `, label: name }))
       .filter((item) => parseReviewCommandArgs(item.value).kind === "run");
     return items.length > 0 ? items : null;
   }

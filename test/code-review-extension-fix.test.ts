@@ -962,6 +962,34 @@ describe("loop chain rule", () => {
     expect(harness.appendedStates.at(-1)?.reviewIntent).toMatchObject({ deep: true, reviewer: true });
   });
 
+  test("HEAD advanced under multi-lens --loop --only preserves all selected agents in round 2", async () => {
+    const { repoRoot } = createReviewRepository();
+    writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: true } });
+    const harness = makeLoopHarness(repoRoot);
+    const context = createReviewContext(repoRoot, harness);
+    const activeState = await beginLoop(harness, context, "--loop --only pr-test-analyzer,silent-failure-hunter");
+    await finishWithReport(harness, context, REPORT_ONE, activeState);
+    expect(harness.appendedStates.at(-1)).toMatchObject({
+      active: false,
+      outcome: "complete",
+      mode: "single",
+      agents: ["pr-test-analyzer", "silent-failure-hunter"],
+      findingsCount: 1,
+    });
+    const sentAfterReview = harness.sentMessages.length;
+    advanceHead(repoRoot, "fix.txt");
+    await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
+    expect(harness.sentMessages.length).toBe(sentAfterReview + 1);
+    const roundTwoPrompt = harness.sentMessages.at(-1) ?? "";
+    expect(roundTwoPrompt).toContain("pr-test-analyzer");
+    expect(roundTwoPrompt).toContain("silent-failure-hunter");
+    expect(harness.appendedStates.at(-1)).toMatchObject({
+      active: true,
+      mode: "single",
+      agents: ["pr-test-analyzer", "silent-failure-hunter"],
+    });
+  });
+
   test("HEAD stuck disarms with fixes-not-applied", async () => {
     const { repoRoot } = createReviewRepository();
     writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: true } });

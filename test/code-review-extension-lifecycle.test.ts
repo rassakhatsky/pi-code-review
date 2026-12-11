@@ -601,6 +601,46 @@ describe("code review extension foreground lifecycle", () => {
     }
   });
 
+  test("prompts for both missing tiers when --only spans light and reviewer lenses", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = {
+      PI_REVIEW_MODEL: process.env.PI_REVIEW_MODEL,
+      PI_REVIEW_THINKING: process.env.PI_REVIEW_THINKING,
+      PI_REVIEW_MODEL_LIGHT: process.env.PI_REVIEW_MODEL_LIGHT,
+      PI_REVIEW_THINKING_LIGHT: process.env.PI_REVIEW_THINKING_LIGHT,
+    };
+    for (const key of Object.keys(saved)) delete process.env[key];
+
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      const selectAnswers: Array<string | undefined> = ["inherit", "low", "inherit", "high"];
+      let selectCalls = 0;
+      let confirmCalls = 0;
+      context.ui.select = async () => {
+        selectCalls += 1;
+        return selectAnswers.shift();
+      };
+      context.ui.confirm = async () => {
+        confirmCalls += 1;
+        return false;
+      };
+      await startReviewTurn(harness, "code-review", "--only pr-test-analyzer,silent-failure-hunter", context);
+
+      expect(confirmCalls).toBe(1);
+      expect(selectCalls).toBe(4);
+      const settingsPath = join(repoRoot, ".pi", "code-review-settings.json");
+      expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+        light: { thinking: "low" },
+        reviewer: { thinking: "high" },
+      });
+      await finishReviewTurn(harness, context);
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
   test("skips setup prompts when the environment already routes reviewers", async () => {
     const { repoRoot } = createReviewRepository();
     const previousModel = process.env.PI_REVIEW_MODEL;
