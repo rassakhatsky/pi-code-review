@@ -443,6 +443,44 @@ describe("code review extension foreground lifecycle", () => {
         expect(harness.notifications.some((n) => n.level === "error" && n.message.includes("missing headRefOid"))).toBe(true);
         expect(readCalls().some((line) => line.includes("reviews") || line.includes("pr comment"))).toBe(false);
       }
+
+      // 8. PR head moving after interactive confirm aborts before posting.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        (context as unknown as { hasUI: boolean }).hasUI = true;
+        context.ui.confirm = async () => {
+          writeFileSync(join(binDir, "gh"), [
+            "#!/bin/sh",
+            'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+            'case "$*" in',
+            '  *"pr view"*) printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}\\n\' ;;',
+            '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+            "  *) printf '[]\\n' ;;",
+            "esac",
+            "",
+          ].join("\n"));
+          chmodSync(join(binDir, "gh"), 0o755);
+          return true;
+        };
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "warning" && n.message.includes("differs from reviewed local HEAD"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("reviews") || line.includes("pr comment"))).toBe(false);
+      }
     } finally {
       if (savedPath === undefined) delete process.env.PATH;
       else process.env.PATH = savedPath;

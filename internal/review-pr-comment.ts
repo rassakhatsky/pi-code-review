@@ -1,5 +1,4 @@
-import { execFile, spawn } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
 import {
   extractPublishedReviewFindingsSection,
   PUBLISHED_FINDINGS_ENTRY_PATTERN,
@@ -7,8 +6,6 @@ import {
   splitReviewEntryBlocks,
 } from "./review-report-parse.js";
 import { prFailureReason } from "./review-scope.js";
-
-const execFileAsync = promisify(execFile);
 
 export const CLEAN_PR_REVIEW_COMMENT = "No issues found. Checked for bugs and AGENTS.md compliance.";
 const GH_API_TIMEOUT_MS = 15_000;
@@ -132,10 +129,16 @@ export function parsePrFindingsFromReport(reportText: string): { findings: Parse
     }
 
     const bodyLines = lines.slice(locationLineIndex + 1);
-    // Drop trailing grouping subheaders (e.g. `### Non-blocking`) that sit
-    // between findings inside the Findings section so they do not leak into
-    // the previous finding's body or force dedentLines min-indent to 0.
-    while (bodyLines.length > 0 && (/^\s*$/.test(bodyLines[bodyLines.length - 1]!) || /^#{2,6}\s+/.test(bodyLines[bodyLines.length - 1]!))) {
+    // Drop trailing grouping subheaders (e.g. `### Non-blocking`, `# Blocking`,
+    // `**Non-blocking**`) that sit between findings inside the Findings section
+    // so they do not leak into the previous finding's body or force dedentLines
+    // min-indent to 0.
+    while (
+      bodyLines.length > 0 &&
+      (/^\s*$/.test(bodyLines[bodyLines.length - 1]!) ||
+        /^#{1,6}[ \t]+/.test(bodyLines[bodyLines.length - 1]!) ||
+        /^(?:\*{1,3}|_{1,3})[ \t]*(?:non-)?blocking\b[^*\n_]*(?:\*{1,3}|_{1,3})[ \t]*$/i.test(bodyLines[bodyLines.length - 1]!))
+    ) {
       bodyLines.pop();
     }
     const body = dedentLines(bodyLines);
@@ -248,18 +251,12 @@ export function buildPrReviewPayload(options: {
 }
 
 export const defaultGhRunner: GhCommandRunner = async (args, options) => {
-  if (options.stdin === undefined) {
-    const { stdout, stderr } = await execFileAsync("gh", args, {
-      cwd: options.cwd,
-      encoding: "utf8",
-      timeout: options.timeoutMs,
-      maxBuffer: 50 * 1024 * 1024,
-    });
-    return { stdout, stderr };
-  }
-
+  const hasStdin = options.stdin !== undefined;
   return await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
-    const child = spawn("gh", args, { cwd: options.cwd, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn("gh", args, {
+      cwd: options.cwd,
+      stdio: [hasStdin ? "pipe" : "ignore", "pipe", "pipe"],
+    });
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -274,30 +271,32 @@ export const defaultGhRunner: GhCommandRunner = async (args, options) => {
     };
     const timer = setTimeout(() => {
       if (settled) return;
-      // Do not reject yet: the POST may still land. Terminate, escalate to
+      // Do not reject yet: the request may still land. Terminate, escalate to
       // SIGKILL after a grace period, and reject only once close fires.
       timedOut = true;
       child.kill("SIGTERM");
       killTimer = setTimeout(() => child.kill("SIGKILL"), 1_000);
     }, options.timeoutMs);
 
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
+    child.stdout!.setEncoding("utf8");
+    child.stderr!.setEncoding("utf8");
+    child.stdout!.on("data", (chunk: string) => {
       stdout += chunk;
     });
-    child.stderr.on("data", (chunk: string) => {
+    child.stderr!.on("data", (chunk: string) => {
       stderr += chunk;
     });
     child.on("error", (error) => settleReject(error));
-    child.stdin.on("error", (error) => {
-      // gh exiting early while a large payload is being written raises
-      // EPIPE on stdin; settle as a rejection instead of throwing uncaught.
-      child.kill("SIGTERM");
-      const err = error as Error & { stderr?: string };
-      err.stderr = stderr;
-      settleReject(err);
-    });
+    if (hasStdin && child.stdin) {
+      child.stdin.on("error", (error) => {
+        // gh exiting early while a large payload is being written raises
+        // EPIPE on stdin; settle as a rejection instead of throwing uncaught.
+        child.kill("SIGTERM");
+        const err = error as Error & { stderr?: string };
+        err.stderr = stderr;
+        settleReject(err);
+      });
+    }
     child.on("close", (code, signal) => {
       if (killTimer !== undefined) clearTimeout(killTimer);
       if (timedOut) {
@@ -325,8 +324,10 @@ export const defaultGhRunner: GhCommandRunner = async (args, options) => {
       reject(err);
     });
 
-    child.stdin.write(options.stdin);
-    child.stdin.end();
+    if (hasStdin && child.stdin) {
+      child.stdin.write(options.stdin);
+      child.stdin.end();
+    }
   });
 };
 
@@ -513,9 +514,11 @@ export async function postPrReviewComments(options: {
         timeoutMs: GH_API_TIMEOUT_MS,
       });
     } catch (error) {
+      const reason = prFailureReason(error, undefined, GH_API_TIMEOUT_MS) ?? "unknown error";
+      const timeoutNote = (error as { killed?: unknown } | null)?.killed === true ? " (may have posted)" : "";
       return {
         ok: false,
-        error: `Failed to post clean review comment to PR #${options.target.prNumber}: ${prFailureReason(error, undefined, GH_API_TIMEOUT_MS) ?? "unknown error"}`,
+        error: `Failed to post clean review comment to PR #${options.target.prNumber}: ${reason}${timeoutNote}`,
       };
     }
     return {
@@ -574,9 +577,10 @@ export async function postPrReviewComments(options: {
     // rejections. Ambiguous failures (timeouts, network resets, 401/403/5xx)
     // may have landed or cannot succeed on retry, so stop immediately.
     if (!isDefiniteInlineRejection(error, reason) || built.payload.comments.length <= 1) {
+      const timeoutNote = (error as { killed?: unknown } | null)?.killed === true ? " (may have posted)" : "";
       return {
         ok: false,
-        error: `Failed to post PR #${options.target.prNumber} review: ${reason}`,
+        error: `Failed to post PR #${options.target.prNumber} review: ${reason}${timeoutNote}`,
       };
     }
     let postedCount = 0;
@@ -601,7 +605,8 @@ export async function postPrReviewComments(options: {
         error: `Failed to post PR #${options.target.prNumber} review: ${failureDetails || reason}`,
       };
     }
-    const failedCount = built.payload.comments.length - postedCount;
+    const notAttempted = built.payload.comments.length - postedCount - failures.length;
+    const notAttemptedNote = notAttempted > 0 ? `; ${notAttempted} not attempted` : "";
     return {
       ok: true,
       kind: "review",
@@ -609,7 +614,7 @@ export async function postPrReviewComments(options: {
       skippedDuplicates: built.skippedDuplicates,
       skippedUnlocated: built.skippedUnlocated,
       partial: true,
-      message: `Posted ${postedCount} of ${built.payload.comments.length} inline comments to PR #${options.target.prNumber} (${failedCount} failed: ${failureDetails}).${skippedNote}`,
+      message: `Posted ${postedCount} of ${built.payload.comments.length} inline comments to PR #${options.target.prNumber} (${failures.length} failed: ${failureDetails}${notAttemptedNote}).${skippedNote}`,
     };
   }
 

@@ -205,6 +205,38 @@ describe("gh wrapper functions", () => {
       "repos/acme/widgets/pulls/42/comments?per_page=100&page=1",
       "repos/acme/widgets/pulls/42/comments?per_page=100&page=2",
     ]);
+
+    // Existing-comments fetch errors and non-array payloads fail closed with zero POSTs.
+    const report = [
+      "3. **Findings**",
+      "1. issue (blocking): Bug here",
+      "   `src/app.ts:L10` · bug · confidence 95",
+    ].join("\n");
+    for (const badRunner of [
+      (async () => {
+        throw new Error("HTTP 500 Internal Server Error");
+      }) as GhCommandRunner,
+      (async () => ({ stdout: JSON.stringify({ message: "unexpected object" }), stderr: "" })) as GhCommandRunner,
+    ]) {
+      const fetchRes = await fetchExistingPrReviewComments("/tmp/repo", TARGET, badRunner);
+      expect(fetchRes.error).toBeDefined();
+      expect(fetchRes.comments).toBeUndefined();
+
+      let postCalls = 0;
+      const guardedRunner: GhCommandRunner = async (args, options) => {
+        if (args.includes("--method")) postCalls++;
+        return badRunner(args, options);
+      };
+      const postRes = await postPrReviewComments({
+        repoRoot: "/tmp/repo",
+        target: TARGET,
+        headSha: HEAD_SHA,
+        reportText: report,
+        runner: guardedRunner,
+      });
+      expect(postRes.ok).toBe(false);
+      expect(postCalls).toBe(0);
+    }
   });
 
   test("postPrReviewComments posts review payload via gh api", async () => {
@@ -312,8 +344,17 @@ describe("gh wrapper functions", () => {
     expect(serverErr.ok).toBe(false);
     expect(serverErrorCalls).toBe(1);
 
-    // Per-comment timeout inside the fallback loop stops further retries and
-    // marks the timed-out comment as "may have posted".
+    // Per-comment timeout inside the fallback loop stops further retries,
+    // marks the timed-out comment as "may have posted", and reports remaining
+    // comments as not attempted instead of failed.
+    const threeFindingsReport = [
+      mixedReport,
+      "",
+      "3. issue (blocking): Third finding",
+      "   `src/third.ts:L30` · bug · confidence 90",
+      "",
+      "   Never reached.",
+    ].join("\n");
     let perCommentCalls = 0;
     const perCommentTimeoutRunner: GhCommandRunner = async (_args, runOptions) => {
       perCommentCalls++;
@@ -328,18 +369,18 @@ describe("gh wrapper functions", () => {
       repoRoot: "/tmp/repo",
       target: TARGET,
       headSha: HEAD_SHA,
-      reportText: mixedReport,
+      reportText: threeFindingsReport,
       existingComments: [],
       runner: perCommentTimeoutRunner,
     });
     expect(perCommentTimedOut).toMatchObject({ ok: true, kind: "review", postedCount: 1, partial: true });
     if (perCommentTimedOut.ok && perCommentTimedOut.kind === "review") {
-      expect(perCommentTimedOut.message).toContain("src/bad.ts:L99 (timed out (may have posted))");
+      expect(perCommentTimedOut.message).toContain("1 failed: src/bad.ts:L99 (timed out (may have posted)); 1 not attempted");
     }
     expect(perCommentCalls).toBe(3);
 
     // A timed-out batch POST (killed: true) must NOT retry per-comment because
-    // the batch may already have landed on GitHub.
+    // the batch may already have landed on GitHub, and discloses that caveat.
     let timeoutPostCalls = 0;
     const timeoutRunner: GhCommandRunner = async () => {
       timeoutPostCalls++;
@@ -356,6 +397,7 @@ describe("gh wrapper functions", () => {
       runner: timeoutRunner,
     });
     expect(timedOut.ok).toBe(false);
+    if (!timedOut.ok) expect(timedOut.error).toContain("(may have posted)");
     expect(timeoutPostCalls).toBe(1);
 
     // Findings without a usable location are disclosed, not silently dropped.
@@ -413,6 +455,22 @@ describe("gh wrapper functions", () => {
       }
       expect(timeoutError?.message).toContain("timed out");
       expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_650);
+
+      // Non-stdin call ignoring SIGTERM must escalate to SIGKILL instead of hanging.
+      writeGh([
+        "#!/usr/bin/env python3",
+        "import signal, time",
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+        "while True: time.sleep(0.05)",
+        "",
+      ].join("\n"));
+      let nonStdinTimeoutError: Error | undefined;
+      try {
+        await defaultGhRunner(["api", "x"], { cwd: binDir, timeoutMs: 200 });
+      } catch (error) {
+        nonStdinTimeoutError = error as Error;
+      }
+      expect(nonStdinTimeoutError?.message).toContain("timed out");
 
       // gh exits at once while a large payload is written: EPIPE on stdin
       // rejects instead of throwing uncaught.
@@ -494,21 +552,28 @@ describe("gh wrapper functions", () => {
   test("strips grouping subheaders from previous finding body before dedenting", () => {
     const grouped = [
       "3. **Findings**",
-      "### Blocking",
+      "# Blocking",
       "1. issue (blocking): First issue",
       "   `src/a.ts:L10` · bug · confidence 95",
       "",
       "   Fix this line.",
       "",
-      "### Non-blocking",
+      "**Non-blocking**",
       "2. suggestion (non-blocking): Second issue",
       "   `src/b.ts:L20` · style · confidence 85",
       "",
       "   Consider renaming.",
+      "",
+      "### Non-blocking",
+      "3. nitpick (non-blocking): Third issue",
+      "   `src/c.ts:L30` · style · confidence 80",
+      "",
+      "   Trim whitespace.",
     ].join("\n");
     const parsed = parsePrFindingsFromReport(grouped);
-    expect(parsed.findings).toHaveLength(2);
+    expect(parsed.findings).toHaveLength(3);
     expect(parsed.findings[0]?.body).toBe("Fix this line.");
     expect(parsed.findings[1]?.body).toBe("Consider renaming.");
+    expect(parsed.findings[2]?.body).toBe("Trim whitespace.");
   });
 });
