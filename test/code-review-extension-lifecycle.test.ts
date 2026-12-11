@@ -467,7 +467,7 @@ describe("code review extension foreground lifecycle", () => {
         expect(content(name)).toContain('model: "reviewer-model"');
         expect(content(name)).toContain('thinking: "xhigh"');
       }
-      for (const name of ["code-simplifier", "comment-analyzer", "pr-test-analyzer"] as const) {
+      for (const name of ["agents-compliance-reviewer", "code-simplifier", "comment-analyzer", "pr-test-analyzer"] as const) {
         expect(content(name)).toContain('model: "light-model"');
         expect(content(name)).toContain('thinking: "minimal"');
       }
@@ -2526,7 +2526,7 @@ describe("code review extension foreground lifecycle", () => {
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
 
-    const prompt = await startReviewTurn(harness, "code-review", "", context);
+    const prompt = await startReviewTurn(harness, "code-review", "", context, false);
     const state = harness.appendedStates.at(-1);
     if (!state) throw new Error("No active checklist was persisted.");
     const skippedLenses = [
@@ -2551,9 +2551,19 @@ describe("code review extension foreground lifecycle", () => {
     expect(prompt).toContain("Auto-skipped for this diff");
     expect(prompt).toContain("type-design-analyzer (docs-only diff)");
 
+    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
+      prompt,
+      systemPrompt: "base system",
+    }, context);
+    const injected = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
     const input = reviewWorkflowInput(context);
-    expect(Object.keys(input.args.runtimeAgents).sort()).toEqual([...applicableLenses].sort());
-    await emitSuccessfulReviewerFanout(harness, context, Object.keys(input.args.runtimeAgents));
+    expect(Object.keys(input.args.runtimeAgents).sort()).toEqual([...REVIEWER_CHECKLIST_IDS].sort());
+    expect(injected).toContain(JSON.stringify(input.args.runtimeAgents));
+    for (const name of skippedLenses) {
+      expect(injected).toContain(JSON.stringify({ agent: name, reason: "docs-only diff" }));
+    }
+    expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|VALIDATION_WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_|AUTO_SKIPPED_)/);
+    await emitSuccessfulReviewerFanout(harness, context, applicableLenses);
 
     const tool = harness.tools.get("review_todo");
     if (!tool) throw new Error("review_todo was not registered.");

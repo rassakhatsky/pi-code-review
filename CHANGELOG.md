@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 - Let `--only` select multiple lenses in one run, either comma-separated (`--only pr-test-analyzer,silent-failure-hunter`) or with repeated flags (`--only pr-test-analyzer --only silent-failure-hunter`). Selected lenses fan out in parallel, duplicates are removed in input order, and tab-completion continues the list after a trailing comma.
 - Automatically skip specialized review lenses that cannot apply to the resolved diff (for example docs/config-only or test-only changes), report them as `skipped` with a reason, and keep the fan-out limited to applicable lenses. `code-reviewer` and `agents-compliance-reviewer` always run, uncertain heuristics stay applicable, and `--full` now also disables auto-skipping.
 - Split `AGENTS.md` rule-compliance auditing into a dedicated `agents-compliance-reviewer` lens (also runnable standalone via `--only agents-compliance-reviewer`) and narrow `code-reviewer` to focus strictly on correctness, logic bugs, regressions, and security issues.
-- Validate each unique candidate finding in parallel through a dedicated file-backed validation fan-out that routes findings to their checklist lens, retries a failed validation child once, and falls back to manual validation only for findings left without a verified verdict.
+- Validate deduplicated candidate findings in a single fresh foreground validator subagent (falling back to manual validation in the main session if unavailable or failed) instead of spawning one subagent per finding.
 
 ## [0.2.3]
 

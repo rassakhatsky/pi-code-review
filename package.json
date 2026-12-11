@@ -26,8 +26,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
-    "test": "bun test",
-    "test:fast": "PI_CODE_REVIEW_TIMEOUT_SCALE=0.02 bun test",
+    "test": "bun test --parallel",
+    "test:fast": "PI_CODE_REVIEW_TIMEOUT_SCALE=0.02 bun test --parallel",
     "pack-check": "bun pm pack --dry-run"
   },
   "peerDependencies": {
