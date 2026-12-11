@@ -451,6 +451,13 @@ function applyValidReviewTodoAction(
   now: number,
 ): { state: ReviewTodoState; message: string; error?: string } {
   const item = state.items[index]!;
+  if (state.autoSkippedLenses?.includes(item.id as AutoSkippableReviewAgentName)) {
+    return {
+      state,
+      message: `Cannot ${params.action} auto-skipped review lens ${item.id}. Leave it skipped.`,
+      error: `cannot ${params.action} auto-skipped item`,
+    };
+  }
   let status: ReviewTodoStatus;
   switch (params.action) {
     case "start":

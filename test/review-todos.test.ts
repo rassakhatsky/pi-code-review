@@ -589,6 +589,11 @@ describe("review todo persistence", () => {
       autoSkippedLenses: ["type-design-analyzer"],
     };
     expect(restoreReviewTodoStateResult(contextWithState(unboundRowCorrupt)).kind).toBe("corrupt");
+
+    const mutated = applyReviewTodoAction(applied, { action: "complete", id: "type-design-analyzer" }, 456);
+    expect(mutated.error).toBe("cannot complete auto-skipped item");
+    expect(mutated.state).toEqual(applied);
+    expect(restoreReviewTodoStateResult(contextWithState(mutated.state)).kind).toBe("restored");
   });
 });
 

@@ -229,10 +229,16 @@ describe("review lens applicability", () => {
     const cases = [
       { path: "src/app.py", added: ["# explain retry behavior"] },
       { path: "src/Main.hs", added: ["-- keep invariant"] },
+      { path: "src/Block.hs", added: ["{- block comment -}"] },
       { path: "src/core.clj", added: ["; note on ordering"] },
+      { path: "src/worker.erl", added: ["% erlang comment"] },
+      { path: "src/types.ml", added: ["(* ocaml comment *)"] },
+      { path: "src/view.ejs", added: ["<%# ejs comment %>"] },
+      { path: "src/view.hbs", added: ["{{! hbs comment }}"] },
       { path: "src/App.vue", added: ["// script block comment"] },
       { path: "infra/main.tf", added: ["# terraform hash comment"] },
       { path: "schema/api.graphql", added: ["# graphql schema comment"] },
+      { path: ".github/workflows/ci.yml", added: ["# workflow comment"] },
     ];
     for (const { path, added } of cases) {
       const selection = selectApplicableReviewLenses({
@@ -241,6 +247,43 @@ describe("review lens applicability", () => {
       });
       expect(selection.applicable).toContain("comment-analyzer");
       expect(skippedAgents(selection)).not.toContain("comment-analyzer");
+    }
+  });
+
+  test("treats Protobuf and GraphQL schema field edits as typed source", () => {
+    for (const { path, added } of [
+      { path: "proto/user.proto", added: ["  string email = 3;"] },
+      { path: "schema/user.graphql", added: ["  email: String"] },
+    ]) {
+      const selection = selectApplicableReviewLenses({
+        changedFiles: [path],
+        committedDiff: diffFor([{ path, added }]),
+      });
+      expect(selection.applicable).toContain("type-design-analyzer");
+      expect(skippedAgents(selection)).not.toContain("type-design-analyzer");
+    }
+  });
+
+  test("detects raise/NoError error idioms and record/typealias definitions in test-only diffs", () => {
+    const errorCases = [
+      "with pytest.raises(ValueError):",
+      "expect { work }.to raise_error(StandardError)",
+      "require.NoError(t, err)",
+    ];
+    for (const line of errorCases) {
+      const selection = selectApplicableReviewLenses({
+        changedFiles: ["test/api.test.ts"],
+        committedDiff: diffFor([{ path: "test/api.test.ts", added: [line] }]),
+      });
+      expect(selection.applicable).toContain("silent-failure-hunter");
+    }
+
+    for (const line of ["record User(String id) {}", "typealias UserId = String"]) {
+      const selection = selectApplicableReviewLenses({
+        changedFiles: ["test/types.test.ts"],
+        committedDiff: diffFor([{ path: "test/types.test.ts", added: [line] }]),
+      });
+      expect(selection.applicable).toContain("type-design-analyzer");
     }
   });
 

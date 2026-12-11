@@ -78,6 +78,8 @@ const TYPED_SOURCE_EXTENSIONS = new Set([
   ".fs",
   ".fsx",
   ".go",
+  ".gql",
+  ".graphql",
   ".h",
   ".hpp",
   ".hs",
@@ -93,6 +95,7 @@ const TYPED_SOURCE_EXTENSIONS = new Set([
   ".php",
   ".pl",
   ".pm",
+  ".proto",
   ".py",
   ".r",
   ".rb",
@@ -112,8 +115,6 @@ const OTHER_SOURCE_EXTENSIONS = new Set([
   ".ejs",
   ".elm",
   ".fish",
-  ".gql",
-  ".graphql",
   ".hbs",
   ".htm",
   ".html",
@@ -122,7 +123,6 @@ const OTHER_SOURCE_EXTENSIONS = new Set([
   ".less",
   ".lua",
   ".mjs",
-  ".proto",
   ".sass",
   ".scss",
   ".sh",
@@ -142,6 +142,8 @@ const HASH_COMMENT_EXTENSIONS = new Set([
   ".gql",
   ".graphql",
   ".jl",
+  ".nim",
+  ".php",
   ".pl",
   ".pm",
   ".py",
@@ -149,6 +151,8 @@ const HASH_COMMENT_EXTENSIONS = new Set([
   ".rb",
   ".sh",
   ".tf",
+  ".yaml",
+  ".yml",
   ".zsh",
 ]);
 
@@ -156,11 +160,16 @@ const DASH_COMMENT_EXTENSIONS = new Set([".elm", ".hs", ".lua", ".sql"]);
 
 const SEMICOLON_COMMENT_EXTENSIONS = new Set([".clj", ".cljs", ".el", ".lisp", ".rkt", ".scm"]);
 
+const PERCENT_COMMENT_EXTENSIONS = new Set([".erl"]);
+
+const PAREN_STAR_COMMENT_EXTENSIONS = new Set([".fs", ".fsx", ".ml"]);
+
 const C_LIKE_COMMENT_EXTENSIONS = new Set([
   ...[...TYPED_SOURCE_EXTENSIONS].filter(
     (ext) => !HASH_COMMENT_EXTENSIONS.has(ext)
       && !DASH_COMMENT_EXTENSIONS.has(ext)
-      && !SEMICOLON_COMMENT_EXTENSIONS.has(ext),
+      && !SEMICOLON_COMMENT_EXTENSIONS.has(ext)
+      && !PERCENT_COMMENT_EXTENSIONS.has(ext),
   ),
   ".astro",
   ".cjs",
@@ -169,6 +178,7 @@ const C_LIKE_COMMENT_EXTENSIONS = new Set([
   ".jsx",
   ".less",
   ".mjs",
+  ".php",
   ".proto",
   ".sass",
   ".scss",
@@ -187,11 +197,11 @@ const MARKUP_COMMENT_EXTENSIONS = new Set([
   ".vue",
 ]);
 
-// Word-embedded idioms count too: `rejects` and `toThrow` must match even
-// though a leading word boundary would miss them (`toThrow` has no boundary
-// before `Throw`). A false positive only keeps the lens running (safe side).
-const ERROR_HANDLING_PATTERN = /\b\w*(?:catch|reject|throw|except|rescue|panic)\w*|\b(?:try|err|errors?|promises?)\b/i;
-const TYPE_DEFINITION_PATTERN = /\b(interface|type|struct|enum|trait|protocol|typedef|class)\b/i;
+// Word-embedded idioms count too: `rejects`, `toThrow`, `assertRaises`, and
+// `NoError` must match even though a leading word boundary would miss them.
+// A false positive only keeps the lens running (safe side).
+const ERROR_HANDLING_PATTERN = /\b\w*(?:catch|reject|throw|except|rescue|panic|raise|error)\w*|\b(?:try|err|promises?)\b/i;
+const TYPE_DEFINITION_PATTERN = /\b(interface|type|typealias|struct|enum|trait|protocol|typedef|class|record)\b/i;
 
 interface FileProfile {
   hasCode: boolean;
@@ -314,11 +324,13 @@ function isCommentLine(text: string, file: string): boolean {
   // and a false positive only keeps the comment lens running (safe side).
   // Checks are additive so multi-syntax files (.vue/.svelte/.astro, .tf)
   // match any of their supported comment forms.
-  if (MARKUP_COMMENT_EXTENSIONS.has(extension) && text.includes("<!--")) return true;
+  if (MARKUP_COMMENT_EXTENSIONS.has(extension) && (text.includes("<!--") || text.includes("<%#") || text.includes("{{!"))) return true;
   if (C_LIKE_COMMENT_EXTENSIONS.has(extension) && (/^(?:\/\/|\/\*|\*|\{\/\*)/.test(trimmed) || /(?:\/\/|\/\*)/.test(text))) return true;
   if (HASH_COMMENT_EXTENSIONS.has(extension) && (/^(?:#|"""|''')/.test(trimmed) || /(?:^|\s)#/.test(text))) return true;
-  if (DASH_COMMENT_EXTENSIONS.has(extension) && /(?:^|\s)--/.test(text)) return true;
+  if (DASH_COMMENT_EXTENSIONS.has(extension) && (/(?:^|\s)--/.test(text) || text.includes("{-"))) return true;
   if (SEMICOLON_COMMENT_EXTENSIONS.has(extension) && /(?:^|\s);/.test(text)) return true;
+  if (PERCENT_COMMENT_EXTENSIONS.has(extension) && /(?:^|\s)%/.test(text)) return true;
+  if (PAREN_STAR_COMMENT_EXTENSIONS.has(extension) && text.includes("(*")) return true;
   return false;
 }
 
