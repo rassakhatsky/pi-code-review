@@ -55,7 +55,6 @@ import {
   mergeReviewSubagentResultFailures,
   reviewSubagentResultFailures,
   validateReviewSubagentFanout,
-  validateReviewValidationWorkflow,
   NO_REVIEW_FAILURE_REASON,
   REVIEW_SUBAGENT_FAILURE_STATES,
   REVIEW_SUBAGENT_SUCCESS_STATES,
@@ -115,7 +114,6 @@ const SUBAGENT_CALL_IN_PROGRESS_DIAGNOSTIC = "Rejected: a subagent call is alrea
 // fan-out from the extension-resolved runtimeAgents mapping and accepts the
 // states via args so the two sides cannot disagree.
 const WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../../internal/code-review-workflow.js", import.meta.url));
-const VALIDATION_WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../../internal/code-review-validation-workflow.js", import.meta.url));
 let cachedReviewWorkflowPrompt: string | undefined;
 function loadReviewWorkflowPrompt(): string {
   // Lazy so a missing prompt file fails review start, never extension load.
@@ -184,7 +182,6 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     }));
     return loadReviewWorkflowPrompt()
       .replaceAll("$WORKFLOW_SCRIPT_PATH", JSON.stringify(WORKFLOW_SCRIPT_PATH))
-      .replaceAll("$VALIDATION_WORKFLOW_SCRIPT_PATH", JSON.stringify(VALIDATION_WORKFLOW_SCRIPT_PATH))
       .replaceAll("$SELECTED_CHECKLIST_ID", selectedAgent?.name ?? FULL_REVIEW_SELECTION)
       .replaceAll("$SELECTED_RUNTIME_AGENT", selectedAgent?.runtimeName ?? FULL_REVIEW_SELECTION)
       .replaceAll("$RUNTIME_AGENTS_JSON", JSON.stringify(runtimeAgents))
@@ -759,29 +756,27 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     if (!lifecycle.reviewTurnActive || event.toolName !== "subagent") return;
     const input = isRecord(event.input) ? event.input : {};
     const details = isRecord(event.details) ? event.details : {};
-    // A per-finding validation fan-out is a second top-level call. Handle it
-    // separately so it can never overwrite the settled primary fan-out state
-    // or arm a primary retry; failures stay non-fatal and only tell the
-    // parent to validate the affected candidates by hand.
-    if (input.workflow === VALIDATION_WORKFLOW_SCRIPT_PATH) {
-      let validationDiagnostic: string;
+    // After the primary reviewer fan-out has settled, a direct foreground
+    // subagent call (no workflow) is the single-subagent validation pass.
+    // Keep it out of primary fan-out coverage tracking; failures stay
+    // non-fatal and tell the parent to validate the candidates manually.
+    if (lifecycle.reviewValidatedForegroundFanout && input.workflow === undefined) {
+      const hasExplicitAsyncMode = input.async === true
+        || typeof details.asyncId === "string"
+        || typeof details.asyncDir === "string"
+        || details.mode === "async";
       if (event.isError) {
-        validationDiagnostic = `${formatReviewToolFailureDiagnostic(event.content, event.details, "Validation workflow failed")} Validate the affected findings manually.`;
-      } else {
-        const validation = validateReviewValidationWorkflow(
-          input,
-          details,
-          lifecycle.reviewValidatedForegroundFanout,
-          lifecycle.activeReviewScope,
-          reviewStateRuntimeAgents(lifecycle.reviewTodoState),
-          VALIDATION_WORKFLOW_SCRIPT_PATH,
-        );
-        validationDiagnostic = validation.valid ? "" : validation.diagnostic;
+        const diagnostic = `${formatReviewToolFailureDiagnostic(event.content, event.details, "Validation subagent failed")} Validate the candidate findings manually.`;
+        return {
+          content: [...event.content, { type: "text" as const, text: diagnostic }],
+        };
       }
-      if (!validationDiagnostic) return;
-      return {
-        content: [...event.content, { type: "text" as const, text: validationDiagnostic }],
-      };
+      if (hasExplicitAsyncMode) {
+        return {
+          content: [...event.content, { type: "text" as const, text: "Detached validation subagent runs are unsupported; validate the candidate findings manually." }],
+        };
+      }
+      return;
     }
     const hasExplicitAsyncMode = input.async === true
       || typeof details.asyncId === "string"

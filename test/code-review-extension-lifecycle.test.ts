@@ -34,7 +34,6 @@ import {
   scope,
   REVIEWER_CHECKLIST_IDS,
   WORKFLOW_SCRIPT_PATH,
-  VALIDATION_WORKFLOW_SCRIPT_PATH,
   successfulReviewerResults,
   workflowDetails,
   reviewWorkflowInput,
@@ -88,8 +87,6 @@ describe("code review extension foreground lifecycle", () => {
     expect(reviewSystemPrompt).not.toContain('workflow: "/tmp/pi-code-review-workflow-');
     expect(reviewSystemPrompt).toMatch(/workflow: ["].*internal[\\/]code-review-workflow\.js["]/m);
     expect(reviewSystemPrompt).not.toContain("$WORKFLOW_SCRIPT_PATH");
-    expect(reviewSystemPrompt).toContain(`workflow: ${JSON.stringify(VALIDATION_WORKFLOW_SCRIPT_PATH)}`);
-    expect(reviewSystemPrompt).not.toContain("$VALIDATION_WORKFLOW_SCRIPT_PATH");
     expect(reviewSystemPrompt).not.toContain("$RUNTIME_");
     expect(reviewSystemPrompt).not.toContain("$SELECTED_");
     expect(reviewSystemPrompt).toContain("Nitpicks are disabled for this review");
@@ -2498,8 +2495,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(injected).toContain('`selectedChecklistId` to `"code-reviewer"`');
     expect(injected).toContain(`\`selectedRuntimeAgent\` to \`"${runtime}"\``);
     expect(injected).toContain(`"code-reviewer":"${runtime}"`);
-    expect(injected).toContain(`workflow: ${JSON.stringify(VALIDATION_WORKFLOW_SCRIPT_PATH)}`);
-    expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|VALIDATION_WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_|AUTO_SKIPPED_)/);
+    expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_|AUTO_SKIPPED_)/);
 
     await finishReviewTurn(harness, context);
   });

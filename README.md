@@ -25,7 +25,6 @@ Internally, the package keeps separate source files for the workflow and special
 
 - `internal/code-review-workflow.md` — orchestration and reporting rules
 - `internal/code-review-workflow.js` — file-backed reviewer fan-out script
-- `internal/code-review-validation-workflow.js` — file-backed per-finding validation fan-out script
 - `internal/review-agents/agents-compliance-reviewer.md`
 - `internal/review-agents/code-reviewer.md`
 - `internal/review-agents/code-simplifier.md`
