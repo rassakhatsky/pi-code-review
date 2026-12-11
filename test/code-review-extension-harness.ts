@@ -14,6 +14,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import codeReviewExtension from "../extensions/code-review/index.ts";
 import {
+  applicableReviewAgentNames,
   createReviewTodoState,
   finalizeReviewTodoState,
   REVIEW_TODO_ENTRY,
@@ -233,8 +234,9 @@ export function reviewWorkflowInput(context: ExtensionContext) {
       `pcr-${generationKey.slice(0, 32)}-${index + 1}-${key}`,
     ]),
   );
-  const selectedChecklistId = state.mode === "single" ? state.agent! : "full";
-  const selectedRuntimeAgent = state.mode === "single" ? runtimeAgents[selectedChecklistId] : "full";
+  const selectedChecklistIds = state.mode === "single"
+    ? [...(state.agents ?? [])]
+    : [...applicableReviewAgentNames(state)];
   return {
     workflow: WORKFLOW_SCRIPT_PATH,
     async: false,
@@ -246,8 +248,7 @@ export function reviewWorkflowInput(context: ExtensionContext) {
       diffDelivery: "inline",
       summary: "test summary",
       runtimeAgents,
-      selectedChecklistId,
-      selectedRuntimeAgent,
+      selectedChecklistIds,
     },
   };
 }

@@ -87,13 +87,14 @@ describe("code review extension foreground lifecycle", () => {
     expect(reviewSystemPrompt).not.toContain('workflow: "/tmp/pi-code-review-workflow-');
     expect(reviewSystemPrompt).toMatch(/workflow: ["].*internal[\\/]code-review-workflow\.js["]/m);
     expect(reviewSystemPrompt).not.toContain("$WORKFLOW_SCRIPT_PATH");
+    expect(reviewSystemPrompt).not.toContain("$VALIDATION_WORKFLOW_SCRIPT_PATH");
     expect(reviewSystemPrompt).not.toContain("$RUNTIME_");
     expect(reviewSystemPrompt).not.toContain("$SELECTED_");
     expect(reviewSystemPrompt).toContain("Nitpicks are disabled for this review");
     expect(reviewSystemPrompt).not.toContain("$NITS_MODE_DIRECTIVE");
     expect(reviewSystemPrompt).toContain("Deep mode is disabled for this review");
     expect(reviewSystemPrompt).not.toContain("$DEEP_MODE_DIRECTIVE");
-    expect(reviewSystemPrompt).toContain('non-empty sentinel `"full"`');
+    expect(reviewSystemPrompt).toContain('sentinel `selectedChecklistId: "full"`');
     expect(reviewSystemPrompt).not.toContain("empty strings in full mode");
     expect(reviewSystemPrompt).not.toContain("```js workflow");
     expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
@@ -585,6 +586,55 @@ describe("code review extension foreground lifecycle", () => {
       expect(harness.notifications.some(({ message }) =>
         message.includes("Review models (.pi/code-review-settings.json): reviewer inherit / off, light inherit / low."),
       )).toBe(true);
+      // Every generated agent is staged in selected-lens runs: validation
+      // keeps the full mapping and may route a finding to any lens.
+      const singleState = harness.appendedStates.at(-1);
+      if (!singleState?.generation) throw new Error("The single-lens review state did not retain its generation.");
+      const singleKey = createHash("sha256").update(singleState.generation).digest("hex");
+      const staged = readdirSync(join(repoRoot, ".pi/agents/pi-code-review", singleKey));
+      for (const lens of REVIEWER_CHECKLIST_IDS) {
+        expect(staged.some((name) => name.endsWith(`${lens}.md`))).toBe(true);
+      }
+      await finishReviewTurn(harness, context);
+    } finally {
+      restoreReviewEnv(saved);
+    }
+  });
+
+  test("prompts for both missing tiers when --only spans light and reviewer lenses", async () => {
+    const { repoRoot } = createReviewRepository();
+    const saved = {
+      PI_REVIEW_MODEL: process.env.PI_REVIEW_MODEL,
+      PI_REVIEW_THINKING: process.env.PI_REVIEW_THINKING,
+      PI_REVIEW_MODEL_LIGHT: process.env.PI_REVIEW_MODEL_LIGHT,
+      PI_REVIEW_THINKING_LIGHT: process.env.PI_REVIEW_THINKING_LIGHT,
+    };
+    for (const key of Object.keys(saved)) delete process.env[key];
+
+    try {
+      const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+      const context = createReviewContext(repoRoot, harness);
+      (context as unknown as { hasUI: boolean }).hasUI = true;
+      const selectAnswers: Array<string | undefined> = ["inherit", "low", "inherit", "high"];
+      let selectCalls = 0;
+      let confirmCalls = 0;
+      context.ui.select = async () => {
+        selectCalls += 1;
+        return selectAnswers.shift();
+      };
+      context.ui.confirm = async () => {
+        confirmCalls += 1;
+        return false;
+      };
+      await startReviewTurn(harness, "code-review", "--only pr-test-analyzer,silent-failure-hunter", context);
+
+      expect(confirmCalls).toBe(1);
+      expect(selectCalls).toBe(4);
+      const settingsPath = join(repoRoot, ".pi", "code-review-settings.json");
+      expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+        light: { thinking: "low" },
+        reviewer: { thinking: "high" },
+      });
       await finishReviewTurn(harness, context);
     } finally {
       restoreReviewEnv(saved);
@@ -2461,16 +2511,16 @@ describe("code review extension foreground lifecycle", () => {
     });
   });
 
-  test("persists and injects only the selected reviewer in single-agent mode", async () => {
+  test("persists and injects only the selected reviewer, staging every agent for validation, in selected-lens mode", async () => {
     const { repoRoot, harness, context } = startLifecycleTurn();
 
     const prompt = await startReviewTurn(harness, "code-review", "--only code-reviewer", context, false);
-    expect(prompt).toContain("Single-agent:");
-    expect(prompt).toContain("Stable checklist ID: code-reviewer");
-    expect(prompt).not.toContain("Stable checklist ID: code-simplifier");
+    expect(prompt).toContain("Selected lenses:");
+    expect(prompt).toContain("Stable checklist IDs: code-reviewer");
+    expect(prompt).not.toContain("Stable checklist IDs: code-simplifier");
 
     const persisted = harness.appendedStates.at(-1);
-    expect(persisted).toMatchObject({ mode: "single", agent: "code-reviewer" });
+    expect(persisted).toMatchObject({ mode: "single", agents: ["code-reviewer"] });
     const reviewerIds = [
       "code-reviewer",
       "code-simplifier",
@@ -2481,21 +2531,27 @@ describe("code review extension foreground lifecycle", () => {
     ];
     expect(persisted?.items.filter(({ id }) => reviewerIds.includes(id)).map(({ id }) => id)).toEqual(["code-reviewer"]);
 
-    const runtime = prompt.match(/Single-agent: ([A-Za-z0-9_-]+)[.]/)?.[1];
+    const runtime = prompt.match(/Selected lenses: ([A-Za-z0-9_-]+) -> code-reviewer/)?.[1];
     if (!runtime) throw new Error("No generated runtime reviewer name was dispatched.");
     const singleState = harness.appendedStates.at(-1);
     if (!singleState?.generation) throw new Error("The single-lens review state did not retain its generation.");
     const singleKey = createHash("sha256").update(singleState.generation).digest("hex");
-    expect(readdirSync(join(repoRoot, ".pi/agents/pi-code-review", singleKey)).sort()).toEqual([`${runtime}.md`, "review-git-scope-guard.ts"].sort());
+    // Every generated agent is staged so validation can route to any lens in
+    // the full runtime mapping; only the selected lens is persisted/injected.
+    const runtimePrefix = runtime.match(/^pcr-[a-f0-9]{32}-/)?.[0];
+    if (!runtimePrefix) throw new Error("No generated runtime prefix was dispatched.");
+    expect(readdirSync(join(repoRoot, ".pi/agents/pi-code-review", singleKey)).sort()).toEqual([
+      ...REVIEWER_CHECKLIST_IDS.map((lens, index) => `${runtimePrefix}${index + 1}-${lens}.md`),
+      "review-git-scope-guard.ts",
+    ].sort());
     const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
       prompt,
       systemPrompt: "base system",
     }, context);
     const injected = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
-    expect(injected).toContain('`selectedChecklistId` to `"code-reviewer"`');
-    expect(injected).toContain(`\`selectedRuntimeAgent\` to \`"${runtime}"\``);
+    expect(injected).toContain('`selectedChecklistIds`: `["code-reviewer"]`');
     expect(injected).toContain(`"code-reviewer":"${runtime}"`);
-    expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_|AUTO_SKIPPED_)/);
+    expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|VALIDATION_WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_|AUTO_SKIPPED_)/);
 
     await finishReviewTurn(harness, context);
   });
@@ -2586,7 +2642,7 @@ describe("code review extension foreground lifecycle", () => {
     expect((await finalizeReview(harness, context))?.outcome).toBe("complete");
   });
 
-  test("completes a successful single-agent foreground review", async () => {
+  test("completes a successful selected-lens foreground review", async () => {
     const { harness, context } = startLifecycleTurn();
 
     await startReviewTurn(harness, "code-review", "--only code-reviewer", context);
@@ -2597,7 +2653,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(finalState).toMatchObject({
       active: false,
       mode: "single",
-      agent: "code-reviewer",
+      agents: ["code-reviewer"],
       outcome: "complete",
     });
     expect(finalState?.items.find((item) => item.id === "code-reviewer")).toMatchObject({
@@ -2679,8 +2735,8 @@ describe("code review extension foreground lifecycle", () => {
     const context = createReviewContext(repoRoot, harness);
 
     const prompt = await startReviewTurn(harness, "code-review", "--only code-reviewer", context, false);
-    expect(prompt).toContain("Single-agent:");
-    expect(prompt).toContain("only the first 50 are in scope for this single-lens review");
+    expect(prompt).toContain("Selected lenses:");
+    expect(prompt).toContain("only the first 50 are in scope for this selected-lens review");
     expect(harness.appendedStates.at(-1)?.scope?.changedFiles).toHaveLength(50);
 
     await finishReviewTurn(harness, context);

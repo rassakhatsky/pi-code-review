@@ -82,14 +82,15 @@ describe("code review workflow delegation", () => {
     expect(workflowScript).toContain("let results;");
     expect(workflowScript).toContain("results = await runs.all(");
     expect(workflowScript).toContain("args?.runtimeAgents");
+    expect(workflowScript).toContain("const selectedChecklistIds");
     expect(workflowScript).toContain("const selectedChecklistId");
-    expect(workflowScript).toContain("const passesToRun = isFullReview");
+    expect(workflow).toContain("$SELECTED_CHECKLIST_IDS_JSON");
     expect(workflowScript).toContain('const fullReviewSelection = "full"');
     expect(workflowScript).toContain("return finalResults.map");
     expect(workflowScript).not.toContain("$SELECTED_CHECKLIST_ID");
     expect(workflowScript).not.toContain("$SELECTED_RUNTIME_AGENT");
     expect(workflowScript).not.toContain("$RUNTIME_");
-    expect(workflow).toContain('non-empty sentinel `"full"`');
+    expect(workflow).toContain('sentinel `selectedChecklistId: "full"`');
     expect(workflow).not.toContain("empty strings in full mode");
     expect(workflow).not.toContain("workflowScript");
     expect(workflow).not.toContain("workflowScriptPath");
@@ -942,6 +943,69 @@ describe("code review workflow delegation", () => {
       async: false,
     });
     expect(calls[0]?.[0]?.task).toContain("Checklist ID: silent-failure-hunter");
+  });
+
+  test("filters the fan-out to multiple selected lenses in parallel", async () => {
+    const calls: WorkflowTask[][] = [];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `output:${key}` }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistIds: ["pr-test-analyzer", "silent-failure-hunter"],
+    }, runs) as WorkflowResult[];
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.map(({ key }) => key)).toEqual(["pr-test-analyzer", "silent-failure-hunter"]);
+    expect(calls[0]?.map(({ agent }) => agent)).toEqual([
+      runtimeAgentNames["pr-test-analyzer"],
+      runtimeAgentNames["silent-failure-hunter"],
+    ]);
+    expect(result.map(({ key, ok }) => ({ key, ok }))).toEqual([
+      { key: "pr-test-analyzer", ok: true },
+      { key: "silent-failure-hunter", ok: true },
+    ]);
+  });
+
+  test("accepts the full sentinel through selectedChecklistId without selectedChecklistIds", async () => {
+    const calls: WorkflowTask[][] = [];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed" }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+    await runWorkflow({ ...validScopeArgs, runtimeAgents: runtimeAgentNames, selectedChecklistId: "full" }, runs);
+    expect(calls[0]).toHaveLength(8);
+  });
+
+  test("rejects empty, duplicate, or unknown multi-lens selections before fan-out", async () => {
+    const selections: unknown[] = [[], ["code-reviewer", "code-reviewer"], ["code-reviewer", "nope"], [""]];
+    for (const selectedChecklistIds of selections) {
+      const calls: WorkflowTask[][] = [];
+      const runs: WorkflowRuns = {
+        all: async (tasks) => {
+          calls.push(tasks);
+          return [];
+        },
+      };
+      const runWorkflow = createWorkflowFunction();
+      let error: unknown;
+      try {
+        await runWorkflow({ ...validScopeArgs, runtimeAgents: runtimeAgentNames, selectedChecklistIds }, runs);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).toContain("Invalid reviewer selection");
+      expect(calls).toHaveLength(0);
+    }
   });
 
   test("workflow requires extension-resolved reviewer states", async () => {

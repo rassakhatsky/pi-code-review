@@ -8,11 +8,11 @@ Inspired by the excellent [Claude Code](https://claude.ai/code) `code-review` pl
 
 ### Extension commands
 
-- `/code-review` — run the full review workflow (all 8 agents in parallel) against the current branch relative to local `main`
-- `/code-review --only <agent>` — run a single named review lens against the same local baseline
+- `/code-review` — run the full review workflow (all eight lenses in parallel) against the current branch relative to local `main`
+- `/code-review --only <agent[,agent...]>` — run one or more named review lenses against the same local baseline
 - `/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>` — record finding outcomes for per-lens accuracy tuning
 
-`/code-review` tab-completes its flags and the `--only` lens names; `/code-review-feedback` tab-completes lens names and feedback outcomes.
+`/code-review` tab-completes its flags and the `--only` lens names, including after a trailing comma; `/code-review-feedback` tab-completes lens names and feedback outcomes.
 
 
 ## Why this split exists
@@ -110,7 +110,7 @@ pi install git:github.com/rassakhatsky/pi-code-review
 ```text
 /code-review
 /code-review --quick
-/code-review --only <agent>
+/code-review --only <agent[,agent...]>
 /code-review --deep
 /code-review --full
 /code-review --nits
@@ -125,7 +125,7 @@ pi install git:github.com/rassakhatsky/pi-code-review
 
 ### Selecting lenses and scope
 
-- `--only <agent>` runs a single named lens (for example `--only silent-failure-hunter`, case-insensitive). Use `--only` and `--pr` at most once per run.
+- `--only <agent[,agent...]>` runs one or more named lenses, case-insensitive. Select them comma-separated (for example `--only pr-test-analyzer,silent-failure-hunter`) or with repeated flags (`--only pr-test-analyzer --only silent-failure-hunter`); duplicates are removed while order is preserved. Use `--pr` at most once per run.
 - `--quick` is shorthand for `--only code-reviewer`.
 - `--deep` runs every applicable lens and requires a bounded history lookup (such as `git log main..HEAD --oneline -S'<term>' -- <path>`) for each candidate finding to confirm the committed diff introduced it.
 - `--full` forces a whole-diff re-review even when nothing changed since the last review, and disables automatic lens skipping so all eight lenses run.
@@ -168,7 +168,7 @@ Every validated comment — blocking `issue`/`todo` and non-blocking `issue`/`to
 
 - Stops on zero findings, incomplete/truncated coverage, fixes that do not advance `HEAD`, or when the 3-round budget runs out.
 - Incompatible with `--fix`, `--config`, `--no-auto-fix`, and bare `--reviewer`.
-- Compatible with `--only`, `--quick`, `--deep`, `--nits`, and `--pr` (`--full` applies to round 1 only; single-lens loops re-run the lens fresh each round).
+- Compatible with `--only`, `--quick`, `--deep`, `--nits`, and `--pr` (`--full` applies to round 1 only; selected-lens loops re-run the same lenses fresh each round).
 
 For cross-session loops from bash, each run is independent (no `--session-id` needed): with auto-fix on, `/code-review` reviews and commits fixes in the same session, and the next run sees the new `HEAD`. Start with a clean tree; `--commit` refuses dirty trees.
 
@@ -187,11 +187,11 @@ When auto-fix is enabled (via `/code-review --config` Update or `export PI_REVIE
 
 ### Incremental re-reviews
 
-Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same `main`, `HEAD`, and changed-file set, `/code-review` reports `No changes since last review at <headSha>; N findings stand.` instead of re-running. A single-lens review never satisfies this skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review with every lens.
+Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same `main`, `HEAD`, and changed-file set, `/code-review` reports `No changes since last review at <headSha>; N findings stand.` instead of re-running. A selected-lens (`--only`) review never satisfies this skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review with every lens.
 
 ### Reviewer model and thinking level
 
-First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (including `--only`) prompts for that tier's model (from the `/models` catalogue) and thinking level, then saves both to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`).
+First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier and no saved setting exists, `/code-review` (including `--only`, which prompts for the tiers its selected lenses use) prompts for that tier's model (from the `/models` catalogue) and thinking level, then saves both to `.pi/code-review-settings.json` (kept out of git via `.git/info/exclude`).
 
 - Thinking choices are filtered by the chosen model; non-reasoning models offer `off` only.
 - Cancelling the prompt runs on the session model and thinking level and asks again next time. Delete `.pi/code-review-settings.json` to trigger setup again.
@@ -239,12 +239,14 @@ export PI_REVIEW_THINKING_LIGHT="low"
 
 Models take a bare id or `provider/model`, and the value must resolve in `/model` for the reviewer process. Setup offers the catalogue as `provider/model` ids plus `inherit`. Thinking accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; an unrecognized value is ignored and falls through to the next level. A model with no reasoning support only offers `off`.
 
-### Run a single review lens
+### Run selected review lenses
 
 ```text
 /code-review --only code-reviewer
 /code-review --only silent-failure-hunter
 /code-review --only type-design-analyzer
+/code-review --only pr-test-analyzer,silent-failure-hunter
+/code-review --only pr-test-analyzer --only silent-failure-hunter
 ```
 
 Available agents: `agents-compliance-reviewer`, `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer`

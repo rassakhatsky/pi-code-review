@@ -10,7 +10,7 @@ export type { ReviewAgentName };
 // flag cannot land in one and miss the other.
 export const REVIEW_COMMAND_OPTIONS = [
   { flag: "--quick", help: "Run only the code-reviewer lens" },
-  { flag: "--only <agent>", help: "Run only the named review lens" },
+  { flag: "--only <agent[,agent...]>", help: "Run only the named review lens or lenses" },
   { flag: "--deep", help: "Full reviewer set plus per-finding history lookups" },
   { flag: "--full", help: "Force a whole-diff re-review even when the diff is unchanged, and run every lens (disables auto-skip)" },
   { flag: "--nits", help: "Include nitpick (non-blocking) feedback; dropped by default" },
@@ -62,7 +62,7 @@ export type ParsedReviewCommand =
     noAutoFix: boolean;
     prNumber?: number;
     mode: ReviewTodoMode;
-    agent?: ReviewAgentName;
+    agents?: ReviewAgentName[];
   };
 
 // Pure command-line parsing for /code-review, extracted from the extension
@@ -83,7 +83,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   let fixAll = false;
   let noAutoFix = false;
   let prNumber: number | undefined;
-  let onlyAgent: ReviewAgentName | undefined;
+  const onlyAgents: ReviewAgentName[] = [];
 
   const unknownTokens: string[] = [];
   for (let index = 0; index < tokens.length; index++) {
@@ -141,26 +141,31 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       continue;
     }
     if (token === "--only") {
-      if (onlyAgent !== undefined) {
-        return {
-          kind: "error",
-          message: "/code-review --only can be used only once with a single agent name.",
-        };
-      }
       const value = tokens[index + 1];
       if (value === undefined || value.startsWith("--")) {
         return {
           kind: "error",
-          message: `/code-review --only requires an agent name, e.g. /code-review --only code-reviewer. Available agents: ${REVIEW_AGENT_NAMES.join(", ")}`,
+          message: `/code-review --only requires at least one agent name, e.g. /code-review --only code-reviewer or /code-review --only code-reviewer,silent-failure-hunter. Available agents: ${REVIEW_AGENT_NAMES.join(", ")}`,
         };
       }
-      if (!isReviewAgentName(value.toLowerCase())) {
+      const names = value.split(",");
+      if (names.some((name) => name.trim().length === 0)) {
         return {
           kind: "error",
-          message: `Unknown agent "${value}" for --only. Available agents: ${REVIEW_AGENT_NAMES.join(", ")}`,
+          message: `/code-review --only contains an empty agent name in "${value}". Available agents: ${REVIEW_AGENT_NAMES.join(", ")}`,
         };
       }
-      onlyAgent = value.toLowerCase() as ReviewAgentName;
+      for (const name of names) {
+        const normalized = name.trim().toLowerCase();
+        if (!isReviewAgentName(normalized)) {
+          return {
+            kind: "error",
+            message: `Unknown agent "${name.trim()}" for --only. Available agents: ${REVIEW_AGENT_NAMES.join(", ")}`,
+          };
+        }
+        const agentName = normalized as ReviewAgentName;
+        if (!onlyAgents.includes(agentName)) onlyAgents.push(agentName);
+      }
       index++;
       continue;
     }
@@ -216,7 +221,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       message: "/code-review --loop cannot be combined with --no-auto-fix; --loop always runs auto-fix with per-fix commits.",
     };
   }
-  if (loopReview && reviewerReview && !fullReview && !nitsReview && !deepReview && !quickReview && onlyAgent === undefined && prNumber === undefined) {
+  if (loopReview && reviewerReview && !fullReview && !nitsReview && !deepReview && !quickReview && onlyAgents.length === 0 && prNumber === undefined) {
     return {
       kind: "error",
       message: "/code-review --loop cannot be combined with bare --reviewer; --loop runs a fresh review with auto-fix and re-review, while bare --reviewer reuses the last report without re-running reviewers.",
@@ -231,16 +236,16 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   // Collapse the landing axis to a single optional once mutual exclusivity
   // above rules out the both-flags case, so the run type cannot express it.
   const fixLanding = commitPerFix ? "per-fix-commit" : leaveUnstaged ? "unstaged" : undefined;
-  if (fixReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || configReview || onlyAgent !== undefined || prNumber !== undefined)) {
+  if (fixReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || configReview || onlyAgents.length > 0 || prNumber !== undefined)) {
     return {
       kind: "error",
-      message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --config, --only <agent>, or --pr <n>; run it alone after a completed or incomplete review with a published report.",
+      message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --config, --only <agent[,agent...]>, or --pr <n>; run it alone after a completed or incomplete review with a published report.",
     };
   }
-  if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgent !== undefined || prNumber !== undefined || fixLanding !== undefined || fixAll || noAutoFix)) {
+  if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgents.length > 0 || prNumber !== undefined || fixLanding !== undefined || fixAll || noAutoFix)) {
     return {
       kind: "error",
-      message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --all, --commit, --leave-unstaged, --no-auto-fix, --only <agent>, or --pr <n>; run it alone to show the current configuration and re-run setup.",
+      message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --all, --commit, --leave-unstaged, --no-auto-fix, --only <agent[,agent...]>, or --pr <n>; run it alone to show the current configuration and re-run setup.",
     };
   }
   // Fix overrides require --fix; --no-auto-fix also skips auto-fix
@@ -263,13 +268,13 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       message: "/code-review --quick and --deep are mutually exclusive; --quick runs only the code-reviewer lens, --deep runs the full reviewer set with per-finding history lookups.",
     };
   }
-  if (quickReview && onlyAgent !== undefined) {
+  if (quickReview && onlyAgents.length > 0) {
     return {
       kind: "error",
-      message: "/code-review --quick and --only <agent> are mutually exclusive; --quick already runs only the code-reviewer lens.",
+      message: "/code-review --quick and --only <agent[,agent...]> are mutually exclusive; --quick already runs only the code-reviewer lens.",
     };
   }
-  if (deepReview && onlyAgent !== undefined) {
+  if (deepReview && onlyAgents.length > 0) {
     return {
       kind: "error",
       message: "/code-review --deep and --only <agent> are mutually exclusive; --deep runs the full reviewer set with per-finding history lookups.",
@@ -281,23 +286,23 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       message: "/code-review --full and --quick are mutually exclusive; --full forces a whole-diff re-review, --quick runs only the code-reviewer lens.",
     };
   }
-  if (fullReview && onlyAgent !== undefined) {
+  if (fullReview && onlyAgents.length > 0) {
     return {
       kind: "error",
-      message: "/code-review --full and --only <agent> are mutually exclusive; --full forces a whole-diff re-review, --only runs a single named lens.",
+      message: "/code-review --full and --only <agent[,agent...]> are mutually exclusive; --full forces a whole-diff re-review, --only runs only the named lens or lenses.",
     };
   }
 
   let mode: ReviewTodoMode = "full";
-  let agent: ReviewAgentName | undefined;
-  if (onlyAgent !== undefined) {
+  let agents: ReviewAgentName[] | undefined;
+  if (onlyAgents.length > 0) {
     mode = "single";
-    agent = onlyAgent;
+    agents = [...onlyAgents];
   } else if (quickReview) {
     mode = "single";
-    agent = "code-reviewer";
+    agents = ["code-reviewer"];
   }
-  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, mode, agent };
+  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, mode, agents };
 }
 
 export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] | null {
@@ -306,10 +311,19 @@ export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] 
   const lead = priorTokens.length > 0 ? `${priorTokens.join(" ")} ` : "";
   const previousToken = priorTokens[priorTokens.length - 1];
 
+  // Complete the value of --only, including continuations after a trailing
+  // comma (`--only a,` or `--only a,b`). A completed value followed by a
+  // space falls through to flag completion instead.
   if (previousToken === "--only") {
+    const segments = currentToken.split(",");
+    const partial = segments[segments.length - 1]?.trim().toLowerCase() ?? "";
+    const alreadySelected = new Set(
+      segments.slice(0, -1).map((name) => name.trim().toLowerCase()).filter((name) => name.length > 0),
+    );
+    const selectedPrefix = [...alreadySelected].map((name) => `${name},`).join("");
     const items = REVIEW_AGENT_NAMES
-      .filter((name) => name.startsWith(currentToken.toLowerCase()))
-      .map((name) => ({ value: `${lead}${name} `, label: name }))
+      .filter((name) => !alreadySelected.has(name) && name.startsWith(partial))
+      .map((name) => ({ value: `${lead}${selectedPrefix}${name} `, label: name }))
       .filter((item) => parseReviewCommandArgs(item.value).kind === "run");
     return items.length > 0 ? items : null;
   }
