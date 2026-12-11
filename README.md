@@ -1,6 +1,6 @@
 # pi-code-review
 
-A Pi package that reviews the committed diff of your current branch against local `main`, fanning out to seven specialized review agents in parallel — all through a single `/code-review` command.
+A Pi package that reviews the committed diff of your current branch against local `main`, fanning out to eight specialized review agents in parallel — all through a single `/code-review` command.
 
 Inspired by the excellent [Claude Code](https://claude.ai/code) `code-review` plugin — a huge fan of that workflow and wanted it in Pi.
 
@@ -8,7 +8,7 @@ Inspired by the excellent [Claude Code](https://claude.ai/code) `code-review` pl
 
 ### Extension commands
 
-- `/code-review` — run the full review workflow (all 7 agents in parallel) against the current branch relative to local `main`
+- `/code-review` — run the full review workflow (all 8 agents in parallel) against the current branch relative to local `main`
 - `/code-review --only <agent>` — run a single named review lens against the same local baseline
 - `/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>` — record finding outcomes for per-lens accuracy tuning
 
@@ -26,6 +26,7 @@ Internally, the package keeps separate source files for the workflow and special
 - `internal/code-review-workflow.md` — orchestration and reporting rules
 - `internal/code-review-workflow.js` — file-backed reviewer fan-out script
 - `internal/code-review-validation-workflow.js` — file-backed per-finding validation fan-out script
+- `internal/review-agents/agents-compliance-reviewer.md`
 - `internal/review-agents/code-reviewer.md`
 - `internal/review-agents/code-simplifier.md`
 - `internal/review-agents/comment-analyzer.md`
@@ -53,7 +54,7 @@ The review is intentionally local and compares the current branch with local `ma
 - do not include staged, unstaged, or untracked working-tree changes
 - gather relevant `AGENTS.md` files
 - summarize the local diff
-- run one file per specialized review agent, aligned with Claude's `pr-review-toolkit` (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`) plus `scale-lean-reviewer` (ponytail-inspired load, speed, and lean waste)
+- run one file per specialized review agent, aligned with Claude's `pr-review-toolkit` (`code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`) plus `agents-compliance-reviewer` (dedicated `AGENTS.md` rule-compliance auditing) and `scale-lean-reviewer` (ponytail-inspired load, speed, and lean waste)
 - load the review scope guard as a child-only extension so foreground reviewers retain ambient provider extensions and can resolve the configured model
 - validate each unique candidate finding in isolation through a second parallel file-backed validation fan-out that routes every finding to its checklist lens, retries a failed validation child once, and falls back to manual validation only for findings that still have no verified verdict
 - keep only high-confidence issues (filtering out technical permutation, sub-branch, and trivial wiring test requests when the underlying user/business flow is already covered, while flagging redundant permutation test bloat)
@@ -127,7 +128,7 @@ pi install git:github.com/rassakhatsky/pi-code-review
 
 - `--only <agent>` runs a single named lens (for example `--only silent-failure-hunter`, case-insensitive). Use `--only` and `--pr` at most once per run.
 - `--quick` is shorthand for `--only code-reviewer`.
-- `--deep` runs all seven lenses and requires a bounded history lookup (such as `git log main..HEAD --oneline -S'<term>' -- <path>`) for each candidate finding to confirm the committed diff introduced it.
+- `--deep` runs all eight lenses and requires a bounded history lookup (such as `git log main..HEAD --oneline -S'<term>' -- <path>`) for each candidate finding to confirm the committed diff introduced it.
 - `--full` forces a whole-diff re-review even when nothing changed since the last review.
 - `--nits` re-enables `nitpick` comments, which are dropped by default because nitpicks on agent-authored commits mostly cost a round. `--full` and `--nits` can be combined in either order.
 - Mutual exclusions: `--quick`, `--deep`, and `--only` cannot be combined; `--full` cannot be combined with `--quick` or `--only`.
@@ -197,13 +198,13 @@ First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier an
 
 Every run prints one line saying what the reviewers use and where it came from, for example `Review models (.pi/code-review-settings.json): reviewer inherit / xhigh, light inherit / low.`
 
-The seven lenses are split into two tiers, so you can spend a strong model on bug-finding and a cheap one on guidance:
+The eight lenses are split into two tiers, so you can spend a strong model on bug-finding and a cheap one on guidance:
 
 | Tier | Lenses | Model variable | Thinking variable |
 |---|---|---|---|
-| Shared default | all seven | `PI_REVIEW_MODEL` | `PI_REVIEW_THINKING` |
+| Shared default | all eight | `PI_REVIEW_MODEL` | `PI_REVIEW_THINKING` |
 | Reviewer | `code-reviewer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer` | `PI_REVIEW_MODEL_REVIEWER` | `PI_REVIEW_THINKING_REVIEWER` |
-| Light | `code-simplifier`, `comment-analyzer`, `pr-test-analyzer` | `PI_REVIEW_MODEL_LIGHT` | `PI_REVIEW_THINKING_LIGHT` |
+| Light | `agents-compliance-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer` | `PI_REVIEW_MODEL_LIGHT` | `PI_REVIEW_THINKING_LIGHT` |
 
 Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the repo file, then the current session's model or thinking level. Model defaults to `inherit` (the session model). The repo file is local-only: it is kept out of git, so never commit it — a tracked copy's saved model pin is ignored with a warning (only thinking still applies), but committing it still leaks thinking levels to anyone who reviews that branch. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
 
@@ -245,7 +246,7 @@ Models take a bare id or `provider/model`, and the value must resolve in `/model
 /code-review --only type-design-analyzer
 ```
 
-Available agents: `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer`
+Available agents: `agents-compliance-reviewer`, `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer`
 
 ### Record finding outcomes
 

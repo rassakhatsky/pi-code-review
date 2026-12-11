@@ -1,5 +1,6 @@
 {
   "reviewerKeys": [
+    "agents-compliance-reviewer",
     "code-reviewer",
     "code-simplifier",
     "comment-analyzer",

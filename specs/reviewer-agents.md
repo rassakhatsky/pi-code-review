@@ -10,7 +10,7 @@ parent: architecture
 
 ## Responsibility
 
-Own the reviewer identities: the seven lens prompts under `internal/review-agents/`, and the rendering that turns each into a project-scoped Pi agent definition with a resolved model and thinking level. The stable lens names — `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer` — are the same identifiers the checklist uses, while the runtime name handed to the subagent runtime is generation-specific.
+Own the reviewer identities: the eight lens prompts under `internal/review-agents/`, and the rendering that turns each into a project-scoped Pi agent definition with a resolved model and thinking level. The stable lens names — `agents-compliance-reviewer`, `code-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer` — are the same identifiers the checklist uses, while the runtime name handed to the subagent runtime is generation-specific.
 
 ## Boundary
 

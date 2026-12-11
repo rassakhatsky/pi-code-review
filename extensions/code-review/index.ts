@@ -167,19 +167,12 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const selectedAgent = state?.mode === "single" && state.agent
       ? assets?.agents.find(({ name }) => name === state.agent)
       : undefined;
-    const runtimeAgentName = (name: string) => assets?.agents.find((agent) => agent.name === name)?.runtimeName ?? "";
     return loadReviewWorkflowPrompt()
       .replaceAll("$WORKFLOW_SCRIPT_PATH", JSON.stringify(WORKFLOW_SCRIPT_PATH))
       .replaceAll("$VALIDATION_WORKFLOW_SCRIPT_PATH", JSON.stringify(VALIDATION_WORKFLOW_SCRIPT_PATH))
       .replaceAll("$SELECTED_CHECKLIST_ID", selectedAgent?.name ?? FULL_REVIEW_SELECTION)
       .replaceAll("$SELECTED_RUNTIME_AGENT", selectedAgent?.runtimeName ?? FULL_REVIEW_SELECTION)
-      .replaceAll("$RUNTIME_CODE_REVIEWER", runtimeAgentName("code-reviewer"))
-      .replaceAll("$RUNTIME_CODE_SIMPLIFIER", runtimeAgentName("code-simplifier"))
-      .replaceAll("$RUNTIME_COMMENT_ANALYZER", runtimeAgentName("comment-analyzer"))
-      .replaceAll("$RUNTIME_PR_TEST_ANALYZER", runtimeAgentName("pr-test-analyzer"))
-      .replaceAll("$RUNTIME_SILENT_FAILURE_HUNTER", runtimeAgentName("silent-failure-hunter"))
-      .replaceAll("$RUNTIME_TYPE_DESIGN_ANALYZER", runtimeAgentName("type-design-analyzer"))
-      .replaceAll("$RUNTIME_SCALE_LEAN_REVIEWER", runtimeAgentName("scale-lean-reviewer"))
+      .replaceAll("$RUNTIME_AGENTS_JSON", JSON.stringify(reviewGenerationRuntimeAgents(generation) ?? {}))
       .replaceAll("$REVIEWER_STATES_JSON", JSON.stringify({ failure: [...REVIEW_SUBAGENT_FAILURE_STATES], success: [...REVIEW_SUBAGENT_SUCCESS_STATES] }))
       .replaceAll("$REVIEWER_LENSES_JSON", JSON.stringify(Object.fromEntries(REVIEW_AGENT_SPECS.map((spec) => [spec.name, spec.description]))))
       .replaceAll("$NITS_MODE_DIRECTIVE", lifecycle.reviewNitsEnabled
@@ -252,7 +245,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       );
     }
 
-    // A single-lens review does not cover the seven lenses, so it cannot satisfy a full re-review.
+    // A single-lens review does not cover the eight lenses, so it cannot satisfy a full re-review.
     const previousCompleted = mode === "full"
       && lifecycle.reviewTodoState
       && lifecycle.reviewTodoState.mode === "full"
@@ -1029,7 +1022,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     "Staged, unstaged, and untracked files are not reviewed.",
     "",
     "Options:",
-    formatReviewCommandOption("(none)", "Full review with all seven lenses"),
+    formatReviewCommandOption("(none)", `Full review with all ${REVIEW_AGENT_SPECS.length} lenses`),
     ...formatReviewCommandOptions(),
     "",
     "Agents:",

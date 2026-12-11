@@ -180,7 +180,7 @@ describe("review feedback", () => {
 describe("getReviewFeedbackCompletions", () => {
   test("completes lens names for the first argument", () => {
     const all = getReviewFeedbackCompletions("");
-    expect(all?.length).toBe(7);
+    expect(all?.length).toBe(8);
     expect(all?.find((item) => item.label === "code-reviewer")?.value).toBe("code-reviewer ");
 
     const filtered = getReviewFeedbackCompletions("code-");

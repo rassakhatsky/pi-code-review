@@ -28,11 +28,16 @@ export const REVIEW_SCOPE_GUARD_BRIDGE_FILENAME = "review-git-scope-guard.ts";
 export const REVIEW_GIT_SCOPE_GUARD_PATH = fileURLToPath(new URL("./review-git-scope-guard.ts", import.meta.url));
 
 const REVIEW_AGENT_META = {
+  "agents-compliance-reviewer": {
+    tier: "light",
+    description: "Strict AGENTS.md rule-compliance auditing for changed files in their directory tree.",
+    sourcePath: "review-agents/agents-compliance-reviewer.md",
+  },
   "code-reviewer": {
     tier: "reviewer",
     // Lens wording is shared with the reviewerLenses map in
     // internal/code-review-workflow.js; the lens consistency test enforces it.
-    description: "AGENTS.md adherence, correctness, regressions, and security issues in changed code.",
+    description: "Correctness, logic bugs, regressions, and security issues in changed code.",
     sourcePath: "review-agents/code-reviewer.md",
   },
   "code-simplifier": {
@@ -177,7 +182,7 @@ export async function ensureProjectReviewAgents(
   const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
   writeReviewAgentAssetIfChanged(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME, scopeGuardBridge);
 
-  // Single-lens runs only fan out the selected reviewer; skip the six
+  // Single-lens runs only fan out the selected reviewer; skip the seven
   // agent files nothing reads so --quick/--only stays lean.
   const wantedAgents = selectedRuntimeName
     ? agents.filter((agent) => agent.runtimeName === selectedRuntimeName)
