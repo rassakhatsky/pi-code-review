@@ -244,67 +244,11 @@ export function staleMainFailureReason(error: unknown): string | undefined {
   return prFailureReason(error, undefined, STALE_MAIN_TIMEOUT_MS);
 }
 
-export async function resolveReviewScope(repoRoot: string, prNumber?: number, currentBranch?: string): Promise<ReviewScope> {
-  // Independent reads run together so one slow git call never stacks behind the rest.
-  // Main is read alone: only its failure may report a missing local main, so a
-  // failing HEAD/branch read can never be misattributed to refs/heads/main.
-  let mainSha: string;
-  try {
-    mainSha = await runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    if (/refs\/heads\/main|unknown revision|bad revision|Needed a single revision/i.test(detail)) {
-      throw new Error(`Local main branch is missing (refs/heads/main not found); create local main before running /code-review. (${detail})`, { cause: error });
-    }
-    throw error;
-  }
-  // The handler already resolved the branch for model setup; reuse it so the
-  // hot path skips a duplicate `git branch --show-current` spawn. Undefined
-  // (setup git failed) falls back to resolving here, as before.
-  const [branch, headSha] = currentBranch !== undefined
-    ? [currentBranch, await runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"])]
-    : await Promise.all([
-      runGitScopeCommand(repoRoot, ["branch", "--show-current"]),
-      runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]),
-    ]);
-  const baseline = `${mainSha}...${headSha}`;
-  const [mergeBase, changedRaw] = await Promise.all([
-    runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]),
-    runGitScopeCommand(repoRoot, ["diff", "--name-only", "-z", baseline], false),
-  ]);
-  const changedFiles = changedRaw
-    .split("\0")
-    .filter((file) => file.length > 0);
-  // Bound per-file review_diff fan-out: one git spawn per file per lens would
-  // stall very large branches, so review the first files and say so.
-  const changedFilesTruncated = changedFiles.length > MAX_REVIEW_CHANGED_FILES
-    ? changedFiles.length - MAX_REVIEW_CHANGED_FILES
-    : 0;
-  // Stat is only buffered for reviewable branches; a huge branch refuses
-  // below, so never pay stat cost on the path that always throws.
-  const diffStat = changedFilesTruncated > 0
-    ? ""
-    : await runGitScopeCommand(repoRoot, ["diff", "--text", "--no-ext-diff", "--no-textconv", "--stat", baseline]);
-  const scopedChangedFiles = changedFilesTruncated > 0
-    ? changedFiles.slice(0, MAX_REVIEW_CHANGED_FILES)
-    : changedFiles;
-  // Refusal is unconditional when truncated, so never buffer the
-  // full diff first; a huge branch would waste memory or throw maxBuffer
-  // instead of reaching the clean reviewer-coverage refusal.
-  const { committedDiff, committedDiffBytes } = changedFilesTruncated > 0
-    // Degraded lower bound like collectCommittedDiff: the diff was never
-    // measured, so report over the inline limit instead of 0 bytes.
-    ? { committedDiff: undefined, committedDiffBytes: MAX_INLINE_REVIEW_DIFF_BYTES + 1 }
-    : scopedChangedFiles.length > 0
-      // Fail fast past the inline limit instead of buffering megabytes only to discard them.
-      ? await collectCommittedDiff(repoRoot, ["diff", baseline], { maxBuffer: REVIEW_INLINE_DIFF_MAX_BUFFER })
-      : { committedDiff: "", committedDiffBytes: 0 };
-
-  let staleMainCommits: number | undefined;
-  let staleMainRef: string | undefined;
-  // Start the optional PR fetch alongside the stale-main checks so a slow
-  // network never waits on local git, and local git never blocks the loop.
-  const prPromise = prNumber !== undefined ? collectPullRequestContext(repoRoot, prNumber) : undefined;
+async function resolveStaleMainStatus(repoRoot: string): Promise<{
+  staleMainCommits?: number;
+  staleMainRef?: string;
+  staleMainFailure?: string;
+}> {
   const staleMainUpstream = await resolveStaleMainRef(repoRoot);
   let staleResult = await countStaleMainCommits(repoRoot, staleMainUpstream);
   let staleCount = staleResult.count;
@@ -318,16 +262,81 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number, cu
     staleFailureReason = staleResult.reason;
     staleRef = "origin/main";
   }
-  let staleMainFailure: string | undefined;
   if (staleCount === undefined) {
-    staleMainFailure = staleFailureReason;
+    return { staleMainFailure: staleFailureReason };
   }
-  if (staleCount !== undefined && staleCount > 0) {
-    staleMainCommits = staleCount;
-    staleMainRef = staleRef.replace(/^refs\/remotes\//, "");
+  if (staleCount > 0) {
+    return {
+      staleMainCommits: staleCount,
+      staleMainRef: staleRef.replace(/^refs\/remotes\//, ""),
+    };
   }
+  return {};
+}
 
-  const prResult = prPromise ? await prPromise : undefined;
+export async function resolveReviewScope(repoRoot: string, prNumber?: number, currentBranch?: string): Promise<ReviewScope> {
+  // Independent reads run together so one slow git call never stacks behind the rest.
+  // Start optional PR fetch and stale-main check immediately alongside ref resolution.
+  const prPromise = prNumber !== undefined ? collectPullRequestContext(repoRoot, prNumber) : undefined;
+  const staleMainPromise = resolveStaleMainStatus(repoRoot);
+  const headPromise = runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]);
+  const branchPromise = currentBranch !== undefined
+    ? Promise.resolve(currentBranch)
+    : runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
+  // Prevent unhandled rejections if mainSha fails before we await these.
+  headPromise.catch(() => {});
+  branchPromise.catch(() => {});
+
+  // Main is awaited alone first: only its failure may report a missing local main,
+  // so a failing HEAD/branch read can never be misattributed to refs/heads/main.
+  let mainSha: string;
+  try {
+    mainSha = await runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/refs\/heads\/main|unknown revision|bad revision|Needed a single revision/i.test(detail)) {
+      throw new Error(`Local main branch is missing (refs/heads/main not found); create local main before running /code-review. (${detail})`, { cause: error });
+    }
+    throw error;
+  }
+  const [branch, headSha] = await Promise.all([branchPromise, headPromise]);
+  const baseline = `${mainSha}...${headSha}`;
+  const [mergeBase, changedRaw] = await Promise.all([
+    runGitScopeCommand(repoRoot, ["merge-base", mainSha, headSha]),
+    runGitScopeCommand(repoRoot, ["diff", "--name-only", "-z", baseline], false),
+  ]);
+  const changedFiles = changedRaw
+    .split("\0")
+    .filter((file) => file.length > 0);
+  // Bound per-file review_diff fan-out: one git spawn per file per lens would
+  // stall very large branches, so review the first files and say so.
+  const changedFilesTruncated = changedFiles.length > MAX_REVIEW_CHANGED_FILES
+    ? changedFiles.length - MAX_REVIEW_CHANGED_FILES
+    : 0;
+  const scopedChangedFiles = changedFilesTruncated > 0
+    ? changedFiles.slice(0, MAX_REVIEW_CHANGED_FILES)
+    : changedFiles;
+  // Stat and full diff are only buffered for reviewable branches; a huge branch
+  // refuses unconditionally, so never pay stat/diff cost on the path that throws.
+  const [diffStat, { committedDiff, committedDiffBytes }] = changedFilesTruncated > 0
+    ? [
+      "",
+      // Degraded lower bound like collectCommittedDiff: the diff was never
+      // measured, so report over the inline limit instead of 0 bytes.
+      { committedDiff: undefined, committedDiffBytes: MAX_INLINE_REVIEW_DIFF_BYTES + 1 },
+    ]
+    : await Promise.all([
+      runGitScopeCommand(repoRoot, ["diff", "--text", "--no-ext-diff", "--no-textconv", "--stat", baseline]),
+      scopedChangedFiles.length > 0
+        // Fail fast past the inline limit instead of buffering megabytes only to discard them.
+        ? collectCommittedDiff(repoRoot, ["diff", baseline], { maxBuffer: REVIEW_INLINE_DIFF_MAX_BUFFER })
+        : Promise.resolve({ committedDiff: "", committedDiffBytes: 0 }),
+    ]);
+
+  const [{ staleMainCommits, staleMainRef, staleMainFailure }, prResult] = await Promise.all([
+    staleMainPromise,
+    prPromise ?? Promise.resolve(undefined),
+  ]);
   const prContext = prResult?.context;
 
   return {
