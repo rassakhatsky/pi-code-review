@@ -167,20 +167,12 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const selectedAgent = state?.mode === "single" && state.agent
       ? assets?.agents.find(({ name }) => name === state.agent)
       : undefined;
-    const runtimeAgentName = (name: string) => assets?.agents.find((agent) => agent.name === name)?.runtimeName ?? "";
     return loadReviewWorkflowPrompt()
       .replaceAll("$WORKFLOW_SCRIPT_PATH", JSON.stringify(WORKFLOW_SCRIPT_PATH))
       .replaceAll("$VALIDATION_WORKFLOW_SCRIPT_PATH", JSON.stringify(VALIDATION_WORKFLOW_SCRIPT_PATH))
       .replaceAll("$SELECTED_CHECKLIST_ID", selectedAgent?.name ?? FULL_REVIEW_SELECTION)
       .replaceAll("$SELECTED_RUNTIME_AGENT", selectedAgent?.runtimeName ?? FULL_REVIEW_SELECTION)
-      .replaceAll("$RUNTIME_AGENTS_COMPLIANCE_REVIEWER", runtimeAgentName("agents-compliance-reviewer"))
-      .replaceAll("$RUNTIME_CODE_REVIEWER", runtimeAgentName("code-reviewer"))
-      .replaceAll("$RUNTIME_CODE_SIMPLIFIER", runtimeAgentName("code-simplifier"))
-      .replaceAll("$RUNTIME_COMMENT_ANALYZER", runtimeAgentName("comment-analyzer"))
-      .replaceAll("$RUNTIME_PR_TEST_ANALYZER", runtimeAgentName("pr-test-analyzer"))
-      .replaceAll("$RUNTIME_SILENT_FAILURE_HUNTER", runtimeAgentName("silent-failure-hunter"))
-      .replaceAll("$RUNTIME_TYPE_DESIGN_ANALYZER", runtimeAgentName("type-design-analyzer"))
-      .replaceAll("$RUNTIME_SCALE_LEAN_REVIEWER", runtimeAgentName("scale-lean-reviewer"))
+      .replaceAll("$RUNTIME_AGENTS_JSON", JSON.stringify(reviewGenerationRuntimeAgents(generation) ?? {}))
       .replaceAll("$REVIEWER_STATES_JSON", JSON.stringify({ failure: [...REVIEW_SUBAGENT_FAILURE_STATES], success: [...REVIEW_SUBAGENT_SUCCESS_STATES] }))
       .replaceAll("$REVIEWER_LENSES_JSON", JSON.stringify(Object.fromEntries(REVIEW_AGENT_SPECS.map((spec) => [spec.name, spec.description]))))
       .replaceAll("$NITS_MODE_DIRECTIVE", lifecycle.reviewNitsEnabled

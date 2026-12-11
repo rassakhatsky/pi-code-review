@@ -8,7 +8,7 @@ Inspired by the excellent [Claude Code](https://claude.ai/code) `code-review` pl
 
 ### Extension commands
 
-- `/code-review` — run the full review workflow (all 7 agents in parallel) against the current branch relative to local `main`
+- `/code-review` — run the full review workflow (all 8 agents in parallel) against the current branch relative to local `main`
 - `/code-review --only <agent>` — run a single named review lens against the same local baseline
 - `/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>` — record finding outcomes for per-lens accuracy tuning
 

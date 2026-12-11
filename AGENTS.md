@@ -36,7 +36,7 @@ bun run pack-check
 
 - **`extensions/`**: Contains the Pi extension command (e.g., `/code-review`).
   - Entry: `extensions/code-review/index.ts`, spec: `extensions/code-review/SPEC.md`
-- **`internal/`**: review modules (`review-*.ts`) + `review-agents/` (7 lenses) + `review-reviewer-config.json`.
+- **`internal/`**: review modules (`review-*.ts`) + `review-agents/` (8 lenses) + `review-reviewer-config.json`.
 - **`test/`**: Bun tests (`*.test.ts` + `fixtures/`, incl. `fixtures/evals/` recorded bug cases)
 - **`specs/`**: Workflow/guard/reviewer specs
 - **`scripts/`**: Manual eval helpers (`eval-review.sh`)
