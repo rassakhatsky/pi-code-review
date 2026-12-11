@@ -382,7 +382,7 @@ describe("code review extension foreground lifecycle", () => {
         expect(readCalls().some((line) => line.includes("reviews"))).toBe(false);
       }
 
-      // 5. Interactive confirm accepted posts the confirmed snapshot without refetching.
+      // 5. Interactive confirm accepted refetches existing comments (shrink-only union) and posts.
       {
         clearCalls();
         const { harness, context } = startLifecycleTurn();
@@ -394,7 +394,7 @@ describe("code review extension foreground lifecycle", () => {
         await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
         expect(harness.notifications).toContainEqual({ message: "Posted 1 inline comment to PR #42.", level: "info" });
         const calls = readCalls();
-        expect(calls.filter((line) => line.includes("pulls/42/comments")).length).toBe(1);
+        expect(calls.filter((line) => line.includes("pulls/42/comments")).length).toBe(2);
         expect(calls.some((line) => line.includes("pulls/42/reviews"))).toBe(true);
       }
 
@@ -480,6 +480,54 @@ describe("code review extension foreground lifecycle", () => {
         await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
         expect(harness.notifications.some((n) => n.level === "warning" && n.message.includes("differs from reviewed local HEAD"))).toBe(true);
         expect(readCalls().some((line) => line.includes("reviews") || line.includes("pr comment"))).toBe(false);
+      }
+
+      // 9. Clean summary duplicate on issues/comments skips posting.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          '  *"issues/42/comments"*) printf \'[{"body":"No issues found. Checked for bugs and AGENTS.md compliance."}]\\n\' ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: cleanReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "info" && n.message.includes("already posted"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("pr comment"))).toBe(false);
+      }
+
+      // 10. Comments-endpoint fetch failure fails closed with error and zero POSTs.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          '  *"pulls/42/comments"*) echo "HTTP 500" >&2; exit 1 ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "error" && n.message.includes("Failed to fetch existing PR #42 comments"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("reviews"))).toBe(false);
       }
     } finally {
       if (savedPath === undefined) delete process.env.PATH;

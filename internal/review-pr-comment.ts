@@ -629,18 +629,32 @@ export async function postPrReviewComments(options: {
     }
     let postedCount = 0;
     const failures: Array<{ path: string; line: number; reason: string }> = [];
-    for (const comment of built.payload.comments) {
+    const postBatchOrBisect = async (batch: GitHubReviewInlineComment[]): Promise<boolean> => {
       try {
-        await postReview([comment]);
-        postedCount++;
-      } catch (commentError) {
-        if ((commentError as { killed?: unknown } | null)?.killed === true) {
-          failures.push({ path: comment.path, line: comment.line, reason: "timed out (may have posted)" });
-          break;
+        await postReview(batch);
+        postedCount += batch.length;
+        return true;
+      } catch (batchError) {
+        if ((batchError as { killed?: unknown } | null)?.killed === true) {
+          const first = batch[0]!;
+          failures.push({ path: first.path, line: first.line, reason: "timed out (may have posted)" });
+          return false;
         }
-        const commentReason = prFailureReason(commentError, undefined, GH_API_TIMEOUT_MS) ?? reason;
-        failures.push({ path: comment.path, line: comment.line, reason: commentReason });
+        const batchReason = prFailureReason(batchError, undefined, GH_API_TIMEOUT_MS) ?? reason;
+        if (batch.length === 1 || !isDefiniteInlineRejection(batchError, batchReason)) {
+          for (const comment of batch) {
+            failures.push({ path: comment.path, line: comment.line, reason: batchReason });
+          }
+          return true;
+        }
+        const mid = Math.ceil(batch.length / 2);
+        if (!await postBatchOrBisect(batch.slice(0, mid))) return false;
+        return await postBatchOrBisect(batch.slice(mid));
       }
+    };
+    const mid = Math.ceil(built.payload.comments.length / 2);
+    if (await postBatchOrBisect(built.payload.comments.slice(0, mid))) {
+      await postBatchOrBisect(built.payload.comments.slice(mid));
     }
     const failureDetails = failures.map((f) => `${f.path}:L${f.line} (${f.reason})`).join("; ");
     const notAttempted = built.payload.comments.length - postedCount - failures.length;

@@ -379,7 +379,7 @@ describe("gh wrapper functions", () => {
     if (perCommentTimedOut.ok && perCommentTimedOut.kind === "review") {
       expect(perCommentTimedOut.message).toContain("1 failed: src/bad.ts:L99 (timed out (may have posted)); 1 not attempted");
     }
-    expect(perCommentCalls).toBe(3);
+    expect(perCommentCalls).toBe(4);
 
     // A timed-out batch POST (killed: true) must NOT retry per-comment because
     // the batch may already have landed on GitHub, and discloses that caveat.

@@ -212,8 +212,9 @@ async function maybePostPrReviewComments(
   if (!await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
     return;
   }
-  // Clean verdicts skip the review-comment fetch entirely; inline posting
-  // reuses the confirmed snapshot below so the posted set matches what was approved.
+  // Clean verdicts skip the review-comment fetch; interactive runs re-check
+  // after confirmation and union with the pre-confirm snapshot so the posted
+  // set can only shrink (never add unconfirmed comments, never repost duplicates).
   const peeked = buildPrReviewPayload({
     reportText,
     headSha: commentHeadSha,
@@ -280,12 +281,33 @@ async function maybePostPrReviewComments(
   if (!await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
     return;
   }
+  let postExistingComments = fetched?.comments;
+  if (ctx.hasUI) {
+    if (built.kind === "clean") {
+      const recheck = await hasExistingCleanPrComment(commentRepoRoot, resolved.target);
+      if (recheck.error) {
+        ctx.ui.notify(recheck.error, "error");
+        return;
+      }
+      if (recheck.duplicate === true) {
+        ctx.ui.notify(`Clean review summary already posted to PR #${commentPrNumber}; skipped duplicate.`, "info");
+        return;
+      }
+    } else {
+      const refetched = await fetchExistingPrReviewComments(commentRepoRoot, resolved.target);
+      if (refetched.error) {
+        ctx.ui.notify(refetched.error, "error");
+        return;
+      }
+      postExistingComments = [...(fetched?.comments ?? []), ...(refetched.comments ?? [])];
+    }
+  }
   const posted = await postPrReviewComments({
     repoRoot: commentRepoRoot,
     target: resolved.target,
     headSha: commentHeadSha,
     reportText,
-    existingComments: fetched?.comments,
+    existingComments: postExistingComments,
     skipCleanDuplicateCheck: built.kind === "clean",
   });
   const level = !posted.ok ? "error" : posted.kind === "review" && posted.partial ? "warning" : "info";
