@@ -595,6 +595,22 @@ describe("review todo persistence", () => {
     expect(mutated.state).toEqual(applied);
     expect(restoreReviewTodoStateResult(contextWithState(mutated.state)).kind).toBe("restored");
   });
+
+  test("preserves earlier auto-skipped lenses when applyAutoSkippedReviewLenses is called again", () => {
+    const initial = createReviewTodoState("full", undefined, scope, 123);
+    const first = applyAutoSkippedReviewLenses(
+      initial,
+      [{ agent: "type-design-analyzer", reason: "no typed files" }],
+      124,
+    );
+    const second = applyAutoSkippedReviewLenses(
+      first,
+      [{ agent: "comment-analyzer", reason: "no comments" }],
+      125,
+    );
+    expect(second.autoSkippedLenses).toEqual(["comment-analyzer", "type-design-analyzer"]);
+    expect(restoreReviewTodoStateResult(contextWithState(second)).kind).toBe("restored");
+  });
 });
 
 describe("renderReviewTodo status color", () => {

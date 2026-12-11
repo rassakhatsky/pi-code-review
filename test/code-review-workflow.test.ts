@@ -239,21 +239,44 @@ describe("code review workflow delegation", () => {
       missingError = error;
     }
     expect(String(missingError)).toContain("reviewerLenses");
-    let partialError: unknown;
+    let blankError: unknown;
     try {
       await runWorkflow({
         ...validScopeArgs,
         runtimeAgents: runtimeAgentNames,
-        reviewerLenses: Object.fromEntries(
-          reviewerConfig.reviewerKeys.filter((key) => key !== "code-reviewer").map((key) => [key, `Lens for ${key}`]),
-        ),
+        reviewerLenses: {
+          ...Object.fromEntries(reviewerConfig.reviewerKeys.map((key) => [key, `Lens for ${key}`])),
+          "code-reviewer": "",
+        },
         selectedChecklistId: "full",
         selectedRuntimeAgent: "full",
       }, runs);
     } catch (error) {
-      partialError = error;
+      blankError = error;
     }
-    expect(String(partialError)).toContain("code-reviewer");
+    expect(String(blankError)).toContain("code-reviewer");
+  });
+
+  test("fans out only lenses present in reviewerLenses when runtimeAgents has all lenses", async () => {
+    const runWorkflow = createWorkflowFunction();
+    const calls: WorkflowTask[][] = [];
+    const subsetKeys = ["code-reviewer", "agents-compliance-reviewer"];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        return tasks.map(({ key, agent }) => ({ key, agent, ok: true, state: "completed", output: "No findings." }));
+      },
+    };
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      reviewerLenses: Object.fromEntries(subsetKeys.map((key) => [key, `Lens for ${key}`])),
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as Array<{ key: string }>;
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.map(({ key }) => key)).toEqual(subsetKeys);
+    expect(result.map(({ key }) => key)).toEqual(subsetKeys);
   });
 
   test("executes the full reviewer fan-out and projects results", async () => {

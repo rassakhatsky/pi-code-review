@@ -306,4 +306,33 @@ describe("review lens applicability", () => {
     expect(selection.applicable).toContain("silent-failure-hunter");
     expect(skippedAgents(selection)).not.toContain("silent-failure-hunter");
   });
+
+  test("treats unknown shell dotfiles conservatively instead of config-only", () => {
+    for (const dotfile of [".zshrc", ".bashrc", ".envrc"]) {
+      const selection = selectApplicableReviewLenses({
+        changedFiles: [dotfile],
+        committedDiff: diffFor([{ path: dotfile, added: ["export PATH=\"$HOME/bin:$PATH\""] }]),
+      });
+
+      expect(selection.skipped).toEqual([]);
+      expect(selection.applicable).toHaveLength(8);
+    }
+  });
+
+  test("ignores header-shaped removed lines inside hunks when scanning signals", () => {
+    const diff = [
+      "diff --git a/src/query.sql b/src/query.sql",
+      "--- a/src/query.sql",
+      "+++ b/src/query.sql",
+      "@@ -1,3 +1,3 @@",
+      "--- a/b invariant",
+      "+-- keeps comment signal after header-shaped removal",
+    ].join("\n");
+    const selection = selectApplicableReviewLenses({
+      changedFiles: ["src/query.sql"],
+      committedDiff: diff,
+    });
+
+    expect(selection.applicable).toContain("comment-analyzer");
+  });
 });

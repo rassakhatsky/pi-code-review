@@ -2545,14 +2545,13 @@ describe("code review extension foreground lifecycle", () => {
     }, context);
     const injected = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
     const input = reviewWorkflowInput(context);
-    expect(Object.keys(input.args.runtimeAgents).sort()).toEqual([...applicableLenses].sort());
+    expect(Object.keys(input.args.runtimeAgents).sort()).toEqual([...REVIEWER_CHECKLIST_IDS].sort());
     expect(injected).toContain(JSON.stringify(input.args.runtimeAgents));
     for (const name of skippedLenses) {
       expect(injected).toContain(JSON.stringify({ agent: name, reason: "docs-only diff" }));
-      expect(injected).not.toContain(`"${name}":"pcr-`);
     }
     expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|VALIDATION_WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_|AUTO_SKIPPED_)/);
-    await emitSuccessfulReviewerFanout(harness, context, Object.keys(input.args.runtimeAgents));
+    await emitSuccessfulReviewerFanout(harness, context, applicableLenses);
 
     const tool = harness.tools.get("review_todo");
     if (!tool) throw new Error("review_todo was not registered.");

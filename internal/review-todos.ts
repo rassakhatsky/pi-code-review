@@ -262,9 +262,13 @@ export function applyAutoSkippedReviewLenses(
     return { ...item, status: "skipped" as const, detail: `skipped: ${reason}` };
   });
   if (applied.length === 0) return state;
+  const combined = new Set<AutoSkippableReviewAgentName>([...(state.autoSkippedLenses ?? []), ...applied]);
+  const autoSkippedLenses = REVIEW_AGENT_NAMES.filter(
+    (name): name is AutoSkippableReviewAgentName => isAutoSkippableReviewAgentName(name) && combined.has(name),
+  );
   return {
     ...state,
-    autoSkippedLenses: applied,
+    autoSkippedLenses,
     items,
     updatedAt: now,
   };

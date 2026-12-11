@@ -19,7 +19,7 @@ import {
 } from "./review-agent-settings.js";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import type { ReviewDiffScope } from "./review-git-scope.js";
-import { applicableReviewAgentNames, REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoState } from "./review-todos.js";
+import { REVIEW_AGENT_NAMES, type ReviewAgentName, type ReviewTodoState } from "./review-todos.js";
 
 export const GENERATED_AGENT_DIR = ".pi/agents/pi-code-review";
 // Fallback staging root when the repo `.pi` blocks writes; teardown prunes it too.
@@ -123,13 +123,9 @@ export function reviewGenerationForState(state: ReviewTodoState | undefined) {
   ].join("\u0000");
 }
 
-/** Runtime-agent mapping limited to lenses the checklist will actually fan out. */
+/** Runtime-agent mapping for all lenses in the active generation (validation may route any owning lens even when primary fan-out auto-skipped it). */
 export function reviewStateRuntimeAgents(state: ReviewTodoState | undefined): Record<string, string> | undefined {
-  // Single-agent runs keep the full mapping: the workflow filters to the one
-  // selected pass, and validation may fall back to code-reviewer for a
-  // finding that no lens owns.
-  const lensNames = state?.mode === "single" ? undefined : applicableReviewAgentNames(state);
-  return reviewGenerationRuntimeAgents(reviewGenerationForState(state), lensNames);
+  return reviewGenerationRuntimeAgents(reviewGenerationForState(state));
 }
 
 

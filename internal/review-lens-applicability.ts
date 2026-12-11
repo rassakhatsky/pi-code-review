@@ -274,11 +274,7 @@ function classifyFiles(files: readonly string[]): FileProfile {
       profile.hasCode = true;
       continue;
     }
-    if (
-      CONFIG_EXTENSIONS.has(extension)
-      || CONFIG_FILENAMES.has(base)
-      || (base.startsWith(".") && !SOURCE_EXTENSIONS.has(extension))
-    ) {
+    if (CONFIG_EXTENSIONS.has(extension) || CONFIG_FILENAMES.has(base)) {
       profile.hasConfig = true;
       continue;
     }
@@ -360,15 +356,24 @@ function changedLineSignals(diff: string): AddedLineSignals {
     typeDefinitions: false,
   };
   let currentFile = "";
+  let inHunk = false;
   for (const line of diff.split("\n")) {
-    if (isAddedFileHeader(line)) {
+    if (line.startsWith("diff --git ")) {
+      inHunk = false;
+      continue;
+    }
+    if (line.startsWith("@@ ")) {
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk && isAddedFileHeader(line)) {
       const addedPath = diffPath(line.slice(4));
       // Deleted-file diffs head `+++ /dev/null`; the `--- a/<path>` header
       // already named the file, so keep it for signal scanning.
       if (addedPath) currentFile = addedPath;
       continue;
     }
-    if (isRemovedFileHeader(line)) {
+    if (!inHunk && isRemovedFileHeader(line)) {
       const removedPath = diffPath(line.slice(4));
       currentFile = removedPath.startsWith("a/") ? removedPath.slice(2) : removedPath;
       continue;

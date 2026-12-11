@@ -175,7 +175,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const applicableSpecs = state?.mode === "single"
       ? REVIEW_AGENT_SPECS
       : REVIEW_AGENT_SPECS.filter(({ name }) => applicableLensNames.includes(name));
-    const runtimeAgents = Object.fromEntries(applicableSpecs.map(({ name }) => [name, runtimeAgentName(name)]));
+    const runtimeAgents = Object.fromEntries(REVIEW_AGENT_SPECS.map(({ name }) => [name, runtimeAgentName(name)]));
     const reviewerLenses = Object.fromEntries(applicableSpecs.map(({ name, description }) => [name, description]));
     const autoSkippedLenses = (state?.autoSkippedLenses ?? []).map((agent) => ({
       agent,
@@ -215,10 +215,18 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     return lifecycle.activeReviewScope;
   };
 
-  const prepareReview = async (ctx: ExtensionContext, mode: ReviewTodoMode, agent?: ReviewAgentName, fullReview = false, prNumber?: number, currentBranch?: string): Promise<PreparedReview> => {
+  const prepareReview = async (
+    ctx: ExtensionContext,
+    mode: ReviewTodoMode,
+    agent?: ReviewAgentName,
+    fullReview = false,
+    prNumber?: number,
+    currentBranch?: string,
+    resolvedRepoRoot?: string,
+  ): Promise<PreparedReview> => {
     // Fail here (surfaced as a notify) rather than in before_agent_start.
     loadReviewWorkflowPrompt();
-    const repoRoot = await resolveRepoRootAsync(ctx.cwd);
+    const repoRoot = resolvedRepoRoot ?? await resolveRepoRootAsync(ctx.cwd);
     if (!repoRoot) {
       throw new Error("Not a git repository; run /code-review inside a git working tree.");
     }
@@ -376,7 +384,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       reviewScope,
       generation,
       pi.getThinkingLevel(),
-      selectedAgent ? [selectedAgent.runtimeName] : fanoutAgents.map(({ runtimeName }) => runtimeName),
+      selectedAgent ? [selectedAgent.runtimeName] : undefined,
     );
     return {
       kind: "review",
@@ -770,7 +778,6 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         );
         validationDiagnostic = validation.valid ? "" : validation.diagnostic;
       }
-      lifecycle.reviewValidationDiagnostic = validationDiagnostic || undefined;
       if (!validationDiagnostic) return;
       return {
         content: [...event.content, { type: "text" as const, text: validationDiagnostic }],
@@ -1200,15 +1207,23 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         const setupThinking = currentReviewThinking(ctx.sessionManager.getBranch(), pi.getThinkingLevel());
         let setupBranch: string | undefined;
         let detachedHead = false;
-        try {
-          // Async so slow local git never freezes the TUI event loop.
-          const { stdout } = await execFileAsync("git", ["branch", "--show-current"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 });
-          const branch = stdout.trim();
+        // Run the branch probe and cheap empty-diff probe in parallel;
+        // evaluate branch exits first so detached/main errors keep precedence.
+        const [branchProbe, diffProbe] = await Promise.all([
+          execFileAsync("git", ["branch", "--show-current"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 })
+            .then((res) => ({ ok: true as const, stdout: res.stdout }))
+            .catch((error: unknown) => ({ ok: false as const, error })),
+          execFileAsync("git", ["diff", "--quiet", "main...HEAD"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 })
+            .then(() => ({ ok: true as const }))
+            .catch((error: unknown) => ({ ok: false as const, error })),
+        ]);
+        if (branchProbe.ok) {
+          const branch = branchProbe.stdout.trim();
           if (branch) setupBranch = branch;
           else detachedHead = true;
-        } catch (error) {
+        } else {
           setupBranch = undefined;
-          ctx.ui.notify(`Could not determine current branch (${error instanceof Error ? error.message : String(error)}); running model setup with defaults.`, "warning");
+          ctx.ui.notify(`Could not determine current branch (${branchProbe.error instanceof Error ? branchProbe.error.message : String(branchProbe.error)}); running model setup with defaults.`, "warning");
         }
         // Early exits before model-setup prompts so doomed runs never ask
         // questions first; prepareReview re-validates the same cases
@@ -1223,20 +1238,17 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           disarmReviewLoop(lifecycle);
           return;
         }
-        try {
-          // Cheap empty-diff probe; exit 0 means empty, 1 means changes.
-          // Anything else defers to prepareReview for the authoritative report.
-          await execFileAsync("git", ["diff", "--quiet", "main...HEAD"], { cwd: setupRepoRoot, encoding: "utf8", timeout: 15_000 });
+        if (diffProbe.ok) {
+          // Exit 0 means empty diff.
           ctx.ui.notify("Cannot start code review because the committed main...HEAD diff is empty.", "error");
           disarmReviewLoop(lifecycle);
           return;
-        } catch (error) {
-          // Exit 1 means differences exist, so the review proceeds. Any
-          // other failure defers to prepareReview for the authoritative report.
-          const code = (error as { code?: unknown }).code;
-          if (code !== 1 && code !== undefined) {
-            ctx.ui.notify(`Could not check the committed diff (${error instanceof Error ? error.message : String(error)}); continuing with full scope validation.`, "warning");
-          }
+        }
+        // Exit 1 means differences exist, so the review proceeds. Any
+        // other failure defers to prepareReview for the authoritative report.
+        const diffCode = (diffProbe.error as { code?: unknown }).code;
+        if (diffCode !== 1 && diffCode !== undefined) {
+          ctx.ui.notify(`Could not check the committed diff (${diffProbe.error instanceof Error ? diffProbe.error.message : String(diffProbe.error)}); continuing with full scope validation.`, "warning");
         }
         {
           const setupTiers: readonly ReviewAgentTier[] = mode === "single"
@@ -1249,9 +1261,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         }
         let preparedReview: PreparedReview;
         try {
-          // Reuse the setup branch so scope resolution skips its own
-          // `git branch --show-current` spawn on the hot path.
-          preparedReview = await prepareReview(ctx, mode, agent, fullReview, prNumber, setupBranch);
+          // Reuse the setup repo root and branch so scope resolution skips
+          // duplicate `git rev-parse --show-toplevel` and `git branch --show-current` spawns.
+          preparedReview = await prepareReview(ctx, mode, agent, fullReview, prNumber, setupBranch, setupRepoRoot);
         } catch (error) {
           lifecycle.reviewScopeGuardActive = false;
           lifecycle.activeReviewScope = undefined;
