@@ -93,10 +93,16 @@ export function reviewGenerationAssets(generation: string) {
   };
 }
 
-export function reviewGenerationRuntimeAgents(generation: string | undefined): Record<string, string> | undefined {
+export function reviewGenerationRuntimeAgents(
+  generation: string | undefined,
+  lensNames?: readonly ReviewAgentName[],
+): Record<string, string> | undefined {
   if (!generation) return undefined;
+  const wanted = lensNames === undefined ? undefined : new Set(lensNames);
   return Object.fromEntries(
-    reviewGenerationAssets(generation).agents.map(({ name, runtimeName }) => [name, runtimeName]),
+    reviewGenerationAssets(generation).agents
+      .filter(({ name }) => wanted === undefined || wanted.has(name))
+      .map(({ name, runtimeName }) => [name, runtimeName]),
   );
 }
 
@@ -115,6 +121,11 @@ export function reviewGenerationForState(state: ReviewTodoState | undefined) {
     scope?.headSha ?? "",
     ...(scope?.changedFiles ?? []),
   ].join("\u0000");
+}
+
+/** Runtime-agent mapping for all lenses in the active generation (validation may route any owning lens even when primary fan-out auto-skipped it). */
+export function reviewStateRuntimeAgents(state: ReviewTodoState | undefined): Record<string, string> | undefined {
+  return reviewGenerationRuntimeAgents(reviewGenerationForState(state));
 }
 
 
@@ -146,7 +157,7 @@ export async function ensureProjectReviewAgents(
   reviewScope: ReviewDiffScope,
   generation: string,
   liveThinking?: string,
-  selectedRuntimeName?: string,
+  wantedRuntimeNames?: readonly string[],
 ): Promise<{ repoRoot: string; agentDir: string }> {
   const repoRoot = reviewScope.repoRoot;
   const { generationKey, agents } = reviewGenerationAssets(generation);
@@ -182,10 +193,10 @@ export async function ensureProjectReviewAgents(
   const scopeGuardBridge = renderReviewScopeGuardBridge(REVIEW_GIT_SCOPE_GUARD_PATH, reviewScope);
   writeReviewAgentAssetIfChanged(agentDir, REVIEW_SCOPE_GUARD_BRIDGE_FILENAME, scopeGuardBridge);
 
-  // Single-lens runs only fan out the selected reviewer; skip the seven
-  // agent files nothing reads so --quick/--only stays lean.
-  const wantedAgents = selectedRuntimeName
-    ? agents.filter((agent) => agent.runtimeName === selectedRuntimeName)
+  // Single-lens runs only stage the selected reviewer; full runs skip lenses
+  // the extension auto-skipped so nothing unused is written or spawned.
+  const wantedAgents = wantedRuntimeNames
+    ? agents.filter((agent) => wantedRuntimeNames.includes(agent.runtimeName))
     : agents;
   for (const agent of wantedAgents) {
     const body = readFileSync(new URL(agent.sourcePath, import.meta.url), "utf8");

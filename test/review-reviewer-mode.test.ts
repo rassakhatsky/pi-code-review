@@ -1,13 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runReviewReviewerMode } from "../internal/review-reviewer-mode.ts";
 import type { ReviewTodoState } from "../internal/review-todos.ts";
 
-function initRepo() {
-  const root = mkdtempSync(join(tmpdir(), "pi-reviewer-mode-"));
+let repoTemplateRoot: string | undefined;
+
+function getRepoTemplateRoot(): string {
+  if (repoTemplateRoot) return repoTemplateRoot;
+  const root = mkdtempSync(join(tmpdir(), "pi-reviewer-mode-template-"));
+  process.once("exit", () => {
+    rmSync(root, { recursive: true, force: true });
+  });
   const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
   git("init", "-b", "main");
   git("config", "user.name", "Pi Code Review Test");
@@ -19,6 +25,14 @@ function initRepo() {
   writeFileSync(join(root, "topic.txt"), "topic\n");
   git("add", "topic.txt");
   git("commit", "-m", "topic");
+  repoTemplateRoot = root;
+  return root;
+}
+
+function initRepo() {
+  const root = mkdtempSync(join(tmpdir(), "pi-reviewer-mode-"));
+  cpSync(getRepoTemplateRoot(), root, { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
   return { root, git };
 }
 
