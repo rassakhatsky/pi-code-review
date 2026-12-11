@@ -636,16 +636,18 @@ export async function postPrReviewComments(options: {
         return true;
       } catch (batchError) {
         if ((batchError as { killed?: unknown } | null)?.killed === true) {
-          const first = batch[0]!;
-          failures.push({ path: first.path, line: first.line, reason: "timed out (may have posted)" });
+          for (const comment of batch) {
+            failures.push({ path: comment.path, line: comment.line, reason: "timed out (may have posted)" });
+          }
           return false;
         }
         const batchReason = prFailureReason(batchError, undefined, GH_API_TIMEOUT_MS) ?? reason;
-        if (batch.length === 1 || !isDefiniteInlineRejection(batchError, batchReason)) {
+        const definiteRejection = isDefiniteInlineRejection(batchError, batchReason);
+        if (batch.length === 1 || !definiteRejection) {
           for (const comment of batch) {
             failures.push({ path: comment.path, line: comment.line, reason: batchReason });
           }
-          return true;
+          return definiteRejection;
         }
         const mid = Math.ceil(batch.length / 2);
         if (!await postBatchOrBisect(batch.slice(0, mid))) return false;

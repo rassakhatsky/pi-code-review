@@ -381,6 +381,84 @@ describe("gh wrapper functions", () => {
     }
     expect(perCommentCalls).toBe(4);
 
+    // Bisect posts a valid multi-comment half in one call, and marks every
+    // comment in a timed-out or non-422 sub-batch as failed while stopping
+    // before the remaining half.
+    const fourFindingsReport = [
+      threeFindingsReport,
+      "",
+      "4. issue (blocking): Fourth finding",
+      "   `src/fourth.ts:L40` · bug · confidence 90",
+      "",
+      "   Valid fourth finding.",
+    ].join("\n");
+    const bisectBatchSizes: number[] = [];
+    const bisectSuccessRunner: GhCommandRunner = async (_args, runOptions) => {
+      const payload = JSON.parse(runOptions.stdin!) as { comments: Array<{ path: string }> };
+      bisectBatchSizes.push(payload.comments.length);
+      if (payload.comments.some((c) => c.path === "src/bad.ts")) {
+        throw new Error("422 line is not part of the diff");
+      }
+      return { stdout: "{}", stderr: "" };
+    };
+    const bisectSuccess = await postPrReviewComments({
+      repoRoot: "/tmp/repo",
+      target: TARGET,
+      headSha: HEAD_SHA,
+      reportText: fourFindingsReport,
+      existingComments: [],
+      runner: bisectSuccessRunner,
+    });
+    expect(bisectSuccess).toMatchObject({ ok: true, kind: "review", postedCount: 3, partial: true });
+    // [4] -> 422, left [2] -> 422, [1] ok, [1] 422, right [2] -> ok in one call
+    expect(bisectBatchSizes).toEqual([4, 2, 1, 1, 2]);
+
+    let subBatchTimeoutCalls = 0;
+    const subBatchTimeoutRunner: GhCommandRunner = async (_args, runOptions) => {
+      subBatchTimeoutCalls++;
+      const payload = JSON.parse(runOptions.stdin!) as { comments: Array<{ path: string }> };
+      if (payload.comments.length === 4) throw new Error("422 line is not part of the diff");
+      const err = new Error("gh timed out") as Error & { killed?: boolean };
+      err.killed = true;
+      throw err;
+    };
+    const subBatchTimedOut = await postPrReviewComments({
+      repoRoot: "/tmp/repo",
+      target: TARGET,
+      headSha: HEAD_SHA,
+      reportText: fourFindingsReport,
+      existingComments: [],
+      runner: subBatchTimeoutRunner,
+    });
+    expect(subBatchTimedOut.ok).toBe(false);
+    if (!subBatchTimedOut.ok) {
+      expect(subBatchTimedOut.error).toContain("src/app.ts:L10 (timed out (may have posted))");
+      expect(subBatchTimedOut.error).toContain("src/bad.ts:L99 (timed out (may have posted))");
+      expect(subBatchTimedOut.error).toContain("2 not attempted");
+    }
+    expect(subBatchTimeoutCalls).toBe(2);
+
+    let subBatch500Calls = 0;
+    const subBatch500Runner: GhCommandRunner = async (_args, runOptions) => {
+      subBatch500Calls++;
+      const payload = JSON.parse(runOptions.stdin!) as { comments: Array<{ path: string }> };
+      if (payload.comments.length === 4) throw new Error("422 line is not part of the diff");
+      throw new Error("HTTP 500 Internal Server Error");
+    };
+    const subBatch500 = await postPrReviewComments({
+      repoRoot: "/tmp/repo",
+      target: TARGET,
+      headSha: HEAD_SHA,
+      reportText: fourFindingsReport,
+      existingComments: [],
+      runner: subBatch500Runner,
+    });
+    expect(subBatch500.ok).toBe(false);
+    if (!subBatch500.ok) {
+      expect(subBatch500.error).toContain("2 not attempted");
+    }
+    expect(subBatch500Calls).toBe(2);
+
     // A timed-out batch POST (killed: true) must NOT retry per-comment because
     // the batch may already have landed on GitHub, and discloses that caveat.
     let timeoutPostCalls = 0;
