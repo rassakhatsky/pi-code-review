@@ -207,7 +207,6 @@ export const REVIEWER_CHECKLIST_IDS = [
   "scale-lean-reviewer",
 ] as const;
 export const WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../internal/code-review-workflow.js", import.meta.url));
-export const VALIDATION_WORKFLOW_SCRIPT_PATH = fileURLToPath(new URL("../internal/code-review-validation-workflow.js", import.meta.url));
 
 export function successfulReviewerResults(keys: readonly string[] = REVIEWER_CHECKLIST_IDS) {
   return keys.map((key) => ({ key, ok: true, state: "completed", output: "" }));
