@@ -469,7 +469,7 @@ describe("code review extension foreground lifecycle", () => {
         expect(content(name)).toContain('model: "reviewer-model"');
         expect(content(name)).toContain('thinking: "xhigh"');
       }
-      for (const name of ["code-simplifier", "comment-analyzer", "pr-test-analyzer"] as const) {
+      for (const name of ["agents-compliance-reviewer", "code-simplifier", "comment-analyzer", "pr-test-analyzer"] as const) {
         expect(content(name)).toContain('model: "light-model"');
         expect(content(name)).toContain('thinking: "minimal"');
       }
