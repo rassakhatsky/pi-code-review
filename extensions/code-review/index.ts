@@ -15,6 +15,7 @@ import {
   buildPrReviewPayload,
   fetchExistingPrReviewComments,
   fetchPrHeadSha,
+  hasExistingCleanPrComment,
   postPrReviewComments,
   resolvePrRepoTarget,
 } from "../../internal/review-pr-comment.js";
@@ -165,6 +166,27 @@ const REVIEWER_MODE_OFF =
 const REVIEWER_MODE_ON = 'Reviewer-comment mode is enabled for this review (--reviewer): after publishing the report, append a "Comments for the author" section exactly as the reviewer-mode subsection below specifies; omit it when Findings is empty.';
 
 
+async function verifyPrHeadMatches(
+  ctx: ExtensionContext,
+  repoRoot: string,
+  prNumber: number,
+  expectedHeadSha: string,
+): Promise<boolean> {
+  const prHead = await fetchPrHeadSha(repoRoot, prNumber);
+  if (!prHead.headSha) {
+    ctx.ui.notify(prHead.error ?? `Failed to verify PR #${prNumber} head commit via gh.`, "error");
+    return false;
+  }
+  if (prHead.headSha !== expectedHeadSha) {
+    ctx.ui.notify(
+      `Skipped posting comments to PR #${prNumber}: PR head (${prHead.headSha.slice(0, 7)}) differs from reviewed local HEAD (${expectedHeadSha.slice(0, 7)}). Push or re-review before posting.`,
+      "warning",
+    );
+    return false;
+  }
+  return true;
+}
+
 async function maybePostPrReviewComments(
   ctx: ExtensionContext,
   commentPrNumber: number,
@@ -187,12 +209,7 @@ async function maybePostPrReviewComments(
     ctx.ui.notify(resolved.error ?? `Unable to resolve GitHub repository for PR #${commentPrNumber}.`, "error");
     return;
   }
-  const prHead = await fetchPrHeadSha(commentRepoRoot, commentPrNumber);
-  if (prHead.headSha && prHead.headSha !== commentHeadSha) {
-    ctx.ui.notify(
-      `Skipped posting comments to PR #${commentPrNumber}: PR head (${prHead.headSha.slice(0, 7)}) differs from reviewed local HEAD (${commentHeadSha.slice(0, 7)}). Push or re-review before posting.`,
-      "warning",
-    );
+  if (!await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
     return;
   }
   // Clean verdicts skip the review-comment fetch entirely; interactive inline
@@ -238,6 +255,17 @@ async function maybePostPrReviewComments(
     );
     return;
   }
+  if (built.kind === "clean" && ctx.hasUI) {
+    const cleanCheck = await hasExistingCleanPrComment(commentRepoRoot, resolved.target);
+    if (cleanCheck.error) {
+      ctx.ui.notify(cleanCheck.error, "error");
+      return;
+    }
+    if (cleanCheck.duplicate === true) {
+      ctx.ui.notify(`Clean review summary already posted to PR #${commentPrNumber}; skipped duplicate.`, "info");
+      return;
+    }
+  }
   const skippedNote = built.kind === "review" && (built.skippedDuplicates > 0 || built.skippedUnlocated > 0)
     ? ` Skipped ${built.skippedDuplicates} duplicate and ${built.skippedUnlocated} without file/line will not be posted.`
     : "";
@@ -249,6 +277,9 @@ async function maybePostPrReviewComments(
     ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}.`, "info");
     return;
   }
+  if (ctx.hasUI && !await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
+    return;
+  }
   const posted = await postPrReviewComments({
     repoRoot: commentRepoRoot,
     target: resolved.target,
@@ -256,7 +287,8 @@ async function maybePostPrReviewComments(
     reportText,
     existingComments: ctx.hasUI ? undefined : fetched?.comments,
   });
-  ctx.ui.notify(posted.ok ? posted.message : posted.error, posted.ok ? "info" : "error");
+  const level = !posted.ok ? "error" : posted.kind === "review" && posted.partial ? "warning" : "info";
+  ctx.ui.notify(posted.ok ? posted.message : posted.error, level);
 }
 
 export default function codeReviewExtension(pi: ExtensionAPI) {

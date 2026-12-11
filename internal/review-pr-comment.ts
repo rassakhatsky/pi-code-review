@@ -64,7 +64,7 @@ export type GhCommandRunner = (
 export type PostPrReviewResult =
   | { ok: true; kind: "clean"; message: string }
   | { ok: true; kind: "empty"; skippedDuplicates: number; skippedUnlocated: number; message: string }
-  | { ok: true; kind: "review"; postedCount: number; skippedDuplicates: number; skippedUnlocated: number; message: string }
+  | { ok: true; kind: "review"; postedCount: number; skippedDuplicates: number; skippedUnlocated: number; partial?: boolean; message: string }
   | { ok: false; error: string };
 
 const LOCATION_PATTERN = /`([^`\n:]+?):L?(\d+)(?:-L?(\d+))?`/;
@@ -436,10 +436,10 @@ export async function fetchExistingPrReviewComments(
   return fetched;
 }
 
-async function hasExistingCleanPrComment(
+export async function hasExistingCleanPrComment(
   repoRoot: string,
   target: PrRepoTarget,
-  runner: GhCommandRunner,
+  runner: GhCommandRunner = defaultGhRunner,
 ): Promise<{ duplicate?: boolean; error?: string }> {
   // Clean summaries post as ordinary issue comments, not review comments.
   const fetched = await fetchPaginatedGhComments(
@@ -535,6 +535,15 @@ export async function postPrReviewComments(options: {
     };
   }
 
+  const isDefiniteInlineRejection = (error: unknown, reason: string): boolean => {
+    if ((error as { killed?: unknown } | null)?.killed === true) return false;
+    const stderr = typeof (error as { stderr?: unknown } | null)?.stderr === "string"
+      ? (error as { stderr: string }).stderr
+      : "";
+    const combined = `${reason}\n${stderr}`;
+    return /\b422\b|unprocessable|not part of the (?:pull request )?diff|could not be resolved/i.test(combined);
+  };
+
   const skippedNote = built.skippedDuplicates > 0 || built.skippedUnlocated > 0
     ? ` Skipped ${built.skippedDuplicates} duplicate and ${built.skippedUnlocated} without file/line.`
     : "";
@@ -561,31 +570,35 @@ export async function postPrReviewComments(options: {
     await postReview(built.payload.comments);
   } catch (error) {
     const reason = prFailureReason(error, undefined, GH_API_TIMEOUT_MS) ?? "unknown error";
-    // A timed-out batch may already have landed; retrying per comment could
-    // duplicate it, so only fall back on definite rejections. GitHub rejects
-    // the whole review when one inline target is outside the diff, so one
-    // bad location must not sink the remaining comments.
-    const timedOut = (error as { killed?: unknown } | null)?.killed === true;
-    if (timedOut || built.payload.comments.length <= 1) {
+    // Only fall back to per-comment posting on definite 422/out-of-diff
+    // rejections. Ambiguous failures (timeouts, network resets, 401/403/5xx)
+    // may have landed or cannot succeed on retry, so stop immediately.
+    if (!isDefiniteInlineRejection(error, reason) || built.payload.comments.length <= 1) {
       return {
         ok: false,
         error: `Failed to post PR #${options.target.prNumber} review: ${reason}`,
       };
     }
     let postedCount = 0;
-    let lastReason = reason;
+    const failures: Array<{ path: string; line: number; reason: string }> = [];
     for (const comment of built.payload.comments) {
       try {
         await postReview([comment]);
         postedCount++;
       } catch (commentError) {
-        lastReason = prFailureReason(commentError, undefined, GH_API_TIMEOUT_MS) ?? lastReason;
+        if ((commentError as { killed?: unknown } | null)?.killed === true) {
+          failures.push({ path: comment.path, line: comment.line, reason: "timed out (may have posted)" });
+          break;
+        }
+        const commentReason = prFailureReason(commentError, undefined, GH_API_TIMEOUT_MS) ?? reason;
+        failures.push({ path: comment.path, line: comment.line, reason: commentReason });
       }
     }
+    const failureDetails = failures.map((f) => `${f.path}:L${f.line} (${f.reason})`).join("; ");
     if (postedCount === 0) {
       return {
         ok: false,
-        error: `Failed to post PR #${options.target.prNumber} review: ${lastReason}`,
+        error: `Failed to post PR #${options.target.prNumber} review: ${failureDetails || reason}`,
       };
     }
     const failedCount = built.payload.comments.length - postedCount;
@@ -595,7 +608,8 @@ export async function postPrReviewComments(options: {
       postedCount,
       skippedDuplicates: built.skippedDuplicates,
       skippedUnlocated: built.skippedUnlocated,
-      message: `Posted ${postedCount} of ${built.payload.comments.length} inline comments to PR #${options.target.prNumber} (${failedCount} failed: ${lastReason}).${skippedNote}`,
+      partial: true,
+      message: `Posted ${postedCount} of ${built.payload.comments.length} inline comments to PR #${options.target.prNumber} (${failedCount} failed: ${failureDetails}).${skippedNote}`,
     };
   }
 

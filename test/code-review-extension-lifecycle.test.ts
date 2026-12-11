@@ -248,7 +248,7 @@ describe("code review extension foreground lifecycle", () => {
     writeFileSync(join(binDir, "gh"), [
       "#!/bin/sh",
       'case "$*" in',
-      '  *"pr view"*) printf \'{\\"title\\":\\"T\\",\\"body\\":\\"B\\",\\"baseRefName\\":\\"main\\"}\\n\' ;;',
+      '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
       '  *"repo view"*) printf \'{\\"owner\\":{\\"login\\":\\"octo\\"},\\"name\\":\\"repo\\"}\\n\' ;;',
       '  *reviews*) cat >> "$GH_LOG_PAYLOAD" ;;',
       '  *"pr comment"*) printf \'commented\\n\' ;;',
@@ -303,7 +303,7 @@ describe("code review extension foreground lifecycle", () => {
       "#!/bin/sh",
       'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
       'case "$*" in',
-      '  *"pr view"*) printf \'{\\"title\\":\\"T\\",\\"body\\":\\"B\\",\\"baseRefName\\":\\"main\\"}\\n\' ;;',
+      '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
       '  *"repo view"*) printf \'{\\"owner\\":{\\"login\\":\\"octo\\"},\\"name\\":\\"repo\\"}\\n\' ;;',
       '  *reviews*) cat > /dev/null ;;',
       '  *"pr comment"*) printf \'commented\\n\' ;;',
@@ -396,6 +396,52 @@ describe("code review extension foreground lifecycle", () => {
         const calls = readCalls();
         expect(calls.filter((line) => line.includes("pulls/42/comments")).length).toBe(2);
         expect(calls.some((line) => line.includes("pulls/42/reviews"))).toBe(true);
+      }
+
+      // 6. PR head SHA mismatch skips posting with a warning.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}\\n\' ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "warning" && n.message.includes("differs from reviewed local HEAD"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("reviews") || line.includes("pr comment"))).toBe(false);
+      }
+
+      // 7. Missing/failed PR head SHA fails closed with an error.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) printf \'{"title":"T","body":"B","baseRefName":"main"}\\n\' ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: cleanReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "error" && n.message.includes("missing headRefOid"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("reviews") || line.includes("pr comment"))).toBe(false);
       }
     } finally {
       if (savedPath === undefined) delete process.env.PATH;

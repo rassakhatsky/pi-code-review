@@ -285,15 +285,58 @@ describe("gh wrapper functions", () => {
       existingComments: [],
       runner: rejectingRunner,
     });
-    expect(fallback).toMatchObject({ ok: true, kind: "review", postedCount: 1 });
+    expect(fallback).toMatchObject({ ok: true, kind: "review", postedCount: 1, partial: true });
     if (fallback.ok && fallback.kind === "review") {
-      expect(fallback.message).toContain("1 failed: 422 line is not part of the diff");
+      expect(fallback.message).toContain("1 failed: src/bad.ts:L99 (422 line is not part of the diff)");
     }
     expect(fallbackCalls).toEqual([
       { paths: "src/app.ts,src/bad.ts", body: "Code review found 2 issues." },
       { paths: "src/app.ts", body: "Code review found 1 issue." },
       { paths: "src/bad.ts", body: "Code review found 1 issue." },
     ]);
+
+    // Ambiguous errors (5xx/network) must NOT fall back per-comment.
+    let serverErrorCalls = 0;
+    const serverErrorRunner: GhCommandRunner = async () => {
+      serverErrorCalls++;
+      throw new Error("HTTP 502 Bad Gateway");
+    };
+    const serverErr = await postPrReviewComments({
+      repoRoot: "/tmp/repo",
+      target: TARGET,
+      headSha: HEAD_SHA,
+      reportText: mixedReport,
+      existingComments: [],
+      runner: serverErrorRunner,
+    });
+    expect(serverErr.ok).toBe(false);
+    expect(serverErrorCalls).toBe(1);
+
+    // Per-comment timeout inside the fallback loop stops further retries and
+    // marks the timed-out comment as "may have posted".
+    let perCommentCalls = 0;
+    const perCommentTimeoutRunner: GhCommandRunner = async (_args, runOptions) => {
+      perCommentCalls++;
+      const payload = JSON.parse(runOptions.stdin!) as { comments: Array<{ path: string }> };
+      if (payload.comments.length > 1) throw new Error("422 line is not part of the diff");
+      if (payload.comments[0]?.path === "src/app.ts") return { stdout: "{}", stderr: "" };
+      const err = new Error("gh timed out") as Error & { killed?: boolean };
+      err.killed = true;
+      throw err;
+    };
+    const perCommentTimedOut = await postPrReviewComments({
+      repoRoot: "/tmp/repo",
+      target: TARGET,
+      headSha: HEAD_SHA,
+      reportText: mixedReport,
+      existingComments: [],
+      runner: perCommentTimeoutRunner,
+    });
+    expect(perCommentTimedOut).toMatchObject({ ok: true, kind: "review", postedCount: 1, partial: true });
+    if (perCommentTimedOut.ok && perCommentTimedOut.kind === "review") {
+      expect(perCommentTimedOut.message).toContain("src/bad.ts:L99 (timed out (may have posted))");
+    }
+    expect(perCommentCalls).toBe(3);
 
     // A timed-out batch POST (killed: true) must NOT retry per-comment because
     // the batch may already have landed on GitHub.
