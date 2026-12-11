@@ -212,8 +212,8 @@ async function maybePostPrReviewComments(
   if (!await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
     return;
   }
-  // Clean verdicts skip the review-comment fetch entirely; interactive inline
-  // posting refetches after confirmation below (no stale snapshot).
+  // Clean verdicts skip the review-comment fetch entirely; inline posting
+  // reuses the confirmed snapshot below so the posted set matches what was approved.
   const peeked = buildPrReviewPayload({
     reportText,
     headSha: commentHeadSha,
@@ -277,7 +277,7 @@ async function maybePostPrReviewComments(
     ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}.`, "info");
     return;
   }
-  if ((ctx.hasUI || built.kind === "clean") && !await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
+  if (!await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
     return;
   }
   const posted = await postPrReviewComments({
