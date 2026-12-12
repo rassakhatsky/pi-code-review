@@ -278,9 +278,6 @@ async function maybePostPrReviewComments(
     ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}.`, "info");
     return;
   }
-  if (!await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
-    return;
-  }
   let postExistingComments = fetched?.comments;
   if (ctx.hasUI) {
     if (built.kind === "clean") {
@@ -301,6 +298,9 @@ async function maybePostPrReviewComments(
       }
       postExistingComments = [...(fetched?.comments ?? []), ...(refetched.comments ?? [])];
     }
+  }
+  if (!await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
+    return;
   }
   const posted = await postPrReviewComments({
     repoRoot: commentRepoRoot,

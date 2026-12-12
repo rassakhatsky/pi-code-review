@@ -529,6 +529,84 @@ describe("code review extension foreground lifecycle", () => {
         expect(harness.notifications.some((n) => n.level === "error" && n.message.includes("Failed to fetch existing PR #42 comments"))).toBe(true);
         expect(readCalls().some((line) => line.includes("reviews"))).toBe(false);
       }
+
+      // 11. Interactive findings post-confirm refetch shrinks the posted set when a duplicate lands during confirmation.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        (context as unknown as { hasUI: boolean }).hasUI = true;
+        context.ui.confirm = async () => {
+          writeFileSync(join(binDir, "gh"), [
+            "#!/bin/sh",
+            'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+            'case "$*" in',
+            '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+            '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+            '  *"pulls/42/comments"*) printf \'[{"path":"b.txt","line":1,"body":"**issue (blocking): Broken thing**\\\\n\\\\nIt breaks."}]\\n\' ;;',
+            "  *) printf '[]\\n' ;;",
+            "esac",
+            "",
+          ].join("\n"));
+          chmodSync(join(binDir, "gh"), 0o755);
+          return true;
+        };
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "info" && n.message.includes("No new inline comments"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("reviews"))).toBe(false);
+      }
+
+      // 12. Interactive clean post-confirm recheck skips posting when a clean summary lands during confirmation.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        (context as unknown as { hasUI: boolean }).hasUI = true;
+        context.ui.confirm = async () => {
+          writeFileSync(join(binDir, "gh"), [
+            "#!/bin/sh",
+            'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+            'case "$*" in',
+            '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+            '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+            '  *"issues/42/comments"*) printf \'[{"body":"No issues found. Checked for bugs and AGENTS.md compliance."}]\\n\' ;;',
+            "  *) printf '[]\\n' ;;",
+            "esac",
+            "",
+          ].join("\n"));
+          chmodSync(join(binDir, "gh"), 0o755);
+          return true;
+        };
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: cleanReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "info" && n.message.includes("already posted"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("pr comment"))).toBe(false);
+      }
     } finally {
       if (savedPath === undefined) delete process.env.PATH;
       else process.env.PATH = savedPath;

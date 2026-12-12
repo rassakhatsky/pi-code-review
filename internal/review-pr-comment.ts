@@ -9,6 +9,7 @@ import { prFailureReason } from "./review-scope.js";
 
 export const CLEAN_PR_REVIEW_COMMENT = "No issues found. Checked for bugs and AGENTS.md compliance.";
 const GH_API_TIMEOUT_MS = 15_000;
+const GH_COMMENTS_PAGINATION_DEADLINE_MS = 30_000;
 
 export interface PrRepoTarget {
   owner: string;
@@ -106,7 +107,7 @@ export function parsePrFindingsFromReport(reportText: string): { findings: Parse
 
     let locationLineIndex = -1;
     let locationMatch: RegExpExecArray | null = null;
-    for (let i = 0; i < lines.length; i++) {
+    for (let i = 1; i < lines.length; i++) {
       const match = LOCATION_PATTERN.exec(lines[i]!);
       if (match) {
         locationLineIndex = i;
@@ -417,17 +418,26 @@ async function visitPaginatedGhComments(
   endpoint: string,
   runner: GhCommandRunner,
   onPage: (pageComments: ExistingPrReviewComment[]) => boolean | void,
+  deadlineMs = GH_COMMENTS_PAGINATION_DEADLINE_MS,
 ): Promise<{ error?: string }> {
+  const deadline = Date.now() + deadlineMs;
   for (let page = 1; ; page++) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      return {
+        error: `Failed to fetch existing PR comments from ${endpoint}: pagination exceeded ${deadlineMs}ms deadline.`,
+      };
+    }
+    const pageTimeoutMs = Math.min(GH_API_TIMEOUT_MS, remainingMs);
     let stdout: string;
     try {
       ({ stdout } = await runner(
         ["api", `${endpoint}?per_page=${GH_COMMENTS_PAGE_SIZE}&page=${page}`],
-        { cwd: repoRoot, timeoutMs: GH_API_TIMEOUT_MS },
+        { cwd: repoRoot, timeoutMs: pageTimeoutMs },
       ));
     } catch (error) {
       return {
-        error: `Failed to fetch existing PR comments from ${endpoint}: ${prFailureReason(error, undefined, GH_API_TIMEOUT_MS) ?? "unknown error"}`,
+        error: `Failed to fetch existing PR comments from ${endpoint}: ${prFailureReason(error, undefined, pageTimeoutMs) ?? "unknown error"}`,
       };
     }
     let parsed: unknown;
@@ -458,6 +468,7 @@ export async function fetchExistingPrReviewComments(
   repoRoot: string,
   target: PrRepoTarget,
   runner: GhCommandRunner = defaultGhRunner,
+  deadlineMs?: number,
 ): Promise<{ comments?: ExistingPrReviewComment[]; error?: string }> {
   const comments: ExistingPrReviewComment[] = [];
   const fetched = await visitPaginatedGhComments(
@@ -467,6 +478,7 @@ export async function fetchExistingPrReviewComments(
     (pageComments) => {
       comments.push(...pageComments);
     },
+    deadlineMs,
   );
   if (fetched.error) {
     return { error: fetched.error.replace("existing PR comments from", `existing PR #${target.prNumber} comments from`) };

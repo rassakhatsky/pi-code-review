@@ -459,6 +459,37 @@ describe("gh wrapper functions", () => {
     }
     expect(subBatch500Calls).toBe(2);
 
+    // Subject line backticked path:line must not shadow the authoritative location on line 1.
+    const subjectRefReport = [
+      "3. **Findings**",
+      "1. issue (blocking): Caller in `src/b.ts:L5` passes stale token",
+      "   `src/a.ts:L10` · bug · confidence 90",
+      "",
+      "   Actual body.",
+    ].join("\n");
+    const subjectRefParsed = parsePrFindingsFromReport(subjectRefReport);
+    expect(subjectRefParsed.findings).toEqual([
+      {
+        header: "issue (blocking): Caller in `src/b.ts:L5` passes stale token",
+        path: "src/a.ts",
+        startLine: 10,
+        endLine: 10,
+        body: "Actual body.",
+      },
+    ]);
+
+    // Pagination fails closed when aggregate deadline is exceeded between pages.
+    let paginatedCalls = 0;
+    const slowPaginatedRunner: GhCommandRunner = async () => {
+      paginatedCalls++;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const fullPage = Array.from({ length: 100 }, (_, i) => ({ path: "a.ts", line: i + 1, body: "x" }));
+      return { stdout: JSON.stringify(fullPage), stderr: "" };
+    };
+    const deadlineExceeded = await fetchExistingPrReviewComments("/tmp/repo", TARGET, slowPaginatedRunner, 20);
+    expect(deadlineExceeded.error).toContain("pagination exceeded 20ms deadline");
+    expect(paginatedCalls).toBe(1);
+
     // A timed-out batch POST (killed: true) must NOT retry per-comment because
     // the batch may already have landed on GitHub, and discloses that caveat.
     let timeoutPostCalls = 0;
