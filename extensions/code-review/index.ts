@@ -44,6 +44,8 @@ import {
   createReviewTodoState,
   findPublishedReviewFindingsHeader,
   renderReviewTodo,
+  renderReviewTodoCall,
+  renderReviewTodoResult,
   restoreReviewTodoStateResult,
   reviewIntentMatches,
   REVIEW_TODO_ENTRY,
@@ -742,6 +744,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     promptSnippet: "Update or list the active code-review checklist (list, start, complete, skip, block)",
     parameters: REVIEW_TODO_PARAMS,
     executionMode: "sequential",
+    renderCall: renderReviewTodoCall,
+    renderResult: renderReviewTodoResult,
     async execute(_toolCallId, params: ReviewTodoParams, _signal, _onUpdate, ctx) {
       const state = lifecycle.reviewTodoState;
       if (!state || !state.active) {
