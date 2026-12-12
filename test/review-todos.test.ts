@@ -755,6 +755,19 @@ describe("review_todo tool TUI renderers", () => {
       `0/${actionResult.state.items.length} complete (1 blocked) — subagent timed out`,
     );
     expect(colors).toEqual(["warning"]);
+
+    const multiline = renderReviewTodoResult(
+      {
+        content: [{ type: "text" as const, text: actionResult.message }],
+        details: actionResult.state,
+      },
+      { expanded: false, isPartial: false },
+      theme,
+      createRenderContext({ action: "block", id: "diff", detail: "line one\n  line two" }),
+    );
+    expect(multiline.render(120).join("\n").trim()).toBe(
+      `0/${actionResult.state.items.length} complete (1 blocked) — line one line two`,
+    );
   });
 
   test("renderReviewTodoResult shows errors inline in error color even when collapsed", () => {

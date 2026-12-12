@@ -640,9 +640,10 @@ export function renderReviewTodoResult(
   const summary = state ? formatReviewTodoProgress(state) : (output.split("\n")[0] ?? "");
   if (context.args?.action === "block") {
     const itemId = context.args?.id;
-    const itemDetail = typeof context.args?.detail === "string" && context.args.detail.trim().length > 0
+    const rawDetail = typeof context.args?.detail === "string" && context.args.detail.trim().length > 0
       ? context.args.detail.trim()
       : state?.items.find((item) => item.id === itemId)?.detail;
+    const itemDetail = rawDetail ? truncateReviewTodoDetail(rawDetail.replace(/\s+/g, " ")) : undefined;
     const line = itemDetail ? `${summary} — ${itemDetail}` : summary;
     text.setText(theme.fg("warning", line));
     return text;
