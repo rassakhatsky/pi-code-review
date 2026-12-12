@@ -111,6 +111,11 @@ describe("buildPrReviewPayload", () => {
       "   `src/other.ts:L7` · bug · confidence 90",
       "",
       "   Already commented.",
+      "",
+      "3. issue (blocking): Null dereference on empty input",
+      "   `src/parser.ts:L20-L24` · bug · confidence 95",
+      "",
+      "   Check for null before reading `.length`.",
     ].join("\n");
 
     const built = buildPrReviewPayload({
@@ -128,7 +133,8 @@ describe("buildPrReviewPayload", () => {
 
     expect(built.kind).toBe("review");
     if (built.kind !== "review") throw new Error("expected review payload");
-    expect(built.skippedDuplicates).toBe(1);
+    // 1 duplicate against existing PR comments + 1 within-batch repeat of finding 1.
+    expect(built.skippedDuplicates).toBe(2);
     expect(built.skippedUnlocated).toBe(0);
     expect(built.payload.commit_id).toBe(HEAD_SHA);
     expect(built.payload.event).toBe("COMMENT");
