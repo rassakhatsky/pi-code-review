@@ -356,6 +356,19 @@ describe("code review extension foreground lifecycle", () => {
         expect(readCalls().some((line) => line.includes("pr comment"))).toBe(false);
       }
 
+      // 2b. Selected-lens (--only) run with findings still posts inline comments;
+      // only the clean summary is gated to full mode.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--only code-reviewer --pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context, ["code-reviewer"]);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications).toContainEqual({ message: "Posted 1 inline comment to PR #42.", level: "info" });
+        expect(readCalls().some((line) => line.includes("pulls/42/reviews"))).toBe(true);
+      }
+
       // 3. Clean full-mode run posts via `gh pr comment`.
       {
         clearCalls();
