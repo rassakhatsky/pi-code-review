@@ -343,8 +343,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         ? "Nitpicks are enabled for this review (--nits): a precise, local style preference may appear as `nitpick (non-blocking)` under Findings."
         : "Nitpicks are disabled for this review: do not emit any `nitpick (non-blocking)` comment. If a style preference is unusually useful, precise, and local, report it as `suggestion (non-blocking)` instead, or drop it.")
       .replaceAll("$DEEP_MODE_DIRECTIVE", lifecycle.reviewDeepEnabled
-        ? "Deep mode is enabled for this review (--deep): for each candidate finding, run a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it."
-        : "Deep mode is disabled for this review: run a bounded history lookup only when a candidate finding's origin in the committed diff is genuinely ambiguous.")
+        ? "Deep mode is enabled for this review (--deep): in the main session, for each candidate finding, run a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it."
+        : "Deep mode is disabled for this review: run a bounded history lookup in the main session only when a candidate finding's origin in the committed diff is genuinely ambiguous.")
       .replaceAll("$REVIEWER_MODE_DIRECTIVE", lifecycle.reviewReviewerEnabled ? REVIEWER_MODE_ON : REVIEWER_MODE_OFF);
   };
 
