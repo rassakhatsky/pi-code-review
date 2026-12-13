@@ -10,6 +10,7 @@ import { prFailureReason } from "./review-scope.js";
 export const CLEAN_PR_REVIEW_COMMENT = "No issues found. Checked for bugs and AGENTS.md compliance.";
 const GH_API_TIMEOUT_MS = 15_000;
 const GH_COMMENTS_PAGINATION_DEADLINE_MS = 30_000;
+const GH_BISECT_FALLBACK_DEADLINE_MS = 30_000;
 
 export interface PrRepoTarget {
   owner: string;
@@ -639,7 +640,11 @@ export async function postPrReviewComments(options: {
     }
     let postedCount = 0;
     const failures: Array<{ path: string; line: number; reason: string }> = [];
+    const fallbackDeadline = Date.now() + GH_BISECT_FALLBACK_DEADLINE_MS;
     const postBatchOrBisect = async (batch: GitHubReviewInlineComment[]): Promise<boolean> => {
+      if (Date.now() >= fallbackDeadline) {
+        return false;
+      }
       try {
         await postReview(batch);
         postedCount += batch.length;

@@ -620,13 +620,24 @@ describe("code review extension foreground lifecycle", () => {
         expect(harness.notifications.some((n) => n.level === "info" && n.message.includes("already posted"))).toBe(true);
         expect(readCalls().some((line) => line.includes("pr comment"))).toBe(false);
       }
+
+      // 13. Plain --pr without --comment stays read-only on settlement.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(readCalls().some((line) => line.includes("reviews") || line.includes("pr comment"))).toBe(false);
+      }
     } finally {
       if (savedPath === undefined) delete process.env.PATH;
       else process.env.PATH = savedPath;
       if (savedCallLog === undefined) delete process.env.GH_CALL_LOG;
       else process.env.GH_CALL_LOG = savedCallLog;
     }
-  });
+  }, 20_000);
 
   test("keeps the report incomplete when a successful review omits todo updates", async () => {
     const { harness, context } = startLifecycleTurn();
