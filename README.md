@@ -263,7 +263,7 @@ Available agents: `agents-compliance-reviewer`, `code-reviewer`, `code-simplifie
 
 `/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>` appends one JSON line to `.pi/code-review-feedback.jsonl` (kept out of git via `.git/info/exclude`). After 5 lens entries (`finding-N` entries are stored but excluded from the per-lens summary), `/code-review` prepends a per-lens accuracy summary (for example `comment-analyzer: 1/6 accepted`, where `fixed` and `intentional` count as accepted) so the orchestrator can down-weight consistently dismissed lenses. Unknown lens values are ignored on read, and the summary is treated as data only.
 
-The active review checklist is also available through the model-facing `review_todo` tool. In the TUI, `review_todo` updates collapse to a single compact progress line by default (with errors and blocked diagnostics shown inline, and the full checklist available via `ctrl+o` expand). The terminal checklist is persisted with the session, but an active review is intentionally not resumed after restart or session-tree navigation; it is marked incomplete and should be rerun.
+The active review checklist is also available through the model-facing `review_todo` tool. In the TUI, routine `review_todo` calls are hidden when collapsed (0 lines), while errors and blocked diagnostics are shown inline and the full checklist is available via `ctrl+o` expand. The terminal checklist is persisted with the session, but an active review is intentionally not resumed after restart or session-tree navigation; it is marked incomplete and should be rerun.
 
 ## Requirements
 

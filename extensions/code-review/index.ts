@@ -280,29 +280,27 @@ async function maybePostPrReviewComments(
     ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}.`, "info");
     return;
   }
-  let postExistingComments = fetched?.comments;
-  if (ctx.hasUI) {
-    if (built.kind === "clean") {
-      const recheck = await hasExistingCleanPrComment(commentRepoRoot, resolved.target);
-      if (recheck.error) {
-        ctx.ui.notify(recheck.error, "error");
-        return;
-      }
-      if (recheck.duplicate === true) {
-        ctx.ui.notify(`Clean review summary already posted to PR #${commentPrNumber}; skipped duplicate.`, "info");
-        return;
-      }
-    } else {
-      const refetched = await fetchExistingPrReviewComments(commentRepoRoot, resolved.target);
-      if (refetched.error) {
-        ctx.ui.notify(refetched.error, "error");
-        return;
-      }
-      postExistingComments = [...(fetched?.comments ?? []), ...(refetched.comments ?? [])];
-    }
-  }
   if (!await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
     return;
+  }
+  let postExistingComments = fetched?.comments;
+  if (built.kind === "clean") {
+    const recheck = await hasExistingCleanPrComment(commentRepoRoot, resolved.target);
+    if (recheck.error) {
+      ctx.ui.notify(recheck.error, "error");
+      return;
+    }
+    if (recheck.duplicate === true) {
+      ctx.ui.notify(`Clean review summary already posted to PR #${commentPrNumber}; skipped duplicate.`, "info");
+      return;
+    }
+  } else if (ctx.hasUI) {
+    const refetched = await fetchExistingPrReviewComments(commentRepoRoot, resolved.target);
+    if (refetched.error) {
+      ctx.ui.notify(refetched.error, "error");
+      return;
+    }
+    postExistingComments = [...(fetched?.comments ?? []), ...(refetched.comments ?? [])];
   }
   const posted = await postPrReviewComments({
     repoRoot: commentRepoRoot,
@@ -310,7 +308,6 @@ async function maybePostPrReviewComments(
     headSha: commentHeadSha,
     reportText,
     existingComments: postExistingComments,
-    skipCleanDuplicateCheck: built.kind === "clean",
   });
   const level = !posted.ok ? "error" : posted.kind === "review" && posted.partial ? "warning" : "info";
   ctx.ui.notify(posted.ok ? posted.message : posted.error, level);

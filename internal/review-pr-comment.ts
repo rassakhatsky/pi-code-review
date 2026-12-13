@@ -599,7 +599,7 @@ export async function postPrReviewComments(options: {
       ? (error as { stderr: string }).stderr
       : "";
     const combined = `${reason}\n${stderr}`;
-    return /\b422\b|unprocessable|not part of the (?:pull request )?diff|could not be resolved/i.test(combined);
+    return /\bHTTP[^\n]{0,20}\b422\b|unprocessable|not part of the (?:pull request )?diff|line could not be resolved/i.test(combined);
   };
 
   const skippedNote = built.skippedDuplicates > 0 || built.skippedUnlocated > 0
