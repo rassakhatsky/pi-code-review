@@ -4172,7 +4172,7 @@ describe("code review extension foreground lifecycle", () => {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
       await startReviewTurn(harness, "code-review", "", context);
-      // shortcut: symlinked info/exclude forces ensureGitExcludeAsync false, so review must warn local-only is at risk.
+      // Symlinked info/exclude forces ensureGitExcludeAsync false, so review must warn local-only is at risk.
       expect(harness.notifications.some(({ message }) => message.includes("Unable to update git exclude"))).toBe(true);
       await finishReviewTurn(harness, context);
     } finally {

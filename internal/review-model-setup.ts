@@ -165,7 +165,7 @@ function lookupReviewModel(byId: Map<string, ReviewModelLike>, id: string): Revi
   return matches.length > 1 ? { kind: "ambiguous" } : { kind: "unknown" };
 }
 
-// shortcut: shared fresh-save guard mirrors askTier; centralize so one path
+// Shared fresh-save guard mirrors askTier; centralize so one path
 // cannot drift to persist an off-list or ambiguous bare-id pin.
 type FreshReviewModel = { kind: "inherit" } | { kind: "valid"; model: ReviewModelLike } | { kind: "invalid" };
 function validateFreshReviewModel(
@@ -218,7 +218,7 @@ async function promptForReviewThinking(
   const ordered = current !== undefined && (levels as readonly string[]).includes(current)
     ? [current, ...levels.filter((level) => level !== current)]
     : [...levels];
-  // shortcut: following the session is only offered when the session level
+  // Following the session is only offered when the session level
   // is usable by the chosen model; otherwise follow would save an empty
   // thinking that later resolves to an unsupported level (e.g. plain + high).
   const followAvailable = current === undefined || (levels as readonly string[]).includes(current);
@@ -417,7 +417,7 @@ export async function ensureReviewModelSetup(
           if (isThinkingLevelsDegraded(lookup.model)) degraded.push(tier);
           const savedThinking = existing[tier]?.thinking;
           const levels = thinkingLevelsForModel(lookup.model);
-          // shortcut: model→levels coupling; re-prompt stale pair (e.g. non-reasoning + high).
+          // Model→levels coupling: re-prompt stale pair (e.g. non-reasoning + high).
           // Follow-session (no saved thinking) resolves to currentThinking, so flag it when the session level is unusable.
           if (savedThinking) {
             if (!levels.includes(savedThinking)) {
@@ -516,15 +516,14 @@ export async function ensureReviewModelSetup(
     if (validated.kind === "invalid") return false;
     const resolvedModel = validated.kind === "valid" ? validated.model : undefined;
     warnIfDegraded(ctx, model, resolvedModel);
-    // shortcut: inherit uses the session model, so an explicit non-off pin
-    // risks a future plain session (off-only). When the session is already
-    // off, offer follow/off only instead of saving another potentially
-    // unsupported pair (session model capability is unknown here).
+    // shortcut: session model capability is unknown here, so inherit with
+    // session=off offers follow/off only; upgrade to inspect the session
+    // model's thinking levels once Pi exposes them on ExtensionContext.
     const promptLevels = promptLevelsForValidated(validated, currentThinking);
     const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking, promptLevels);
     if (thinking === undefined) return false;
-    // shortcut: the offered levels are advisory for inherit (the session
-    // model is unknown), so only a real pin is held to them.
+    // Offered levels are advisory for inherit (the session model is unknown),
+    // so only a real pin is held to them.
     if (thinking !== "follow" && validated.kind === "valid" && !promptLevels.includes(thinking)) {
       ctx.ui.notify(`Review thinking level "${thinking}" is not supported by the chosen model; setup made no changes for ${tier}.`, "warning");
       return false;
@@ -549,7 +548,7 @@ export async function ensureReviewModelSetup(
       const sharedLevels = promptLevelsForValidated(validated, currentThinking);
       const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, sharedLevels);
       if (thinking === undefined) return "no-change";
-      // shortcut: see askTier guard; inherit picks are advisory, pins are held.
+      // Mirrors askTier guard: inherit picks are advisory, pins are held.
       if (thinking !== "follow" && validated.kind === "valid" && !sharedLevels.includes(thinking)) {
         ctx.ui.notify(`Review thinking level "${thinking}" is not supported by the chosen model; setup made no changes.`, "warning");
         return "no-change";
@@ -657,7 +656,7 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   if (fixPinned.length > 0) {
     lines.push(`Fix env overrides file for: ${fixPinned.join(", ")}. Unset PI_REVIEW_FIX_* to let the file apply.`);
   }
-  // shortcut: env wins over the file, file wins over the session for models
+  // Precedence: env wins over the file, file wins over the session for models
   // and safe defaults for fix. The file
   // is intended to stay local-only (kept out of git); do not commit it.
   lines.push("Precedence: PI_REVIEW_* env and PI_REVIEW_FIX_* env, then the repo file, then the session for models and safe defaults for fix.");
