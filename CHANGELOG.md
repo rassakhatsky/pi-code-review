@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Make reviewer and validator subagents strictly static/read-only (removing `bash` from their generated tool allowlist) and centralize project verification checks (typecheck, lint, targeted tests) and bounded `git log main..HEAD` lookups in the main orchestrator's `checks` and validation steps.
 - Hide routine `review_todo` tool calls in the TUI when collapsed (`renderShell: "self"`, 0 lines) while still showing errors and blocked diagnostics inline and the full checklist on `ctrl+o` expand; checklist tracking and LLM tool output are unchanged.
 - Add opt-in `--comment` flag (used with `--pr <n>`) to post validated review findings as inline GitHub PR review comments with full-SHA blob permalinks, committable `suggestion` blocks, duplicate suppression, and interactive pre-post confirmation (auto-confirmed without a UI), plus a clean-review summary comment on full runs when no issues are found.
 - Let `--only` select multiple lenses in one run, either comma-separated (`--only pr-test-analyzer,silent-failure-hunter`) or with repeated flags (`--only pr-test-analyzer --only silent-failure-hunter`). Selected lenses fan out in parallel, duplicates are removed in input order, and tab-completion continues the list after a trailing comma.
