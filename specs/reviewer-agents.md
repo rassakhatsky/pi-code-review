@@ -15,7 +15,7 @@ Own the reviewer identities: the eight lens prompts under `internal/review-agent
 ## Boundary
 
 - Content and configuration only: no orchestration, no scope, no findings handling.
-- A rendered agent gets `defaultContext: fresh`, the tools `read, grep, find, ls, bash, review_diff`, and the scope-guard bridge as its only child extension — Bash stays available so bounded `git log main..HEAD` lookups can run, while the scope-guard bridge blocks unscoped diffs, remote refs, and repository mutations.
+- A rendered agent gets `defaultContext: fresh`, the tools `read, grep, find, ls, review_diff`, and the scope-guard bridge as its only child extension — reviewer subagents are strictly static/read-only (no Bash, tests, or shell commands); project verification and bounded `git log main..HEAD` lookups run in the main session, while the scope-guard bridge still registers the `review_diff` tool.
 - Lens text is model-facing prose, not a contract on output shape; output shape belongs to `mod-code-review-workflow`.
 
 ## Settings

@@ -308,6 +308,7 @@ async function maybePostPrReviewComments(
     headSha: commentHeadSha,
     reportText,
     existingComments: postExistingComments,
+    skipCleanDuplicateCheck: true,
   });
   const level = !posted.ok ? "error" : posted.kind === "review" && posted.partial ? "warning" : "info";
   ctx.ui.notify(posted.ok ? posted.message : posted.error, level);
@@ -1141,6 +1142,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       }
       lifecycle.reviewAgentEndFailed = false;
       lifecycle.reviewTurnActive = false;
+      lifecycle.reviewCommentPrNumber = undefined;
       finishReviewAfterTerminalFailure(ctx);
       return;
     }
@@ -1178,6 +1180,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     // and a warning note. They must not turn a cleanly stopped parent turn
     // into a global terminal error.
     const finished = finishReviewTodo(ctx);
+    const commentPrNumber = lifecycle.reviewCommentPrNumber;
+    lifecycle.reviewCommentPrNumber = undefined;
     if (!finished && lastAssistantMessage.role === "assistant") {
       lastAssistantMessage.stopReason = "error";
       lastAssistantMessage.errorMessage = "Review checklist persistence failed; review completion was not recorded.";
@@ -1191,8 +1195,6 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const completedState = lifecycle.reviewTodoState;
       const skipAutoFix = lifecycle.reviewNoAutoFix;
       lifecycle.reviewNoAutoFix = false;
-      const commentPrNumber = lifecycle.reviewCommentPrNumber;
-      lifecycle.reviewCommentPrNumber = undefined;
       if (commentPrNumber !== undefined && completedState) {
         await maybePostPrReviewComments(ctx, commentPrNumber, completedState, assistantMessageText(lastAssistantMessage));
       }
@@ -1322,6 +1324,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         lifecycle.reviewDeepEnabled = deepReview;
         lifecycle.reviewReviewerEnabled = reviewerReview;
         lifecycle.reviewNoAutoFix = fixReview ? false : noAutoFix;
+        lifecycle.reviewCommentPrNumber = undefined;
         // Clear any prior loop at command entry; a valid --loop arms only
         // once preparation succeeds so doomed runs stay quiet and disarmed.
         disarmReviewLoop(lifecycle);
