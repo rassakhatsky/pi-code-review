@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-- Collapse `review_todo` TUI output to a single compact progress line by default (showing errors and blocked diagnostics inline, with the full checklist available on `ctrl+o` expand) while keeping the checklist tracking and LLM tool output unchanged.
+- Hide routine `review_todo` tool calls in the TUI when collapsed (`renderShell: "self"`, 0 lines) while still showing errors and blocked diagnostics inline and the full checklist on `ctrl+o` expand; checklist tracking and LLM tool output are unchanged.
 - Add opt-in `--comment` flag (used with `--pr <n>`) to post validated review findings as inline GitHub PR review comments with full-SHA blob permalinks, committable `suggestion` blocks, duplicate suppression, and interactive pre-post confirmation (auto-confirmed without a UI), plus a clean-review summary comment on full runs when no issues are found.
 - Let `--only` select multiple lenses in one run, either comma-separated (`--only pr-test-analyzer,silent-failure-hunter`) or with repeated flags (`--only pr-test-analyzer --only silent-failure-hunter`). Selected lenses fan out in parallel, duplicates are removed in input order, and tab-completion continues the list after a trailing comma.
 - Automatically skip specialized review lenses that cannot apply to the resolved diff (for example docs/config-only or test-only changes), report them as `skipped` with a reason, and keep the fan-out limited to applicable lenses. `code-reviewer` and `agents-compliance-reviewer` always run, uncertain heuristics stay applicable, and `--full` now also disables auto-skipping.

@@ -676,34 +676,49 @@ describe("review_todo tool TUI renderers", () => {
 
   function createRenderContext(
     args: Partial<ReviewTodoParams>,
-    overrides: { isError?: boolean } = {},
+    overrides: { expanded?: boolean; isError?: boolean } = {},
   ) {
     return {
       args,
       lastComponent: undefined,
+      expanded: false,
       isError: false,
       ...overrides,
     };
   }
 
-  test("renderReviewTodoCall renders compact one-line header", () => {
+  test("renderReviewTodoCall hides routine calls when collapsed and renders header when expanded, blocked, or errored", () => {
     const { theme } = createMockTheme();
-    const withId = renderReviewTodoCall(
+    const collapsedStart = renderReviewTodoCall(
       { action: "start", id: "scale-lean-reviewer" },
       theme,
       createRenderContext({ action: "start", id: "scale-lean-reviewer" }),
     );
-    expect(withId.render(120).join("\n").trim()).toBe("review_todo start scale-lean-reviewer");
+    expect(collapsedStart.render(120)).toEqual([]);
 
-    const listOnly = renderReviewTodoCall(
+    const expandedWithId = renderReviewTodoCall(
+      { action: "start", id: "scale-lean-reviewer" },
+      theme,
+      createRenderContext({ action: "start", id: "scale-lean-reviewer" }, { expanded: true }),
+    );
+    expect(expandedWithId.render(120).join("\n").trim()).toBe("review_todo start scale-lean-reviewer");
+
+    const blockedCall = renderReviewTodoCall(
+      { action: "block", id: "diff" },
+      theme,
+      createRenderContext({ action: "block", id: "diff" }),
+    );
+    expect(blockedCall.render(120).join("\n").trim()).toBe("review_todo block diff");
+
+    const erroredList = renderReviewTodoCall(
       { action: "list" },
       theme,
-      createRenderContext({ action: "list" }),
+      createRenderContext({ action: "list" }, { isError: true }),
     );
-    expect(listOnly.render(120).join("\n").trim()).toBe("review_todo list");
+    expect(erroredList.render(120).join("\n").trim()).toBe("review_todo list");
   });
 
-  test("renderReviewTodoResult collapses normal updates to one compact line and expands to full checklist", () => {
+  test("renderReviewTodoResult hides normal updates when collapsed and expands to full checklist", () => {
     let state = createReviewTodoState("full", undefined, scope, 123);
     state = applyReviewTodoAction(state, { action: "complete", id: "scope" }).state;
     const actionResult = applyReviewTodoAction(state, { action: "start", id: "diff" });
@@ -719,15 +734,15 @@ describe("review_todo tool TUI renderers", () => {
       collapsedTheme.theme,
       createRenderContext({ action: "start", id: "diff" }),
     );
-    expect(collapsed.render(120).join("\n").trim()).toBe(`1/${actionResult.state.items.length} complete`);
-    expect(collapsedTheme.colors).toEqual(["muted"]);
+    expect(collapsed.render(120)).toEqual([]);
+    expect(collapsedTheme.colors).toEqual([]);
 
     const expandedTheme = createMockTheme();
     const expanded = renderReviewTodoResult(
       toolResult,
       { expanded: true, isPartial: false },
       expandedTheme.theme,
-      createRenderContext({ action: "start", id: "diff" }),
+      createRenderContext({ action: "start", id: "diff" }, { expanded: true }),
     );
     const expandedText = expanded.render(200).join("\n");
     expect(expandedText).toContain("Started review todo 'diff'.");

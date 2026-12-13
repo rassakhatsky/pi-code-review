@@ -582,6 +582,11 @@ function getOrCreateTextComponent(lastComponent: Component | undefined): Text {
   return lastComponent instanceof Text ? lastComponent : new Text("", 0, 0);
 }
 
+const EMPTY_COMPONENT: Component = {
+  render: () => [],
+  invalidate: () => {},
+};
+
 export interface ReviewTodoRenderArgs {
   action?: unknown;
   id?: string;
@@ -591,6 +596,7 @@ export interface ReviewTodoRenderArgs {
 export interface ReviewTodoRenderContext {
   args?: ReviewTodoRenderArgs;
   lastComponent?: Component;
+  expanded?: boolean;
   isError?: boolean;
 }
 
@@ -599,6 +605,9 @@ export function renderReviewTodoCall(
   theme: Theme,
   context: ReviewTodoRenderContext,
 ): Component {
+  if (!context.expanded && !context.isError && args?.action !== "block") {
+    return EMPTY_COMPONENT;
+  }
   const text = getOrCreateTextComponent(context.lastComponent);
   const parts = [theme.fg("toolTitle", theme.bold(REVIEW_TODO_TOOL_NAME))];
   if (typeof args?.action === "string" && args.action.length > 0) {
@@ -617,28 +626,25 @@ export function renderReviewTodoResult(
   theme: Theme,
   context: ReviewTodoRenderContext,
 ): Component {
-  const text = getOrCreateTextComponent(context.lastComponent);
   const output = getReviewTodoResultText(result);
   const errorDetail = extractReviewTodoErrorFromDetails(result.details);
   if (context.isError || errorDetail) {
+    const text = getOrCreateTextComponent(context.lastComponent);
     const errorText = output || errorDetail || "Review todo failed.";
     text.setText(errorText.split("\n").map((line) => theme.fg("error", line)).join("\n"));
     return text;
   }
 
   if (options.expanded) {
+    const text = getOrCreateTextComponent(context.lastComponent);
     text.setText(output ? output.split("\n").map((line) => theme.fg("toolOutput", line)).join("\n") : "");
     return text;
   }
 
-  if (options.isPartial && !output) {
-    text.setText("");
-    return text;
-  }
-
-  const state = extractReviewTodoStateFromDetails(result.details);
-  const summary = state ? formatReviewTodoProgress(state) : (output.split("\n")[0] ?? "");
   if (context.args?.action === "block") {
+    const text = getOrCreateTextComponent(context.lastComponent);
+    const state = extractReviewTodoStateFromDetails(result.details);
+    const summary = state ? formatReviewTodoProgress(state) : (output.split("\n")[0] ?? "");
     const itemId = context.args?.id;
     const rawDetail = typeof context.args?.detail === "string" && context.args.detail.trim().length > 0
       ? context.args.detail.trim()
@@ -649,8 +655,7 @@ export function renderReviewTodoResult(
     return text;
   }
 
-  text.setText(summary ? theme.fg("muted", summary) : "");
-  return text;
+  return EMPTY_COMPONENT;
 }
 
 export function formatReviewTodoState(state: ReviewTodoState): string {
