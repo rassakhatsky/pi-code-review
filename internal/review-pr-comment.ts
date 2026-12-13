@@ -108,12 +108,10 @@ export function parsePrFindingsFromReport(reportText: string): { findings: Parse
     let locationLineIndex = -1;
     let locationMatch: RegExpExecArray | null = null;
     for (let i = 1; i < lines.length; i++) {
-      const match = LOCATION_PATTERN.exec(lines[i]!);
-      if (match) {
-        locationLineIndex = i;
-        locationMatch = match;
-        break;
-      }
+      if (/^\s*$/.test(lines[i]!)) continue;
+      locationLineIndex = i;
+      locationMatch = LOCATION_PATTERN.exec(lines[i]!);
+      break;
     }
 
     if (!locationMatch) {

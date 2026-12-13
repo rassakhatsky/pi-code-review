@@ -73,6 +73,20 @@ describe("parsePrFindingsFromReport", () => {
     expect(findings).toEqual([]);
     expect(skippedUnlocated).toBe(1);
   });
+
+  test("ignores backticked file/line references in body prose when location line is malformed", () => {
+    const report = [
+      "## 3. Findings",
+      "1. issue (blocking): Malformed location line",
+      "   src/a.ts (line 10)",
+      "",
+      "   Compare with `src/b.ts:L5` for the expected behavior.",
+    ].join("\n");
+
+    const { findings, skippedUnlocated } = parsePrFindingsFromReport(report);
+    expect(findings).toEqual([]);
+    expect(skippedUnlocated).toBe(1);
+  });
 });
 
 describe("formatBlobPermalink", () => {
