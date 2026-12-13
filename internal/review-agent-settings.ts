@@ -498,8 +498,8 @@ export function renderReviewAgentMarkdown(
   settings: ReviewAgentSettings,
   scopeGuardPath: string,
 ) {
-  // Bash stays available so bounded `git log main..HEAD` lookups for deep
-  // mode and validation can run; the scope-guard bridge still blocks
-  // unscoped diffs, remote refs, and repository mutations in children.
-  return `---\nname: ${name}\ndescription: ${description}\ndefaultContext: fresh\ntools: read, grep, find, ls, bash, review_diff\nmodel: ${JSON.stringify(settings.model)}\nthinking: ${JSON.stringify(settings.thinking)}\nsubagentOnlyExtensions: ${JSON.stringify(serializeScopeGuardPath(scopeGuardPath))}\n---\n\n${body.trim()}\n`;
+  // Reviewer subagents are strictly static/read-only (no bash) so they never
+  // run shell commands, tests, or mutations; subagentOnlyExtensions is kept
+  // so the scope-guard bridge still registers the review_diff tool.
+  return `---\nname: ${name}\ndescription: ${description}\ndefaultContext: fresh\ntools: read, grep, find, ls, review_diff\nmodel: ${JSON.stringify(settings.model)}\nthinking: ${JSON.stringify(settings.thinking)}\nsubagentOnlyExtensions: ${JSON.stringify(serializeScopeGuardPath(scopeGuardPath))}\n---\n\n${body.trim()}\n`;
 }
