@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { StringEnum } from "@earendil-works/pi-ai";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  AgentToolResult,
+  ExtensionContext,
+  Theme,
+  ToolRenderResultOptions,
+} from "@earendil-works/pi-coding-agent";
+import { Text, type Component } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 import reviewerConfig from "./review-reviewer-config.json" with { type: "json" };
 import { findPublishedReviewFindingsHeader, publishedReviewFindingsCount } from "./review-report-parse.js";
@@ -540,6 +546,116 @@ export function recordReviewTodoFailure(
 function truncateReviewTodoDetail(detail: string): string {
   if (Array.from(detail).length <= MAX_TUI_DETAIL_CHARS) return detail;
   return `${truncateTextByCodePoints(detail, MAX_TUI_DETAIL_CHARS - 1).trimEnd()}…`;
+}
+
+export function formatReviewTodoProgress(state: ReviewTodoState): string {
+  const completed = state.items.filter((item) => item.status === "completed" || item.status === "skipped").length;
+  const blocked = state.items.filter((item) => item.status === "blocked").length;
+  const suffix = blocked > 0 ? ` (${blocked} blocked)` : "";
+  return `${completed}/${state.items.length} complete${suffix}`;
+}
+
+function getReviewTodoResultText(result: AgentToolResult<unknown>): string {
+  return result.content
+    .filter((block): block is { type: "text"; text: string } => block.type === "text" && typeof block.text === "string")
+    .map((block) => block.text)
+    .join("\n")
+    .trim();
+}
+
+function extractReviewTodoStateFromDetails(details: unknown): ReviewTodoState | undefined {
+  if (!details || typeof details !== "object") return undefined;
+  const candidate = "items" in details ? details : "state" in details ? (details as { state?: unknown }).state : undefined;
+  if (!candidate || typeof candidate !== "object" || !Array.isArray((candidate as ReviewTodoState).items)) {
+    return undefined;
+  }
+  return candidate as ReviewTodoState;
+}
+
+function extractReviewTodoErrorFromDetails(details: unknown): string | undefined {
+  if (!details || typeof details !== "object" || !("error" in details)) return undefined;
+  const error = (details as { error?: unknown }).error;
+  return typeof error === "string" && error.trim().length > 0 ? error.trim() : undefined;
+}
+
+function getOrCreateTextComponent(lastComponent: Component | undefined): Text {
+  return lastComponent instanceof Text ? lastComponent : new Text("", 0, 0);
+}
+
+const EMPTY_COMPONENT: Component = {
+  render: () => [],
+  invalidate: () => {},
+};
+
+export interface ReviewTodoRenderArgs {
+  action?: unknown;
+  id?: string;
+  detail?: string;
+}
+
+export interface ReviewTodoRenderContext {
+  args?: ReviewTodoRenderArgs;
+  lastComponent?: Component;
+  expanded?: boolean;
+  isError?: boolean;
+}
+
+export function renderReviewTodoCall(
+  args: ReviewTodoRenderArgs | undefined,
+  theme: Theme,
+  context: ReviewTodoRenderContext,
+): Component {
+  if (!context.expanded && !context.isError && args?.action !== "block") {
+    return EMPTY_COMPONENT;
+  }
+  const text = getOrCreateTextComponent(context.lastComponent);
+  const parts = [theme.fg("toolTitle", theme.bold(REVIEW_TODO_TOOL_NAME))];
+  if (typeof args?.action === "string" && args.action.length > 0) {
+    parts.push(theme.fg("muted", args.action));
+  }
+  if (typeof args?.id === "string" && args.id.length > 0) {
+    parts.push(theme.fg("accent", args.id));
+  }
+  text.setText(parts.join(" "));
+  return text;
+}
+
+export function renderReviewTodoResult(
+  result: AgentToolResult<unknown>,
+  options: ToolRenderResultOptions,
+  theme: Theme,
+  context: ReviewTodoRenderContext,
+): Component {
+  const output = getReviewTodoResultText(result);
+  const errorDetail = extractReviewTodoErrorFromDetails(result.details);
+  if (context.isError || errorDetail) {
+    const text = getOrCreateTextComponent(context.lastComponent);
+    const errorText = output || errorDetail || "Review todo failed.";
+    text.setText(errorText.split("\n").map((line) => theme.fg("error", line)).join("\n"));
+    return text;
+  }
+
+  if (options.expanded) {
+    const text = getOrCreateTextComponent(context.lastComponent);
+    text.setText(output ? output.split("\n").map((line) => theme.fg("toolOutput", line)).join("\n") : "");
+    return text;
+  }
+
+  if (context.args?.action === "block") {
+    const text = getOrCreateTextComponent(context.lastComponent);
+    const state = extractReviewTodoStateFromDetails(result.details);
+    const summary = state ? formatReviewTodoProgress(state) : (output.split("\n")[0] ?? "");
+    const itemId = context.args?.id;
+    const rawDetail = typeof context.args?.detail === "string" && context.args.detail.trim().length > 0
+      ? context.args.detail.trim()
+      : state?.items.find((item) => item.id === itemId)?.detail;
+    const itemDetail = rawDetail ? truncateReviewTodoDetail(rawDetail.replace(/\s+/g, " ")) : undefined;
+    const line = itemDetail ? `${summary} — ${itemDetail}` : summary;
+    text.setText(theme.fg("warning", line));
+    return text;
+  }
+
+  return EMPTY_COMPONENT;
 }
 
 export function formatReviewTodoState(state: ReviewTodoState): string {

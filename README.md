@@ -118,6 +118,7 @@ pi install git:github.com/rassakhatsky/pi-code-review
 /code-review --loop
 /code-review --fix
 /code-review --pr 123
+/code-review --pr 123 --comment
 /code-review --help
 ```
 
@@ -135,6 +136,8 @@ pi install git:github.com/rassakhatsky/pi-code-review
 Full reviews automatically skip lenses that clearly cannot apply to the resolved `main...HEAD` diff. `code-reviewer` and `agents-compliance-reviewer` always run. Docs- and config-only diffs skip the code-focused lenses (CI workflow YAML under `.github/workflows/` counts as code); test-only diffs skip type-design and silent-failure analysis unless changed (added or removed) lines include type definitions or error handling; `comment-analyzer` runs only when docs changed or changed lines include comments. Skipped lenses stay visible in the checklist as `skipped` with the reason and do not weaken review completion. When a file type is unknown, or when the diff is too large to inline (except filename-proven docs- or config-only diffs), the heuristic keeps the lens instead of dropping coverage. Pass `--full` to run every lens regardless.
 
 `--pr <n>` fetches the pull request's title, body, and base ref via `gh pr view` and adds them as author-intent context (not ground truth). Titles and refs are collapsed to a single line and bodies have control characters stripped before reaching the model. If `gh` is missing, unauthenticated, or cannot find the PR, the command warns and continues with the local diff only. If the PR base ref differs from local `main`, the mismatch is flagged in the review scope.
+
+`--comment` (requires `--pr <n>`, cannot be combined with `--fix`, `--config`, or `--loop`) posts validated findings directly to the GitHub pull request after the review settles, using `gh api` from the extension (never giving the review model write access to `gh`). Findings are formatted as inline comments with full-SHA blob permalinks and committable `suggestion` blocks when present, deduplicated against existing PR review comments, and confirmed via a TUI prompt before posting (or posted directly in non-interactive mode). Clean reviews post a single summary comment via `gh pr comment` — in full mode only; a clean selected-lens run (`--only`/`--quick`) posts nothing, since one lens cannot certify a clean review.
 
 Every validated comment — blocking `issue`/`todo` and non-blocking `issue`/`todo`/`suggestion`/`nitpick` — appears under a single `## Findings` section, with blocking comments first. A report with only non-blocking suggestions or nitpicks still counts as having findings for `--fix`, `--reviewer`, and `--loop`.
 
@@ -260,7 +263,7 @@ Available agents: `agents-compliance-reviewer`, `code-reviewer`, `code-simplifie
 
 `/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>` appends one JSON line to `.pi/code-review-feedback.jsonl` (kept out of git via `.git/info/exclude`). After 5 lens entries (`finding-N` entries are stored but excluded from the per-lens summary), `/code-review` prepends a per-lens accuracy summary (for example `comment-analyzer: 1/6 accepted`, where `fixed` and `intentional` count as accepted) so the orchestrator can down-weight consistently dismissed lenses. Unknown lens values are ignored on read, and the summary is treated as data only.
 
-The active review checklist is also available through the model-facing `review_todo` tool. The terminal checklist is persisted with the session, but an active review is intentionally not resumed after restart or session-tree navigation; it is marked incomplete and should be rerun.
+The active review checklist is also available through the model-facing `review_todo` tool. In the TUI, routine `review_todo` calls are hidden when collapsed (0 lines), while errors and blocked diagnostics are shown inline and the full checklist is available via `ctrl+o` expand. The terminal checklist is persisted with the session, but an active review is intentionally not resumed after restart or session-tree navigation; it is marked incomplete and should be rerun.
 
 ## Requirements
 

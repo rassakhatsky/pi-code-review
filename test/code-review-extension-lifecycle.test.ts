@@ -242,6 +242,403 @@ describe("code review extension foreground lifecycle", () => {
     });
   });
 
+  test("posts --comment findings to the PR at settlement through gh", async () => {
+    const binDir = mkdtempSync(join(testRoot, "fake-gh-bin-"));
+    const payloadLog = join(binDir, "payload.json");
+    writeFileSync(join(binDir, "gh"), [
+      "#!/bin/sh",
+      'case "$*" in',
+      '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+      '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+      '  *reviews*) cat >> "$GH_LOG_PAYLOAD" ;;',
+      '  *"pr comment"*) printf \'commented\\n\' ;;',
+      '  *comments*) printf \'[]\\n\' ;;',
+      "  *) printf '{}\\n' ;;",
+      "esac",
+      "",
+    ].join("\n"));
+    chmodSync(join(binDir, "gh"), 0o755);
+    const savedPath = process.env.PATH;
+    const savedGhLog = process.env.GH_LOG_PAYLOAD;
+    process.env.PATH = `${binDir}:${savedPath ?? ""}`;
+    process.env.GH_LOG_PAYLOAD = payloadLog;
+    try {
+      const { harness, context } = startLifecycleTurn();
+      await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+      await emitSuccessfulReviewerFanout(harness, context);
+      const reviewTodo = harness.tools.get("review_todo");
+      if (!reviewTodo) throw new Error("review_todo was not registered.");
+      const state = harness.appendedStates.at(-1);
+      if (!state) throw new Error("No active checklist was persisted.");
+      for (const item of state.items) {
+        if (item.id === "report") continue;
+        await reviewTodo.execute("tool-call", { action: "complete", id: item.id }, undefined, undefined, context);
+      }
+      await finishReviewTurn(harness, context, [{
+        role: "assistant",
+        stopReason: "stop",
+        content: [{
+          type: "text",
+          text: "## Code overview\n\nsummary\n\n## Findings\n\n1. issue (blocking): Broken thing\n   `b.txt:L1` · bug · confidence 90\n\n   It breaks.",
+        }],
+      }]);
+      expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete", findingsCount: 1 });
+      const payload = JSON.parse(readFileSync(payloadLog, "utf8")) as { comments: Array<{ path: string; line: number; body: string }> };
+      expect(payload.comments).toHaveLength(1);
+      expect(payload.comments[0]).toMatchObject({ path: "b.txt", line: 1 });
+      expect(payload.comments[0]?.body).toContain("github.com/octo/repo/blob/");
+      expect(harness.notifications).toContainEqual({ message: "Posted 1 inline comment to PR #42.", level: "info" });
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      if (savedGhLog === undefined) delete process.env.GH_LOG_PAYLOAD;
+      else process.env.GH_LOG_PAYLOAD = savedGhLog;
+    }
+  });
+
+  test("enforces --comment settlement gates for incomplete, clean-mode, and interactive confirm", async () => {
+    const binDir = mkdtempSync(join(testRoot, "fake-gh-gates-"));
+    const callLog = join(binDir, "calls.log");
+    writeFileSync(join(binDir, "gh"), [
+      "#!/bin/sh",
+      'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+      'case "$*" in',
+      '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+      '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+      '  *reviews*) cat > /dev/null ;;',
+      '  *"pr comment"*) printf \'commented\\n\' ;;',
+      '  *comments*) printf \'[]\\n\' ;;',
+      "  *) printf '{}\\n' ;;",
+      "esac",
+      "",
+    ].join("\n"));
+    chmodSync(join(binDir, "gh"), 0o755);
+    const savedPath = process.env.PATH;
+    const savedCallLog = process.env.GH_CALL_LOG;
+    process.env.PATH = `${binDir}:${savedPath ?? ""}`;
+    process.env.GH_CALL_LOG = callLog;
+    const readCalls = () => (existsSync(callLog) ? readFileSync(callLog, "utf8").trim().split("\n").filter(Boolean) : []);
+    const clearCalls = () => writeFileSync(callLog, "");
+    const findingReport = "## Code overview\n\nsummary\n\n## Findings\n\n1. issue (blocking): Broken thing\n   `b.txt:L1` · bug · confidence 90\n\n   It breaks.";
+    const cleanReport = "## Code overview\n\nsummary\n\n## Findings\n\nNo issues found. Checked for bugs and AGENTS.md compliance.";
+    const completeAllTodos = async (harness: ReturnType<typeof createExtensionHarness>, context: ExtensionContext) => {
+      const reviewTodo = harness.tools.get("review_todo");
+      if (!reviewTodo) throw new Error("review_todo was not registered.");
+      const state = harness.appendedStates.at(-1);
+      if (!state) throw new Error("No active checklist was persisted.");
+      for (const item of state.items) {
+        if (item.id === "report") continue;
+        await reviewTodo.execute("tool-call", { action: "complete", id: item.id }, undefined, undefined, context);
+      }
+    };
+    try {
+      // 1. Incomplete outcome refuses to post.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.appendedStates.at(-1)).toMatchObject({ outcome: "incomplete" });
+        expect(harness.notifications.some((n) => n.level === "warning" && n.message.includes("not complete"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("reviews") || line.includes("pr comment"))).toBe(false);
+      }
+
+      // 2. Clean selected-lens (--only) run refuses to post a clean summary.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--only code-reviewer --pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context, ["code-reviewer"]);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: cleanReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "info" && n.message.includes("requires a full review"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("pr comment"))).toBe(false);
+      }
+
+      // 2b. Selected-lens (--only) run with findings still posts inline comments;
+      // only the clean summary is gated to full mode.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--only code-reviewer --pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context, ["code-reviewer"]);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications).toContainEqual({ message: "Posted 1 inline comment to PR #42.", level: "info" });
+        expect(readCalls().some((line) => line.includes("pulls/42/reviews"))).toBe(true);
+      }
+
+      // 3. Clean full-mode run posts via `gh pr comment`.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: cleanReport }] }]);
+        expect(harness.notifications).toContainEqual({ message: "Posted clean review summary comment to PR #42.", level: "info" });
+        expect(readCalls().some((line) => line.includes("pr comment 42"))).toBe(true);
+      }
+
+      // 4. Interactive confirm declined skips posting.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        (context as unknown as { hasUI: boolean }).hasUI = true;
+        context.ui.confirm = async () => false;
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications).toContainEqual({ message: "Skipped posting comments to PR #42.", level: "info" });
+        expect(readCalls().some((line) => line.includes("reviews"))).toBe(false);
+      }
+
+      // 5. Interactive confirm accepted refetches existing comments (shrink-only union) and posts.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        (context as unknown as { hasUI: boolean }).hasUI = true;
+        context.ui.confirm = async () => true;
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications).toContainEqual({ message: "Posted 1 inline comment to PR #42.", level: "info" });
+        const calls = readCalls();
+        expect(calls.filter((line) => line.includes("pulls/42/comments")).length).toBe(2);
+        expect(calls.some((line) => line.includes("pulls/42/reviews"))).toBe(true);
+      }
+
+      // 6. PR head SHA mismatch skips posting with a warning.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}\\n\' ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "warning" && n.message.includes("differs from reviewed local HEAD"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("reviews") || line.includes("pr comment"))).toBe(false);
+      }
+
+      // 7. Missing/failed PR head SHA fails closed with an error.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) printf \'{"title":"T","body":"B","baseRefName":"main"}\\n\' ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: cleanReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "error" && n.message.includes("missing headRefOid"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("reviews") || line.includes("pr comment"))).toBe(false);
+      }
+
+      // 8. PR head moving after interactive confirm aborts before posting.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        (context as unknown as { hasUI: boolean }).hasUI = true;
+        context.ui.confirm = async () => {
+          writeFileSync(join(binDir, "gh"), [
+            "#!/bin/sh",
+            'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+            'case "$*" in',
+            '  *"pr view"*) printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}\\n\' ;;',
+            '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+            "  *) printf '[]\\n' ;;",
+            "esac",
+            "",
+          ].join("\n"));
+          chmodSync(join(binDir, "gh"), 0o755);
+          return true;
+        };
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "warning" && n.message.includes("differs from reviewed local HEAD"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("reviews") || line.includes("pr comment"))).toBe(false);
+      }
+
+      // 9. Clean summary duplicate on issues/comments skips posting.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          '  *"issues/42/comments"*) printf \'[{"body":"No issues found. Checked for bugs and AGENTS.md compliance."}]\\n\' ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: cleanReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "info" && n.message.includes("already posted"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("pr comment"))).toBe(false);
+      }
+
+      // 10. Comments-endpoint fetch failure fails closed with error and zero POSTs.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          '  *"pulls/42/comments"*) echo "HTTP 500" >&2; exit 1 ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "error" && n.message.includes("Failed to fetch existing PR #42 comments"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("reviews"))).toBe(false);
+      }
+
+      // 11. Interactive findings post-confirm refetch shrinks the posted set when a duplicate lands during confirmation.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        (context as unknown as { hasUI: boolean }).hasUI = true;
+        context.ui.confirm = async () => {
+          writeFileSync(join(binDir, "gh"), [
+            "#!/bin/sh",
+            'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+            'case "$*" in',
+            '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+            '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+            '  *"pulls/42/comments"*) printf \'[{"path":"b.txt","line":1,"body":"**issue (blocking): Broken thing**\\\\n\\\\nIt breaks."}]\\n\' ;;',
+            "  *) printf '[]\\n' ;;",
+            "esac",
+            "",
+          ].join("\n"));
+          chmodSync(join(binDir, "gh"), 0o755);
+          return true;
+        };
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "info" && n.message.includes("No new inline comments"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("reviews"))).toBe(false);
+      }
+
+      // 12. Interactive clean post-confirm recheck skips posting when a clean summary lands during confirmation.
+      {
+        clearCalls();
+        writeFileSync(join(binDir, "gh"), [
+          "#!/bin/sh",
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+          'case "$*" in',
+          '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+          '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+          "  *) printf '[]\\n' ;;",
+          "esac",
+          "",
+        ].join("\n"));
+        chmodSync(join(binDir, "gh"), 0o755);
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42 --comment", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        (context as unknown as { hasUI: boolean }).hasUI = true;
+        context.ui.confirm = async () => {
+          writeFileSync(join(binDir, "gh"), [
+            "#!/bin/sh",
+            'printf "%s\\n" "$*" >> "$GH_CALL_LOG"',
+            'case "$*" in',
+            '  *"pr view"*) HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo ""); printf \'{"title":"T","body":"B","baseRefName":"main","headRefOid":"%s"}\\n\' "$HEAD_SHA" ;;',
+            '  *"repo view"*) printf \'{"owner":{"login":"octo"},"name":"repo"}\\n\' ;;',
+            '  *"issues/42/comments"*) printf \'[{"body":"No issues found. Checked for bugs and AGENTS.md compliance."}]\\n\' ;;',
+            "  *) printf '[]\\n' ;;",
+            "esac",
+            "",
+          ].join("\n"));
+          chmodSync(join(binDir, "gh"), 0o755);
+          return true;
+        };
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: cleanReport }] }]);
+        expect(harness.notifications.some((n) => n.level === "info" && n.message.includes("already posted"))).toBe(true);
+        expect(readCalls().some((line) => line.includes("pr comment"))).toBe(false);
+      }
+
+      // 13. Plain --pr without --comment stays read-only on settlement.
+      {
+        clearCalls();
+        const { harness, context } = startLifecycleTurn();
+        await startReviewTurn(harness, "code-review", "--pr 42", context);
+        await emitSuccessfulReviewerFanout(harness, context);
+        await completeAllTodos(harness, context);
+        await finishReviewTurn(harness, context, [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: findingReport }] }]);
+        expect(readCalls().some((line) => line.includes("reviews") || line.includes("pr comment"))).toBe(false);
+      }
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      if (savedCallLog === undefined) delete process.env.GH_CALL_LOG;
+      else process.env.GH_CALL_LOG = savedCallLog;
+    }
+  }, 20_000);
+
   test("keeps the report incomplete when a successful review omits todo updates", async () => {
     const { harness, context } = startLifecycleTurn();
 
@@ -419,7 +816,7 @@ describe("code review extension foreground lifecycle", () => {
         expect(content).toContain(`name: ${agentFile.slice(0, -3)}`);
         expect(content).toContain('model: "test-review-model"');
         expect(content).toContain('thinking: "high"');
-        expect(content).toContain("tools: read, grep, find, ls, bash, review_diff");
+        expect(content).toContain("tools: read, grep, find, ls, review_diff");
         expect(content).toContain(`subagentOnlyExtensions: ${JSON.stringify(bridgePath)}`);
       }
 

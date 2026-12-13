@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Value } from "typebox/value";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
   applyAutoSkippedReviewLenses,
   applyReviewTodoAction,
@@ -18,6 +18,8 @@ import {
   REVIEW_TODO_ENTRY,
   REVIEW_TODO_PARAMS,
   renderReviewTodo,
+  renderReviewTodoCall,
+  renderReviewTodoResult,
   type ReviewTodoParams,
   type ReviewTodoScope,
 } from "../internal/review-todos.ts";
@@ -656,5 +658,145 @@ describe("renderReviewTodo status color", () => {
   test("uses accent for an active review", () => {
     const { colors } = render(createReviewTodoState("full", undefined, scope, 123));
     expect(colors).toEqual(["accent"]);
+  });
+});
+
+describe("review_todo tool TUI renderers", () => {
+  function createMockTheme() {
+    const colors: string[] = [];
+    const theme = {
+      fg: (color: string, text: string) => {
+        colors.push(color);
+        return text;
+      },
+      bold: (text: string) => text,
+    } as unknown as Theme;
+    return { theme, colors };
+  }
+
+  function createRenderContext(
+    args: Partial<ReviewTodoParams>,
+    overrides: { expanded?: boolean; isError?: boolean } = {},
+  ) {
+    return {
+      args,
+      lastComponent: undefined,
+      expanded: false,
+      isError: false,
+      ...overrides,
+    };
+  }
+
+  test("renderReviewTodoCall hides routine calls when collapsed and renders header when expanded, blocked, or errored", () => {
+    const { theme } = createMockTheme();
+    const collapsedStart = renderReviewTodoCall(
+      { action: "start", id: "scale-lean-reviewer" },
+      theme,
+      createRenderContext({ action: "start", id: "scale-lean-reviewer" }),
+    );
+    expect(collapsedStart.render(120)).toEqual([]);
+
+    const expandedWithId = renderReviewTodoCall(
+      { action: "start", id: "scale-lean-reviewer" },
+      theme,
+      createRenderContext({ action: "start", id: "scale-lean-reviewer" }, { expanded: true }),
+    );
+    expect(expandedWithId.render(120).join("\n").trim()).toBe("review_todo start scale-lean-reviewer");
+
+    const blockedCall = renderReviewTodoCall(
+      { action: "block", id: "diff" },
+      theme,
+      createRenderContext({ action: "block", id: "diff" }),
+    );
+    expect(blockedCall.render(120).join("\n").trim()).toBe("review_todo block diff");
+
+    const erroredList = renderReviewTodoCall(
+      { action: "list" },
+      theme,
+      createRenderContext({ action: "list" }, { isError: true }),
+    );
+    expect(erroredList.render(120).join("\n").trim()).toBe("review_todo list");
+  });
+
+  test("renderReviewTodoResult hides normal updates when collapsed and expands to full checklist", () => {
+    let state = createReviewTodoState("full", undefined, scope, 123);
+    state = applyReviewTodoAction(state, { action: "complete", id: "scope" }).state;
+    const actionResult = applyReviewTodoAction(state, { action: "start", id: "diff" });
+    const toolResult = {
+      content: [{ type: "text" as const, text: actionResult.message }],
+      details: actionResult.state,
+    };
+
+    const collapsedTheme = createMockTheme();
+    const collapsed = renderReviewTodoResult(
+      toolResult,
+      { expanded: false, isPartial: false },
+      collapsedTheme.theme,
+      createRenderContext({ action: "start", id: "diff" }),
+    );
+    expect(collapsed.render(120)).toEqual([]);
+    expect(collapsedTheme.colors).toEqual([]);
+
+    const expandedTheme = createMockTheme();
+    const expanded = renderReviewTodoResult(
+      toolResult,
+      { expanded: true, isPartial: false },
+      expandedTheme.theme,
+      createRenderContext({ action: "start", id: "diff" }, { expanded: true }),
+    );
+    const expandedText = expanded.render(200).join("\n");
+    expect(expandedText).toContain("Started review todo 'diff'.");
+    expect(expandedText).toContain("Code review progress:");
+  });
+
+  test("renderReviewTodoResult shows blocked detail in warning color when collapsed", () => {
+    const state = createReviewTodoState("full", undefined, scope, 123);
+    const actionResult = applyReviewTodoAction(state, {
+      action: "block",
+      id: "diff",
+      detail: "subagent timed out",
+    });
+    const { theme, colors } = createMockTheme();
+    const rendered = renderReviewTodoResult(
+      {
+        content: [{ type: "text" as const, text: actionResult.message }],
+        details: actionResult.state,
+      },
+      { expanded: false, isPartial: false },
+      theme,
+      createRenderContext({ action: "block", id: "diff", detail: "subagent timed out" }),
+    );
+    expect(rendered.render(120).join("\n").trim()).toBe(
+      `0/${actionResult.state.items.length} complete (1 blocked) — subagent timed out`,
+    );
+    expect(colors).toEqual(["warning"]);
+
+    const multiline = renderReviewTodoResult(
+      {
+        content: [{ type: "text" as const, text: actionResult.message }],
+        details: actionResult.state,
+      },
+      { expanded: false, isPartial: false },
+      theme,
+      createRenderContext({ action: "block", id: "diff", detail: "line one\n  line two" }),
+    );
+    expect(multiline.render(120).join("\n").trim()).toBe(
+      `0/${actionResult.state.items.length} complete (1 blocked) — line one line two`,
+    );
+  });
+
+  test("renderReviewTodoResult shows errors inline in error color even when collapsed", () => {
+    const { theme, colors } = createMockTheme();
+    const rendered = renderReviewTodoResult(
+      {
+        content: [{ type: "text" as const, text: "No code review checklist is active." }],
+        details: { error: "review checklist is not active" },
+      },
+      { expanded: false, isPartial: false },
+      theme,
+      createRenderContext({ action: "list" }, { isError: true }),
+    );
+    expect(rendered.render(120).join("\n").trim()).toBe("No code review checklist is active.");
+    expect(colors).toEqual(["error"]);
   });
 });

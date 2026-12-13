@@ -12,6 +12,14 @@ import { registerReviewGitScopeGuard } from "../../internal/review-git-scope-gua
 import { REVIEW_DIFF_TRUNCATED_SIGNAL, clearReviewDiffCoverage, formatReviewDiffTruncatedDiagnostic, getReviewDiffIncompleteFiles } from "../../internal/review-diff-cache.js";
 import type { ReviewDiffScope } from "../../internal/review-git-scope.js";
 import {
+  buildPrReviewPayload,
+  fetchExistingPrReviewComments,
+  fetchPrHeadSha,
+  hasExistingCleanPrComment,
+  postPrReviewComments,
+  resolvePrRepoTarget,
+} from "../../internal/review-pr-comment.js";
+import {
   buildReviewMessage,
   COMMAND_MARKER,
   reviewCorrelationMarker,
@@ -36,6 +44,8 @@ import {
   createReviewTodoState,
   findPublishedReviewFindingsHeader,
   renderReviewTodo,
+  renderReviewTodoCall,
+  renderReviewTodoResult,
   restoreReviewTodoStateResult,
   reviewIntentMatches,
   REVIEW_TODO_ENTRY,
@@ -158,6 +168,152 @@ const REVIEWER_MODE_OFF =
 const REVIEWER_MODE_ON = 'Reviewer-comment mode is enabled for this review (--reviewer): after publishing the report, append a "Comments for the author" section exactly as the reviewer-mode subsection below specifies; omit it when Findings is empty.';
 
 
+async function verifyPrHeadMatches(
+  ctx: ExtensionContext,
+  repoRoot: string,
+  prNumber: number,
+  expectedHeadSha: string,
+): Promise<boolean> {
+  const prHead = await fetchPrHeadSha(repoRoot, prNumber);
+  if (!prHead.headSha) {
+    ctx.ui.notify(prHead.error ?? `Failed to verify PR #${prNumber} head commit via gh.`, "error");
+    return false;
+  }
+  if (prHead.headSha !== expectedHeadSha) {
+    ctx.ui.notify(
+      `Skipped posting comments to PR #${prNumber}: PR head (${prHead.headSha.slice(0, 7)}) differs from reviewed local HEAD (${expectedHeadSha.slice(0, 7)}). Push or re-review before posting.`,
+      "warning",
+    );
+    return false;
+  }
+  return true;
+}
+
+async function maybePostPrReviewComments(
+  ctx: ExtensionContext,
+  commentPrNumber: number,
+  completedState: ReviewTodoState,
+  reportText: string | undefined,
+): Promise<void> {
+  if (!completedState.scope) return;
+  if (completedState.outcome !== "complete") {
+    ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}: review outcome is ${completedState.outcome ?? "unknown"}, not complete.`, "warning");
+    return;
+  }
+  if (!reportText) {
+    ctx.ui.notify(`Unable to post comments to PR #${commentPrNumber}: no published review report text found.`, "warning");
+    return;
+  }
+  const commentRepoRoot = completedState.scope.repoRoot ?? ctx.cwd;
+  const commentHeadSha = completedState.scope.headSha;
+  const resolved = await resolvePrRepoTarget(commentRepoRoot, commentPrNumber);
+  if (!resolved.target) {
+    ctx.ui.notify(resolved.error ?? `Unable to resolve GitHub repository for PR #${commentPrNumber}.`, "error");
+    return;
+  }
+  if (!await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
+    return;
+  }
+  // Clean verdicts skip the review-comment fetch; interactive runs re-check
+  // after confirmation and union with the pre-confirm snapshot so the posted
+  // set can only shrink (never add unconfirmed comments, never repost duplicates).
+  const peeked = buildPrReviewPayload({
+    reportText,
+    headSha: commentHeadSha,
+    target: resolved.target,
+    existingComments: [],
+  });
+  if (peeked.kind === "unparsable") {
+    ctx.ui.notify(peeked.error, "warning");
+    return;
+  }
+  const fetched = peeked.kind === "clean"
+    ? undefined
+    : await fetchExistingPrReviewComments(commentRepoRoot, resolved.target);
+  if (fetched?.error) {
+    ctx.ui.notify(fetched.error, "error");
+    return;
+  }
+  const built = fetched === undefined ? peeked : buildPrReviewPayload({
+    reportText,
+    headSha: commentHeadSha,
+    target: resolved.target,
+    existingComments: fetched.comments ?? [],
+  });
+  if (built.kind === "unparsable") {
+    ctx.ui.notify(built.error, "warning");
+    return;
+  }
+  if (built.kind === "empty") {
+    ctx.ui.notify(
+      `No new inline comments to post to PR #${commentPrNumber} (${built.skippedDuplicates} duplicate, ${built.skippedUnlocated} without file/line).`,
+      "info",
+    );
+    return;
+  }
+  if (built.kind === "clean" && completedState.mode !== "full") {
+    ctx.ui.notify(
+      `Skipped posting clean summary to PR #${commentPrNumber}: a clean verdict requires a full review, not a selected-lens run.`,
+      "info",
+    );
+    return;
+  }
+  if (built.kind === "clean") {
+    const cleanCheck = await hasExistingCleanPrComment(commentRepoRoot, resolved.target);
+    if (cleanCheck.error) {
+      ctx.ui.notify(cleanCheck.error, "error");
+      return;
+    }
+    if (cleanCheck.duplicate === true) {
+      ctx.ui.notify(`Clean review summary already posted to PR #${commentPrNumber}; skipped duplicate.`, "info");
+      return;
+    }
+  }
+  const skippedNote = built.kind === "review" && (built.skippedDuplicates > 0 || built.skippedUnlocated > 0)
+    ? ` Skipped ${built.skippedDuplicates} duplicate and ${built.skippedUnlocated} without file/line will not be posted.`
+    : "";
+  const summary = built.kind === "clean"
+    ? `Post clean review summary comment to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?`
+    : `Post ${built.payload.comments.length} inline ${built.payload.comments.length === 1 ? "comment" : "comments"} to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?${skippedNote}`;
+  const confirmed = !ctx.hasUI || await ctx.ui.confirm("Post GitHub PR comments", summary);
+  if (!confirmed) {
+    ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}.`, "info");
+    return;
+  }
+  if (!await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
+    return;
+  }
+  let postExistingComments = fetched?.comments;
+  if (built.kind === "clean") {
+    const recheck = await hasExistingCleanPrComment(commentRepoRoot, resolved.target);
+    if (recheck.error) {
+      ctx.ui.notify(recheck.error, "error");
+      return;
+    }
+    if (recheck.duplicate === true) {
+      ctx.ui.notify(`Clean review summary already posted to PR #${commentPrNumber}; skipped duplicate.`, "info");
+      return;
+    }
+  } else if (ctx.hasUI) {
+    const refetched = await fetchExistingPrReviewComments(commentRepoRoot, resolved.target);
+    if (refetched.error) {
+      ctx.ui.notify(refetched.error, "error");
+      return;
+    }
+    postExistingComments = [...(fetched?.comments ?? []), ...(refetched.comments ?? [])];
+  }
+  const posted = await postPrReviewComments({
+    repoRoot: commentRepoRoot,
+    target: resolved.target,
+    headSha: commentHeadSha,
+    reportText,
+    existingComments: postExistingComments,
+    skipCleanDuplicateCheck: true,
+  });
+  const level = !posted.ok ? "error" : posted.kind === "review" && posted.partial ? "warning" : "info";
+  ctx.ui.notify(posted.ok ? posted.message : posted.error, level);
+}
+
 export default function codeReviewExtension(pi: ExtensionAPI) {
   const lifecycle = createReviewLifecycleState();
 
@@ -188,8 +344,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         ? "Nitpicks are enabled for this review (--nits): a precise, local style preference may appear as `nitpick (non-blocking)` under Findings."
         : "Nitpicks are disabled for this review: do not emit any `nitpick (non-blocking)` comment. If a style preference is unusually useful, precise, and local, report it as `suggestion (non-blocking)` instead, or drop it.")
       .replaceAll("$DEEP_MODE_DIRECTIVE", lifecycle.reviewDeepEnabled
-        ? "Deep mode is enabled for this review (--deep): for each candidate finding, run a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it."
-        : "Deep mode is disabled for this review: run a bounded history lookup only when a candidate finding's origin in the committed diff is genuinely ambiguous.")
+        ? "Deep mode is enabled for this review (--deep): in the main session, for each candidate finding, run a bounded history lookup such as `git log main..HEAD --oneline -S'<term>' -- <path>` to confirm the issue was introduced by the committed diff before reporting it."
+        : "Deep mode is disabled for this review: run a bounded history lookup in the main session only when a candidate finding's origin in the committed diff is genuinely ambiguous.")
       .replaceAll("$REVIEWER_MODE_DIRECTIVE", lifecycle.reviewReviewerEnabled ? REVIEWER_MODE_ON : REVIEWER_MODE_OFF);
   };
 
@@ -586,6 +742,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     promptSnippet: "Update or list the active code-review checklist (list, start, complete, skip, block)",
     parameters: REVIEW_TODO_PARAMS,
     executionMode: "sequential",
+    renderShell: "self",
+    renderCall: renderReviewTodoCall,
+    renderResult: renderReviewTodoResult,
     async execute(_toolCallId, params: ReviewTodoParams, _signal, _onUpdate, ctx) {
       const state = lifecycle.reviewTodoState;
       if (!state || !state.active) {
@@ -983,6 +1142,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       }
       lifecycle.reviewAgentEndFailed = false;
       lifecycle.reviewTurnActive = false;
+      lifecycle.reviewCommentPrNumber = undefined;
       finishReviewAfterTerminalFailure(ctx);
       return;
     }
@@ -1020,6 +1180,8 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     // and a warning note. They must not turn a cleanly stopped parent turn
     // into a global terminal error.
     const finished = finishReviewTodo(ctx);
+    const commentPrNumber = lifecycle.reviewCommentPrNumber;
+    lifecycle.reviewCommentPrNumber = undefined;
     if (!finished && lastAssistantMessage.role === "assistant") {
       lastAssistantMessage.stopReason = "error";
       lastAssistantMessage.errorMessage = "Review checklist persistence failed; review completion was not recorded.";
@@ -1033,6 +1195,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       const completedState = lifecycle.reviewTodoState;
       const skipAutoFix = lifecycle.reviewNoAutoFix;
       lifecycle.reviewNoAutoFix = false;
+      if (commentPrNumber !== undefined && completedState) {
+        await maybePostPrReviewComments(ctx, commentPrNumber, completedState, assistantMessageText(lastAssistantMessage));
+      }
       // Snapshot at settlement entry: review-settled turns run the forced
       // loop auto-fix, fix-settled turns (reviewTurnActive false) re-review.
       const isLoopAutoFix = loopAtEntry?.phase === "review";
@@ -1109,7 +1274,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(parsed.message, "warning");
           return;
         }
-        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, mode, agents } = parsed;
+        const { fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, commentReview, mode, agents } = parsed;
         if (!ctx.isIdle()) {
           ctx.ui.notify("Agent is busy. Wait until it is idle before starting a code review.", "warning");
           return;
@@ -1159,6 +1324,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         lifecycle.reviewDeepEnabled = deepReview;
         lifecycle.reviewReviewerEnabled = reviewerReview;
         lifecycle.reviewNoAutoFix = fixReview ? false : noAutoFix;
+        lifecycle.reviewCommentPrNumber = undefined;
         // Clear any prior loop at command entry; a valid --loop arms only
         // once preparation succeeds so doomed runs stay quiet and disarmed.
         disarmReviewLoop(lifecycle);
@@ -1292,6 +1458,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
           ctx.ui.notify(warning, "warning");
         }
 
+        lifecycle.reviewCommentPrNumber = commentReview ? prNumber : undefined;
         startAndDispatchReview(ctx, preparedReview, { startErrorLabel: "start code review" });
       },
     });
