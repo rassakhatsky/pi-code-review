@@ -376,36 +376,6 @@ export function invalidateReviewTodoState(state: ReviewTodoState, now = Date.now
   return finalizeReviewTodoState(state, now, "incomplete");
 }
 
-/**
- * Treat a cleanly finished review turn as completion of the extension-provided
- * setup work the model did not explicitly update. Only scope is implicit:
- * the extension already froze the scope, so re-marking it is safe. Diff and
- * guidance stay explicit: the model must show it inspected the committed
- * diff and read AGENTS.md, otherwise the terminal state reports incomplete
- * coverage. Reviewer, validate, checks, and report rows are never
- * auto-completed: a lens the model did not explicitly finish stays pending so
- * the terminal state reports incomplete coverage.
- * Preserve blocked and skipped rows as before.
- */
-export function completeSuccessfulReviewTodoState(state: ReviewTodoState, now = Date.now()): ReviewTodoState {
-  // shortcut: scope alone auto-completes, upgrade to full explicit setup when reviewers must prove every step.
-  const IMPLICIT_SETUP_IDS = new Set(["scope"]);
-  const hasUnresolvedImplicitRows = state.items.some((item) =>
-    IMPLICIT_SETUP_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress"),
-  );
-  if (!hasUnresolvedImplicitRows) return state;
-
-  return {
-    ...state,
-    items: state.items.map((item) =>
-      IMPLICIT_SETUP_IDS.has(item.id) && (item.status === "pending" || item.status === "in_progress")
-        ? { ...item, status: "completed" as const }
-        : { ...item },
-    ),
-    updatedAt: now,
-  };
-}
-
 export function applyReviewTodoAction(
   state: ReviewTodoState,
   params: ReviewTodoParams,

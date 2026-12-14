@@ -4,7 +4,6 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
   applyAutoSkippedReviewLenses,
   applyReviewTodoAction,
-  completeSuccessfulReviewTodoState,
   correctPublishedReportTodoCount,
   createReviewTodoState,
   finalizeReviewTodoState,
@@ -392,7 +391,7 @@ describe("review todo persistence", () => {
     expect(result.kind === "restored" && result.state.items.find((item) => item.id === "report")?.status).toBe("pending");
   });
 
-  test("completes only the frozen scope row after a successful review", () => {
+  test("requires explicit completion for all setup and review rows on finalize", () => {
     const state = createReviewTodoState("full", undefined, scope, 123);
     const partiallyBlocked = {
       ...state,
@@ -403,24 +402,19 @@ describe("review todo persistence", () => {
           : item),
     };
 
-    const completed = completeSuccessfulReviewTodoState(partiallyBlocked, 456);
+    const finalized = finalizeReviewTodoState(partiallyBlocked, 456);
 
-    expect(completed.updatedAt).toBe(456);
-    expect(completed.items.find((item) => item.id === "code-reviewer")).toMatchObject({
+    expect(finalized.updatedAt).toBe(456);
+    expect(finalized.outcome).toBe("incomplete");
+    expect(finalized.items.find((item) => item.id === "code-reviewer")).toMatchObject({
       status: "blocked",
       detail: "reviewer unavailable",
     });
-    expect(completed.items.find((item) => item.id === "checks")?.status).toBe("skipped");
-    expect(completed.items.find((item) => item.id === "scope")?.status).toBe("completed");
-    // Diff and guidance stay explicit: the model must show it inspected the
-    // committed diff and read AGENTS.md, otherwise the terminal state reports
-    // incomplete coverage. Reviewer, validate, and report rows stay pending so
-    // the terminal state reports incomplete coverage for lenses the model
-    // never finished.
-    for (const id of ["diff", "guidance", "agents-compliance-reviewer", "code-simplifier", "comment-analyzer", "pr-test-analyzer", "silent-failure-hunter", "type-design-analyzer", "scale-lean-reviewer", "validate", "report"]) {
-      expect(completed.items.find((item) => item.id === id)?.status).toBe("pending");
+    expect(finalized.items.find((item) => item.id === "checks")?.status).toBe("skipped");
+    for (const id of ["scope", "diff", "guidance", "agents-compliance-reviewer", "code-simplifier", "comment-analyzer", "pr-test-analyzer", "silent-failure-hunter", "type-design-analyzer", "scale-lean-reviewer", "validate", "report"]) {
+      expect(finalized.items.find((item) => item.id === id)?.status).toBe("pending");
     }
-    expect(completed.items.filter((item) => item.status === "completed")).toHaveLength(1);
+    expect(finalized.items.filter((item) => item.status === "completed")).toHaveLength(0);
   });
 
   test("records a late failure on an already finalized checklist", () => {

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, test } from "bun:test";
@@ -19,7 +19,7 @@ import {
   reviewSubagentArtifactViolation,
   type ReviewDiffScope,
 } from "../internal/review-git-scope-guard.ts";
-import { setReviewDiffCachePage, setReviewDiffRawEntry } from "../internal/review-diff-cache.ts";
+import { paginateReviewDiffRawEntry, REVIEW_DIFF_RETURN_MAX_CHARS, setReviewDiffCachePage, setReviewDiffRawEntry } from "../internal/review-diff-cache.ts";
 
 const DYNAMIC_EXECUTABLE_REASON = "Blocked unresolved shell executable";
 const OPAQUE_SHELL_REASON = "Blocked opaque shell wrapper or command substitution";
@@ -504,6 +504,28 @@ describe("review Git scope guard", () => {
     const stats = reviewDiffCacheStats();
     expect(stats.rawEntries).toBe(1);
     expect(stats.rawChars).toBe(5);
+  });
+
+  test("spills oversize raw diffs to disk and paginates without holding them in memory", () => {
+    clearReviewDiffCache();
+    const oversize = "a".repeat(REVIEW_DIFF_RETURN_MAX_CHARS) + "b".repeat(12);
+    const entry = setReviewDiffRawEntry("oversize-key", oversize, 100);
+    expect(entry.kind).toBe("disk");
+    if (entry.kind !== "disk") throw new Error("expected disk-backed entry");
+    expect(existsSync(entry.filePath)).toBe(true);
+    expect(reviewDiffCacheStats().rawChars).toBe(0);
+
+    const head = paginateReviewDiffRawEntry(entry, 0, "(empty)");
+    expect(head.truncated).toBe(true);
+    expect(head.nextOffset).toBe(REVIEW_DIFF_RETURN_MAX_CHARS);
+    expect(head.totalChars).toBe(oversize.length);
+
+    const tail = paginateReviewDiffRawEntry(entry, head.nextOffset!, "(empty)");
+    expect(tail.truncated).toBe(false);
+    expect(tail.text).toContain("bbbbbbbbbbbb");
+
+    clearReviewDiffCache();
+    expect(existsSync(entry.filePath)).toBe(false);
   });
 
   test("bounds review_diff cache by entries and total bytes", async () => {
