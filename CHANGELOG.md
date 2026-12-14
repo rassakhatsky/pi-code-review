@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Remove the 50-file branch cap so large PRs are never refused: all changed files remain in scope, diffs exceeding the inline limit are streamed directly to a temporary diff file (cleaned up on review end) for `read`/`grep` access alongside `review_diff`, and the prompt's inline file list and diff stat are bounded to keep context usage predictable.
+
 - Make reviewer and validator subagents strictly static/read-only (removing `bash` from their generated tool allowlist) and centralize project verification checks (typecheck, lint, targeted tests) and bounded `git log main..HEAD` lookups in the main orchestrator's `checks` and validation steps.
 - Hide routine `review_todo` tool calls in the TUI when collapsed (`renderShell: "self"`, 0 lines) while still showing errors and blocked diagnostics inline and the full checklist on `ctrl+o` expand; checklist tracking and LLM tool output are unchanged.
 - Add opt-in `--comment` flag (used with `--pr <n>`) to post validated review findings as inline GitHub PR review comments with full-SHA blob permalinks, committable `suggestion` blocks, duplicate suppression, and interactive pre-post confirmation (auto-confirmed without a UI), plus a clean-review summary comment on full runs when no issues are found.

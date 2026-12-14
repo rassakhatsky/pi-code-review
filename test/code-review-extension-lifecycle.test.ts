@@ -1542,7 +1542,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.activeTools()).toEqual(["bash"]);
   });
 
-  test("uses review_diff for large committed diffs", async () => {
+  test("streams large committed diffs to a temp file alongside review_diff and cleans it up", async () => {
     const { repoRoot } = createReviewRepository();
     writeFileSync(join(repoRoot, "large.txt"), "large line\n".repeat(13_000));
     runGit(repoRoot, "add", "large.txt");
@@ -1552,8 +1552,14 @@ describe("code review extension foreground lifecycle", () => {
     const context = createReviewContext(repoRoot, harness);
     const prompt = await startReviewTurn(harness, "code-review", "", context);
 
-    expect(prompt).toContain("Diff delivery: per-file via review_diff");
+    expect(prompt).toContain("Diff delivery: temp file ");
+    expect(prompt).toContain("+ per-file via review_diff");
     expect(prompt).toContain("The diff is intentionally not inlined");
+
+    const diffFileMatch = prompt.match(/Diff delivery: temp file ([^\s]+) \(read\/grep\)/);
+    expect(diffFileMatch?.[1]).toBeDefined();
+    const diffFilePath = diffFileMatch![1]!;
+    expect(existsSync(diffFilePath)).toBe(true);
 
     const reviewDiff = harness.tools.get("review_diff");
     if (!reviewDiff) throw new Error("review_diff was not registered.");
@@ -1567,6 +1573,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(result.content[0]?.text).toContain("+B scope");
 
     await finishReviewTurn(harness, context);
+    expect(existsSync(diffFilePath)).toBe(false);
   });
 
   test("ignores unrelated agent_end events until the review prompt is acknowledged", async () => {
@@ -3078,10 +3085,10 @@ describe("code review extension foreground lifecycle", () => {
     await finishReviewTurn(harness, context);
   });
 
-  test("refuses a branch with more files than the review scope covers", async () => {
+  test("reviews a branch with more than 50 changed files without refusing", async () => {
     const { repoRoot } = createReviewRepository();
     runGit(repoRoot, "switch", "review-b");
-    for (let index = 0; index < 50; index += 1) {
+    for (let index = 0; index < 55; index += 1) {
       writeFileSync(join(repoRoot, `bulk-${index}.txt`), `bulk ${index}\n`);
     }
     runGit(repoRoot, "add", ".");
@@ -3089,15 +3096,15 @@ describe("code review extension foreground lifecycle", () => {
 
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
-    const command = reviewCommand(harness);
 
-    await command.handler("", context);
-    expect(harness.sentMessages).toHaveLength(0);
-    expect(harness.appendedStates).toHaveLength(0);
-    expect(harness.notifications.at(-1)?.message).toContain("no reviewer coverage");
+    const prompt = await startReviewTurn(harness, "code-review", "", context);
+    expect(prompt).toContain("Review mode: full.");
+    expect(harness.appendedStates.at(-1)?.scope?.changedFiles).toHaveLength(56);
+
+    await finishReviewTurn(harness, context);
   });
 
-  test("refuses a large branch whose tail files would have no reviewer coverage", async () => {
+  test("reviews a large branch (>50 files and >120KB diff) via temp diff file without refusing", async () => {
     const { repoRoot } = createReviewRepository();
     runGit(repoRoot, "switch", "review-b");
     for (let index = 0; index < 55; index += 1) {
@@ -3108,18 +3115,19 @@ describe("code review extension foreground lifecycle", () => {
 
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
     const context = createReviewContext(repoRoot, harness);
-    const command = reviewCommand(harness);
 
-    await command.handler("", context);
-    expect(harness.sentMessages).toHaveLength(0);
-    expect(harness.appendedStates).toHaveLength(0);
-    expect(harness.notifications.at(-1)?.message).toContain("no reviewer coverage");
+    const prompt = await startReviewTurn(harness, "code-review", "", context);
+    expect(prompt).toContain("Diff delivery: temp file ");
+    expect(harness.appendedStates.at(-1)?.scope?.changedFiles).toHaveLength(56);
+    const diffFileMatch = prompt.match(/Diff delivery: temp file ([^\s]+) \(read\/grep\)/);
+    expect(diffFileMatch?.[1]).toBeDefined();
+    expect(existsSync(diffFileMatch![1]!)).toBe(true);
+
+    await finishReviewTurn(harness, context);
+    expect(existsSync(diffFileMatch![1]!)).toBe(false);
   });
 
-  test("a single-lens review proceeds on the first files past the full-mode cap", async () => {
-    // The 50-file refusal is a full-mode coverage rule; a single lens is
-    // already explicitly partial, so it reviews the first files with a
-    // coverage notice instead of refusing.
+  test("a single-lens review keeps all files in scope on a >50-file branch", async () => {
     const { repoRoot } = createReviewRepository();
     runGit(repoRoot, "switch", "review-b");
     for (let index = 0; index < 55; index += 1) {
@@ -3133,8 +3141,7 @@ describe("code review extension foreground lifecycle", () => {
 
     const prompt = await startReviewTurn(harness, "code-review", "--only code-reviewer", context, false);
     expect(prompt).toContain("Selected lenses:");
-    expect(prompt).toContain("only the first 50 are in scope for this selected-lens review");
-    expect(harness.appendedStates.at(-1)?.scope?.changedFiles).toHaveLength(50);
+    expect(harness.appendedStates.at(-1)?.scope?.changedFiles).toHaveLength(56);
 
     await finishReviewTurn(harness, context);
   });

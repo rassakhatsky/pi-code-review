@@ -21,6 +21,7 @@ import type { ReviewTodoScope } from "./review-todos.js";
 
 export type ReviewDiffScope = Omit<ReviewTodoScope, "repoRoot"> & {
   readonly repoRoot: string;
+  readonly diffFilePath?: string;
 };
 // Older generated scope bridges did not retain the repository root.
 // The guard still accepts them and falls back to ctx.cwd (see execute).
