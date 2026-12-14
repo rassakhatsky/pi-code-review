@@ -69,6 +69,47 @@ export function isThinkingLevelsDegraded(model?: ReviewModelLike): boolean {
   return !!model && model.reasoning && REVIEW_THINKING_LEVELS.every((level) => model.thinkingLevelMap?.[level] === null);
 }
 
+function sanitizeReviewModelCandidate(candidate: unknown): { model: ReviewModelLike; sanitized: boolean } | undefined {
+  const model = candidate as Partial<ReviewModelLike> | null | undefined;
+  if (!model || typeof model.id !== "string" || typeof model.provider !== "string" || typeof model.reasoning !== "boolean") {
+    return undefined;
+  }
+  let entry: ReviewModelLike = {
+    id: model.id,
+    provider: model.provider,
+    reasoning: model.reasoning,
+    ...(model.thinkingLevelMap !== undefined ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
+  };
+  let sanitized = false;
+  const map = model.thinkingLevelMap;
+  if (map !== undefined) {
+    if (typeof map !== "object" || map === null || Array.isArray(map)) {
+      entry = { ...entry, thinkingLevelMap: undefined };
+      sanitized = true;
+    } else {
+      const clean: Partial<Record<ReviewThinkingLevel, string | null>> = {};
+      let dirty = false;
+      for (const [key, value] of Object.entries(map)) {
+        if (!(REVIEW_THINKING_LEVELS as readonly string[]).includes(key)) {
+          dirty = true;
+          continue;
+        }
+        if (typeof value === "string" || value === null) {
+          (clean as Record<string, string | null>)[key] = value;
+        } else {
+          dirty = true;
+          (clean as Record<string, string | null>)[key] = null;
+        }
+      }
+      if (dirty) {
+        entry = { ...entry, thinkingLevelMap: clean };
+        sanitized = true;
+      }
+    }
+  }
+  return { model: entry, sanitized };
+}
+
 // Same catalogue `/models` shows: scoped set when the session narrows it,
 // else every available model. Sorted for a stable prompt order. Pure: collects
 // load warnings for the caller to emit on the prompt path, so no-op runs stay silent.
@@ -91,47 +132,13 @@ function listReviewModelOptions(ctx: ExtensionContext): { ids: string[]; byId: M
       }
     })();
   for (const candidate of models) {
-    // Narrow unknown catalogue input before trusting its shape.
-    const model = candidate as Partial<ReviewModelLike> | null | undefined;
-    if (!model || typeof model.id !== "string" || typeof model.provider !== "string" || typeof model.reasoning !== "boolean") {
+    const cleaned = sanitizeReviewModelCandidate(candidate);
+    if (!cleaned) {
       skipped += 1;
       continue;
     }
-    // Validated above: rebuild as full shape so later spreads stay typed.
-    // Sanitize optional map so malformed upstream data cannot skew thinking levels; drop the map, not the model.
-    // Malformed values fail closed as unsupported so a numeric/boolean map entry never counts as supported.
-    let entry: ReviewModelLike = {
-      id: model.id,
-      provider: model.provider,
-      reasoning: model.reasoning,
-      ...(model.thinkingLevelMap !== undefined ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
-    };
-    const map = model.thinkingLevelMap;
-    if (map !== undefined) {
-      if (typeof map !== "object" || map === null || Array.isArray(map)) {
-        entry = { ...entry, thinkingLevelMap: undefined };
-        sanitized += 1;
-      } else {
-        const clean: Partial<Record<ReviewThinkingLevel, string | null>> = {};
-        let dirty = false;
-        for (const [key, value] of Object.entries(map)) {
-          if (!(REVIEW_THINKING_LEVELS as readonly string[]).includes(key)) {
-            dirty = true;
-            continue;
-          }
-          if (typeof value === "string" || value === null) {
-            (clean as Record<string, string | null>)[key] = value;
-          } else {
-            dirty = true;
-            (clean as Record<string, string | null>)[key] = null;
-          }
-        }
-        if (dirty) {
-          entry = { ...entry, thinkingLevelMap: clean };
-          sanitized += 1;
-        }
-      }
-    }
+    if (cleaned.sanitized) sanitized += 1;
+    const entry = cleaned.model;
     const label = reviewModelLabel(entry);
     if (!byId.has(label) && !byId.has(entry.id)) byId.set(label, entry);
   }
@@ -186,9 +193,14 @@ function validateFreshReviewModel(
 function promptLevelsForValidated(
   validated: Exclude<FreshReviewModel, { kind: "invalid" }>,
   currentThinking: string | undefined,
+  sessionModel?: ReviewModelLike,
 ): readonly ReviewThinkingLevel[] {
-  if (validated.kind === "inherit" && normalizeReviewThinking(currentThinking) === "off") return ["off"];
-  return thinkingLevelsForModel(validated.kind === "valid" ? validated.model : undefined);
+  if (validated.kind === "inherit") {
+    if (sessionModel) return thinkingLevelsForModel(sessionModel);
+    if (normalizeReviewThinking(currentThinking) === "off") return ["off"];
+    return thinkingLevelsForModel(undefined);
+  }
+  return thinkingLevelsForModel(validated.model);
 }
 
 function warnIfDegraded(ctx: ExtensionContext, model: string, resolvedModel: ReviewModelLike | undefined): void {
@@ -467,22 +479,20 @@ export async function ensureReviewModelSetup(
       }
     }
   }
-  // Heal inherit plus explicit non-off thinking when the session is off:
-  // inherit uses the session model, so a saved high/low may resolve to an
-  // unsupported pair if the session model is plain (off-only). Setup only
-  // knows the session thinking here, not the session model, so re-prompt
-  // conservatively. Follow and explicit off stay safe and never re-prompt.
-  // Only files we own are healed: tracked or uncertain copies stay silent
-  // (their pins resolve as ignored with a separate warning while their
-  // thinking still applies), so a committed file is never rewritten here.
-  if (existing && ctx.hasUI && normalizeReviewThinking(currentThinking) === "off") {
+  const sessionModel = sanitizeReviewModelCandidate(ctx.model)?.model;
+  // Heal inherit plus explicit thinking that the session model cannot support
+  // (or conservatively heal non-off when the session is off and ctx.model is
+  // unavailable). Follow and explicit off stay safe and never re-prompt.
+  // Only files we own are healed: tracked or uncertain copies stay silent.
+  if (existing && ctx.hasUI && (sessionModel !== undefined || normalizeReviewThinking(currentThinking) === "off")) {
+    const supportedForInherit: readonly ReviewThinkingLevel[] = sessionModel ? thinkingLevelsForModel(sessionModel) : ["off"];
     const inheritUnsupported = tiers.filter((tier) => {
       if (reviewTierCoveredByEnv(env, tier) || missing.includes(tier)) return false;
       if (!trustedModel) return false;
       const savedModel = existing[tier]?.model?.trim() ?? "";
       if (savedModel && savedModel !== REVIEW_MODEL_INHERIT_ID) return false;
       const savedThinking = existing[tier]?.thinking;
-      return !!savedThinking && savedThinking !== "off" && !invalidSet.has(tier);
+      return !!savedThinking && savedThinking !== "off" && !invalidSet.has(tier) && !supportedForInherit.includes(savedThinking);
     });
     if (inheritUnsupported.length > 0) {
       ctx.ui.notify(
@@ -516,15 +526,12 @@ export async function ensureReviewModelSetup(
     if (validated.kind === "invalid") return false;
     const resolvedModel = validated.kind === "valid" ? validated.model : undefined;
     warnIfDegraded(ctx, model, resolvedModel);
-    // shortcut: session model capability is unknown here, so inherit with
-    // session=off offers follow/off only; upgrade to inspect the session
-    // model's thinking levels once Pi exposes them on ExtensionContext.
-    const promptLevels = promptLevelsForValidated(validated, currentThinking);
+    const promptLevels = promptLevelsForValidated(validated, currentThinking, sessionModel);
     const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking, promptLevels);
     if (thinking === undefined) return false;
-    // Offered levels are advisory for inherit (the session model is unknown),
-    // so only a real pin is held to them.
-    if (thinking !== "follow" && validated.kind === "valid" && !promptLevels.includes(thinking)) {
+    // Offered levels are advisory when inherit has no known session model;
+    // real pins and known session models are held to their supported levels.
+    if (thinking !== "follow" && (validated.kind === "valid" || sessionModel !== undefined) && !promptLevels.includes(thinking)) {
       ctx.ui.notify(`Review thinking level "${thinking}" is not supported by the chosen model; setup made no changes for ${tier}.`, "warning");
       return false;
     }
@@ -545,11 +552,11 @@ export async function ensureReviewModelSetup(
       if (validated.kind === "invalid") return "no-change";
       const resolvedModel = validated.kind === "valid" ? validated.model : undefined;
       warnIfDegraded(ctx, model, resolvedModel);
-      const sharedLevels = promptLevelsForValidated(validated, currentThinking);
+      const sharedLevels = promptLevelsForValidated(validated, currentThinking, sessionModel);
       const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, sharedLevels);
       if (thinking === undefined) return "no-change";
-      // Mirrors askTier guard: inherit picks are advisory, pins are held.
-      if (thinking !== "follow" && validated.kind === "valid" && !sharedLevels.includes(thinking)) {
+      // Mirrors askTier guard: inherit without ctx.model is advisory; pins and known session models are held.
+      if (thinking !== "follow" && (validated.kind === "valid" || sessionModel !== undefined) && !sharedLevels.includes(thinking)) {
         ctx.ui.notify(`Review thinking level "${thinking}" is not supported by the chosen model; setup made no changes.`, "warning");
         return "no-change";
       }

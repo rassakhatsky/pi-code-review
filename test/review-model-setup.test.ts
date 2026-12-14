@@ -31,6 +31,7 @@ type Model = { id: string; provider: string; reasoning: boolean; thinkingLevelMa
 type CtxOptions = {
   models?: Model[] | (() => Model[]);
   scopedModels?: Array<{ model: unknown }>;
+  sessionModel?: Model;
   hasUI?: boolean;
   select: (title: string, options: string[]) => Promise<string | undefined>;
   confirm?: () => Promise<boolean>;
@@ -50,6 +51,7 @@ function makeCtx(options: CtxOptions): ExtensionContext {
     ctx.modelRegistry = { getAvailable: typeof options.models === "function" ? options.models : () => options.models };
   }
   if (options.scopedModels !== undefined) ctx.scopedModels = options.scopedModels;
+  if (options.sessionModel !== undefined) ctx.model = options.sessionModel;
   return ctx as unknown as ExtensionContext;
 }
 
@@ -1131,5 +1133,23 @@ describe("review model setup", () => {
         expect(existsSync(settingsPath(repoRoot))).toBe(false);
       });
     }
+  });
+
+  test("inherit inspects ctx.model thinking levels even when session is off", async () => {
+    await withRepo(async (repoRoot) => {
+      let thinkingOptions: string[] = [];
+      const ctx = makeCtx({
+        models: [],
+        sessionModel: { id: "reasoner", provider: "acme", reasoning: true, thinkingLevelMap: { low: "low", medium: "medium", high: null } },
+        select: async (title, options) => {
+          if (!title.includes("model")) thinkingOptions = options;
+          return title.includes("model") ? "inherit" : "medium";
+        },
+      });
+      expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], "off")).toBe("saved");
+      expect(thinkingOptions).toContain("medium");
+      expect(thinkingOptions).not.toContain("high");
+      expect(readSettings(repoRoot)).toEqual({ reviewer: { thinking: "medium" } });
+    });
   });
 });
