@@ -5,6 +5,9 @@
  * `registerReviewGitScopeGuard` bridge. No behavior change.
  */
 import { execFile } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 const REVIEW_GIT_TIMEOUT_MS = 120_000;
@@ -47,14 +50,87 @@ let reviewDiffCacheChars = 0;
 // without a later truncated:false page are partial coverage, not full review.
 const reviewDiffCoverage = new Map<string, { complete: boolean; totalChars: number; nextExpected?: number }>();
 
+export type ReviewDiffRawEntry =
+  | { kind: "memory"; text: string; chars: string[] }
+  | { kind: "disk"; filePath: string; totalChars: number; totalBytes: number };
+
 // Raw per-file diffs keyed without offset so paginated tail fetches reuse
-// one `git diff` instead of re-running it per page. The cached code-point
-// array keeps sequential page fetches O(N + P) instead of O(P x N).
-// Pages stay in `reviewDiffCache` for sharing across the 7-lens fanout.
-const reviewDiffRawCache = new Map<string, { text: string; chars: string[] }>();
+// one `git diff` instead of re-running it per page. Modest diffs keep a
+// cached code-point array in memory; oversize diffs spill to a temp file
+// on disk so a single huge diff never bloats memory.
+const reviewDiffRawCache = new Map<string, ReviewDiffRawEntry>();
 let reviewDiffRawChars = 0;
+let reviewDiffSpillDir: string | undefined;
+let reviewDiffSpillSeq = 0;
 // In-flight raw diffs so 7 parallel lenses share one `git diff` on a cold cache.
-const reviewDiffRawInflight = new Map<string, Promise<{ text: string; chars: string[] }>>();
+const reviewDiffRawInflight = new Map<string, Promise<ReviewDiffRawEntry>>();
+
+function cleanupRawEntry(entry: ReviewDiffRawEntry | undefined): void {
+  if (!entry) return;
+  if (entry.kind === "memory") {
+    reviewDiffRawChars -= entry.chars.length;
+  } else {
+    try {
+      rmSync(entry.filePath, { force: true });
+    } catch {
+      // Best-effort cleanup of temp spill file.
+    }
+  }
+}
+
+function spillReviewDiffToDisk(text: string): ReviewDiffRawEntry {
+  if (!reviewDiffSpillDir) {
+    reviewDiffSpillDir = mkdtempSync(join(tmpdir(), "pi-review-diff-cache-"));
+  }
+  const filePath = join(reviewDiffSpillDir, `diff-${++reviewDiffSpillSeq}.patch`);
+  writeFileSync(filePath, text, "utf8");
+  let totalChars = 0;
+  for (const _ of text) totalChars += 1;
+  return {
+    kind: "disk",
+    filePath,
+    totalChars,
+    totalBytes: Buffer.byteLength(text, "utf8"),
+  };
+}
+
+export function paginateReviewDiffRawEntry(
+  entry: ReviewDiffRawEntry,
+  offset: number,
+  emptyFallback: string,
+): { text: string; truncated: boolean; nextOffset?: number; totalChars: number } {
+  if (entry.kind === "memory") {
+    const pageSource = entry.text || emptyFallback;
+    return paginateReviewDiffText(pageSource, offset, entry.text ? entry.chars : undefined);
+  }
+  const totalChars = entry.totalChars;
+  if (offset !== 0 && offset >= totalChars) {
+    throw new Error(`Invalid review_diff offset: out of range (total ${totalChars})`);
+  }
+  if (totalChars === 0) {
+    return paginateReviewDiffText(emptyFallback, offset);
+  }
+  const start = Math.max(0, offset);
+  const raw = readFileSync(entry.filePath, "utf8");
+  const end = Math.min(totalChars, start + REVIEW_DIFF_RETURN_MAX_CHARS);
+  let idx = 0;
+  let page = "";
+  for (const ch of raw) {
+    if (idx >= start && idx < end) page += ch;
+    idx += 1;
+    if (idx >= end) break;
+  }
+  const prefix = start > 0 ? `…continued from char ${start} of ${totalChars} — ` : "";
+  if (end >= totalChars) {
+    return { text: `${prefix}${page}`, truncated: false, totalChars };
+  }
+  return {
+    text: `${prefix}${page}\n…truncated, ${entry.totalBytes} bytes total — partial coverage: fetch next page with offset ${end}`,
+    truncated: true,
+    nextOffset: end,
+    totalChars,
+  };
+}
 
 export function clearReviewDiffCache(): void {
   reviewDiffCache.clear();
@@ -63,6 +139,14 @@ export function clearReviewDiffCache(): void {
   reviewDiffRawChars = 0;
   reviewDiffRawInflight.clear();
   reviewDiffCoverage.clear();
+  if (reviewDiffSpillDir) {
+    try {
+      rmSync(reviewDiffSpillDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of temp spill directory.
+    }
+    reviewDiffSpillDir = undefined;
+  }
 }
 
 export function clearReviewDiffCoverage(): void {
@@ -202,7 +286,7 @@ export function getReviewDiffRawInflight(rawKey: string) {
   return reviewDiffRawInflight.get(rawKey);
 }
 
-export function setReviewDiffRawInflight(rawKey: string, inflight: Promise<{ text: string; chars: string[] }>): void {
+export function setReviewDiffRawInflight(rawKey: string, inflight: Promise<ReviewDiffRawEntry>): void {
   reviewDiffRawInflight.set(rawKey, inflight);
 }
 
@@ -210,20 +294,35 @@ export function deleteReviewDiffRawInflight(rawKey: string): void {
   reviewDiffRawInflight.delete(rawKey);
 }
 
-export function setReviewDiffRawEntry(rawKey: string, text: string): { text: string; chars: string[] } {
-  const entry = { text, chars: Array.from(text) };
+export function setReviewDiffRawEntry(
+  rawKey: string,
+  text: string,
+  maxMemoryChars = REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS,
+): ReviewDiffRawEntry {
   const prev = reviewDiffRawCache.get(rawKey);
-  if (prev !== undefined) reviewDiffRawChars -= prev.chars.length;
+  cleanupRawEntry(prev);
   reviewDiffRawCache.delete(rawKey);
+
+  let entry: ReviewDiffRawEntry;
+  if (text.length > maxMemoryChars) {
+    entry = spillReviewDiffToDisk(text);
+  } else {
+    const chars = Array.from(text);
+    if (chars.length > maxMemoryChars) {
+      entry = spillReviewDiffToDisk(text);
+    } else {
+      entry = { kind: "memory", text, chars };
+      reviewDiffRawChars += chars.length;
+    }
+  }
   reviewDiffRawCache.set(rawKey, entry);
-  reviewDiffRawChars += entry.chars.length;
-  // shortcut: keeps one oversize entry above REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS so tail pages reuse one git diff; upgrade to streaming or disk-backed diff pagination if single diffs cause memory pressure.
-  while (reviewDiffRawCache.size > 1 && (reviewDiffRawCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffRawChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS)) {
+
+  while (reviewDiffRawCache.size > REVIEW_DIFF_CACHE_MAX_ENTRIES || reviewDiffRawChars > REVIEW_DIFF_CACHE_MAX_TOTAL_CHARS) {
     const oldest = reviewDiffRawCache.keys().next();
     if (oldest.done) break;
     const oldestRaw = reviewDiffRawCache.get(oldest.value);
     reviewDiffRawCache.delete(oldest.value);
-    if (oldestRaw !== undefined) reviewDiffRawChars -= oldestRaw.chars.length;
+    cleanupRawEntry(oldestRaw);
   }
   return entry;
 }

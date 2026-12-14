@@ -33,7 +33,7 @@ import {
   hasReviewDiffCachePage,
   markReviewDiffCoverage,
   normalizeReviewDiffPath,
-  paginateReviewDiffText,
+  paginateReviewDiffRawEntry,
   REVIEW_DIFF_RETURN_MAX_CHARS,
   REVIEW_DIFF_TRUNCATED_SIGNAL,
   reviewDiffCacheKey,
@@ -164,13 +164,11 @@ export function registerReviewGitScopeGuard(
           rawEntry = await inflight;
         }
       }
-      const diffRaw = rawEntry.text;
       // Cap the returned per-file text: one generation fans out to 7 lenses
       // that each fetch every file, so an uncapped bundle bloats prompts.
       // A truncated page is partial coverage until the tail page is fetched
       // in sequence from offset 0.
-      const pageSource = diffRaw || `(No committed diff for ${scopedPath}.)`;
-      const page = paginateReviewDiffText(pageSource, offset, diffRaw ? rawEntry.chars : undefined);
+      const page = paginateReviewDiffRawEntry(rawEntry, offset, `(No committed diff for ${scopedPath}.)`);
       const { text, truncated } = page;
       markReviewDiffCoverage(scopedPath, truncated, page.totalChars, offset, page.nextOffset);
       setReviewDiffCachePage(cacheKey, { text, truncated, ...(page.nextOffset !== undefined ? { nextOffset: page.nextOffset } : {}), totalChars: page.totalChars });
