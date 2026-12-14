@@ -3352,7 +3352,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 1/14",
+      text: "review ! 0/14",
     });
     expect(harness.activeTools()).toEqual(["bash"]);
 
@@ -3361,7 +3361,7 @@ describe("code review extension foreground lifecycle", () => {
 
     expect(harness.statusUpdates.at(-1)).toEqual({
       key: REVIEW_TODO_STATUS_KEY,
-      text: "review ! 1/14",
+      text: "review ! 0/14",
     });
   });
 

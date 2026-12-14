@@ -8,7 +8,6 @@ import type { ReviewLifecycleState } from "./review-lifecycle-state.js";
 import { disarmReviewLoop } from "./review-lifecycle-state.js";
 import type { ReviewTodoPersistenceOptions } from "./review-persistence.js";
 import {
-  completeSuccessfulReviewTodoState,
   finalizeReviewTodoState,
   recordReviewTodoFailure,
   reviewFindingsCount,
@@ -166,9 +165,7 @@ export function createReviewFinalization(deps: ReviewFinalizationDeps) {
 
     if (!diagnostic) {
       const coverageDiagnostics = reviewCoverageDiagnostics();
-      const coverageOnly = coverageDiagnostics.length > 0;
       state = applyReviewCoverageFailures(state, coverageDiagnostics);
-      if (!coverageOnly) state = completeSuccessfulReviewTodoState(state);
       const reportItem = state.items.find((item) => item.id === "report");
       if (reportItem && reportItem.status !== "completed") {
         const reportDiagnostic = coverageDiagnostics.length > 0
