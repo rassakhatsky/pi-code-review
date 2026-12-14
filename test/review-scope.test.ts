@@ -10,7 +10,7 @@ import {
   REVIEW_FEEDBACK_EXCLUDE_PATTERN,
   REVIEW_SETTINGS_EXCLUDE_PATTERN,
 } from "../internal/review-git-exclude.ts";
-import { collectChangedFileList, collectCommittedDiff, formatIncrementalFiles, formatReviewDiffSize, resolveReviewScope, REVIEW_INLINE_DIFF_MAX_BUFFER, staleMainFailureReason } from "../internal/review-scope.ts";
+import { collectChangedFileList, collectCommittedDiff, formatIncrementalFiles, formatReviewDiffSize, resolveReviewScope, REVIEW_INLINE_DIFF_MAX_BUFFER, staleMainFailureReason, writeReviewDiffFile } from "../internal/review-scope.ts";
 
 function errorWith(props: Record<string, unknown>, message = "git failed"): Error {
   return Object.assign(new Error(message), props);
@@ -196,6 +196,26 @@ describe("review scope stale-main failure", () => {
       expect(scope.changedFilesTruncated).toBeUndefined();
       expect(scope.diffStat).toContain("55 files changed");
       expect(scope.committedDiff).toBeDefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("writeReviewDiffFile cleans up the temp file when git diff fails", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    const before = new Set(readdirSync(tmpdir()).filter((f) => f.startsWith("pi-code-review-diff-")));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      let error: unknown;
+      try {
+        await writeReviewDiffFile(root, "nonexistent-ref...HEAD", ["a.txt"], "");
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(Error);
+      const after = readdirSync(tmpdir()).filter((f) => f.startsWith("pi-code-review-diff-") && !before.has(f));
+      expect(after).toHaveLength(0);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

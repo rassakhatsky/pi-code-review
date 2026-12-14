@@ -95,4 +95,27 @@ describe("review prompt truncated stat", () => {
     expect(out).toContain("follow paginated pages until details.truncated is false");
     expect(out).toContain("offset/nextOffset");
   });
+
+  test("caps inline changed files and diff stat at 100 entries with a temp diff file pointer", () => {
+    const files = Array.from({ length: 105 }, (_, i) => `src/file-${i}.ts`);
+    const statLines = [
+      ...files.map((file) => ` ${file} | 2 +-`),
+      " 105 files changed, 105 insertions(+), 105 deletions(-)",
+    ];
+    const largeScope: ReviewScope = {
+      ...scope,
+      changedFiles: files,
+      diffStat: statLines.join("\n"),
+      committedDiff: undefined,
+      committedDiffBytes: 150_000,
+      diffFilePath: "/tmp/pi-code-review-diff-test.diff",
+    };
+    const out = formatReviewScope(largeScope, "0123456789abcdef");
+    expect(out).toContain("- src/file-0.ts");
+    expect(out).toContain("- src/file-99.ts");
+    expect(out).not.toContain("- src/file-100.ts");
+    expect(out).toContain("+5 more files; full list and diff in /tmp/pi-code-review-diff-test.diff");
+    expect(out).toContain("... (+5 more stat lines; full stat in /tmp/pi-code-review-diff-test.diff)");
+    expect(out).toContain("105 files changed, 105 insertions(+), 105 deletions(-)");
+  });
 });

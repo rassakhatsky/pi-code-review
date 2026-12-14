@@ -381,9 +381,10 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       throw new Error("Not a git repository; run /code-review inside a git working tree.");
     }
     let scope = await resolveReviewScope(repoRoot, prNumber, currentBranch);
-    if (!scope.branch) {
-      throw new Error("Cannot review a detached HEAD; check out a topic branch first.");
-    }
+    try {
+      if (!scope.branch) {
+        throw new Error("Cannot review a detached HEAD; check out a topic branch first.");
+      }
     if (scope.branch === "main") {
       throw new Error("Cannot review the local main branch; check out a topic branch first.");
     }
@@ -534,11 +535,15 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       pi.getThinkingLevel(),
       stagedRuntimeNames,
     );
-    return {
-      kind: "review",
-      message: buildReviewMessage(agentDir, details, scope, generation),
-      state,
-    };
+      return {
+        kind: "review",
+        message: buildReviewMessage(agentDir, details, scope, generation),
+        state,
+      };
+    } catch (error) {
+      removeReviewDiffFile(scope.diffFilePath);
+      throw error;
+    }
   };
 
   registerReviewGitScopeGuard(pi, () => lifecycle.reviewScopeGuardActive, () => lifecycle.activeReviewScope, () => lifecycle.reviewFixCommitBlockActive);

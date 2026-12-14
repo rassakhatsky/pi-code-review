@@ -184,7 +184,7 @@ export async function writeReviewDiffFile(
       const child = spawn(
         "git",
         ["diff", "--text", "--no-ext-diff", "--no-textconv", baseline],
-        { cwd, stdio: ["ignore", "pipe", "pipe"] },
+        { cwd, stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 },
       );
 
       let stderr = "";
@@ -195,11 +195,14 @@ export async function writeReviewDiffFile(
       child.stdout.pipe(out, { end: false });
 
       let childCode: number | null | undefined;
+      let childSignal: NodeJS.Signals | null = null;
       let stdoutEnded = false;
       const maybeFinish = () => {
         if (settled || childCode === undefined || !stdoutEnded) return;
-        if (childCode !== 0) {
-          fail(new Error(stderr.trim() || `git diff ${baseline} exited with code ${childCode}`));
+        if (childCode !== 0 || childSignal !== null) {
+          const reason = stderr.trim()
+            || (childSignal ? `git diff ${baseline} terminated by ${childSignal}` : `git diff ${baseline} exited with code ${childCode}`);
+          fail(new Error(reason));
           return;
         }
         out.end(() => {
@@ -213,8 +216,9 @@ export async function writeReviewDiffFile(
         stdoutEnded = true;
         maybeFinish();
       });
-      child.on("close", (code) => {
+      child.on("close", (code, signal) => {
         childCode = code;
+        childSignal = signal;
         maybeFinish();
       });
     });

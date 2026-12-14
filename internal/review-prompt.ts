@@ -39,15 +39,17 @@ export function formatReviewScope(scope: ReviewScope, token: string) {
         ? `(stat skipped: ${scope.changedFilesTruncated} files beyond first ${scope.changedFiles.length} out of scope)`
         : "(empty)";
     }
-    const sanitized = sanitizeDiffStatForPrompt(scope.diffStat);
-    const lines = sanitized.split("\n");
-    if (lines.length <= MAX_PROMPT_CHANGED_FILES + 2) return sanitized;
-    const summaryLine = lines[lines.length - 1];
-    return [
+    const lines = scope.diffStat.split("\n");
+    if (lines.length <= MAX_PROMPT_CHANGED_FILES + 2) {
+      return sanitizeDiffStatForPrompt(scope.diffStat);
+    }
+    const summaryLine = lines[lines.length - 1] ?? "";
+    const cappedStat = [
       ...lines.slice(0, MAX_PROMPT_CHANGED_FILES),
       `... (+${lines.length - MAX_PROMPT_CHANGED_FILES - 1} more stat lines${scope.diffFilePath ? `; full stat in ${scope.diffFilePath}` : ""})`,
       summaryLine,
     ].join("\n");
+    return sanitizeDiffStatForPrompt(cappedStat);
   })();
 
   return [
