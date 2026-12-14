@@ -920,7 +920,7 @@ describe("review model setup", () => {
         });
         expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined)).toBe("no-change");
         expect(existsSync(settingsPath(repoRoot))).toBe(false);
-        // shortcut: shared guard mirrors askTier; typo warns not-in-catalogue, bare id warns ambiguous.
+        // Shared guard mirrors askTier: typo warns not-in-catalogue, bare id warns ambiguous.
         expect(warnings.some((w) => w.includes("not in the model catalogue") || w.includes("ambiguous"))).toBe(true);
       });
     }
@@ -960,7 +960,7 @@ describe("review model setup", () => {
         select: async () => { prompts++; return "inherit"; },
         notify: (message) => { warnings.push(message); },
       });
-      // shortcut: single-match bare id resolves without re-prompt; no heal, no clobber.
+      // Single-match bare id resolves without re-prompt; no heal, no clobber.
       expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("no-change");
       expect(prompts).toBe(0);
       expect(warnings.some((w) => w.includes("unrecognized model") || w.includes("ambiguous"))).toBe(false);
@@ -1072,7 +1072,7 @@ describe("review model setup", () => {
       });
       await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], "off");
       expect(warnings.some((w) => w.includes("unsupported thinking level"))).toBe(true);
-      // shortcut: inherit with session off offers follow/off only, never high.
+      // Inherit with session off offers follow/off only, never high.
       expect(thinkingOptions).toEqual(["Follow session (/thinking)", "off"]);
       expect(readSettings(repoRoot)).toEqual({ reviewer: { thinking: "off" } });
     }, { reviewer: { thinking: "high" } });
@@ -1090,7 +1090,7 @@ describe("review model setup", () => {
         confirm: async () => true,
       });
       expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], "off")).toBe("saved");
-      // shortcut: shared inherit with session off offers follow/off only, never the full list.
+      // Shared inherit with session off offers follow/off only, never the full list.
       expect(thinkingOptions).toEqual(["Follow session (/thinking)", "off"]);
       expect(readSettings(repoRoot)).toEqual({ reviewer: {}, light: {} });
     });

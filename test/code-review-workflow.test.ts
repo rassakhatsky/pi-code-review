@@ -324,7 +324,7 @@ describe("code review workflow delegation", () => {
     expect(tasks.map(({ agent }) => agent)).toEqual(Object.values(runtimeAgentNames));
     expect(tasks.every(({ async }) => async === false)).toBe(true);
     expect(tasks.every(({ task }) => task.startsWith("Return findings only."))).toBe(true);
-    expect(tasks.every(({ task }) => task.includes("Always call the review_diff tool once for each changed file"))).toBe(true);
+    expect(tasks.every(({ task }) => task.includes("inspect it with read/grep and use review_diff for targeted per-file diffs"))).toBe(true);
     expect(tasks.every(({ task }) => task.includes("until details.truncated is false"))).toBe(true);
     expect(tasks[0]?.task).toContain("Branch: feature/review");
     expect(tasks[0]?.task).toContain("Merge-base: merge-base");

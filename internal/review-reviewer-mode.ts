@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveRepoRootAsync } from "./review-git-exclude.js";
+import { MAX_PROMPT_CHANGED_FILES } from "./review-scope.js";
 import { sanitizeReviewPathForPrompt } from "./review-text.js";
 import {
   assistantMessageText,
@@ -134,7 +135,7 @@ export async function runReviewReviewerMode(
     "[pi-code-review] Generate reviewer comments.",
     `Branch ${reviewerScope.branch || "(detached)"} at ${reviewerScope.headSha} (local main ${reviewerScope.mainSha}).`,
     // security: same display sanitizer as review prompts; the model needs no raw paths here.
-    `Changed files: ${reviewerScope.changedFiles.map((file) => sanitizeReviewPathForPrompt(file)).join(", ")}${reviewerScope.changedFilesTruncated ? ` (+${reviewerScope.changedFilesTruncated} more files beyond the reviewed scope)` : ""}.`,
+    `Changed files: ${reviewerScope.changedFiles.slice(0, MAX_PROMPT_CHANGED_FILES).map((file) => sanitizeReviewPathForPrompt(file)).join(", ")}${reviewerScope.changedFiles.length > MAX_PROMPT_CHANGED_FILES ? `, ... (+${reviewerScope.changedFiles.length - MAX_PROMPT_CHANGED_FILES} more)` : ""}${reviewerScope.changedFilesTruncated ? ` (+${reviewerScope.changedFilesTruncated} more files beyond the reviewed scope)` : ""}.`,
     "Last published review report (authoritative; generate comments only from its Findings):",
     reviewerReport,
     ...(reviewerOmissionNote ? [reviewerOmissionNote] : []),

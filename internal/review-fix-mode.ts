@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { MAX_PROMPT_CHANGED_FILES } from "./review-scope.js";
 import {
   collectInvalidReviewFixEnvWarnings,
   findInvalidReviewFields,
@@ -460,9 +461,8 @@ export async function runReviewFixMode(
       ? ["Note: HEAD or local main moved since the review; verify each finding against the current working tree before editing and skip any finding that is already resolved or no longer applies (report it as skipped with the reason)."]
       : []),
     // security: same display sanitizer as review prompts; fixer still edits raw paths.
-    // A truncated single-lens review covers only the first files; name the
-    // remainder so the fixer never claims full-branch coverage.
-    `Changed files: ${fixScope.changedFiles.map((file) => sanitizeReviewPathForPrompt(file)).join(", ")}${fixScope.changedFilesTruncated ? ` (+${fixScope.changedFilesTruncated} more files beyond the reviewed scope)` : ""}.`,
+    // Cap inline file listing so very large PRs do not bloat the fix prompt.
+    `Changed files: ${fixScope.changedFiles.slice(0, MAX_PROMPT_CHANGED_FILES).map((file) => sanitizeReviewPathForPrompt(file)).join(", ")}${fixScope.changedFiles.length > MAX_PROMPT_CHANGED_FILES ? `, ... (+${fixScope.changedFiles.length - MAX_PROMPT_CHANGED_FILES} more)` : ""}${fixScope.changedFilesTruncated ? ` (+${fixScope.changedFilesTruncated} more files beyond the reviewed scope)` : ""}.`,
     "Last published review report (authoritative; apply only fixes validated here):",
     fixReport,
     ...(omittedFixEntries > 0 ? [`Note: ${omittedFixEntries} report entries were omitted for length; list each as left unapplied with its subject, never as fixed.`] : []),

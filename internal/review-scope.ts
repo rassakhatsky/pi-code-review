@@ -1,13 +1,16 @@
-import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
+import { createWriteStream, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { isRecord, type ReviewTodoScope } from "./review-todos.js";
 import { sanitizePromptMultiline, sanitizeReviewPathForPrompt, truncateTextByCodePoints } from "./review-text.js";
 
 export const MAX_INLINE_PR_BODY_CHARS = 5_000;
-// Single cap for in-scope files and prompt naming: one git spawn per file
-// per lens stalls very large branches, so review first files and count rest.
-export const MAX_REVIEW_CHANGED_FILES = 50;
+// Cap how many changed files are listed inline in prompts so very large PRs
+// stay within context bounds; all changed files remain in scope.
+export const MAX_PROMPT_CHANGED_FILES = 100;
 
 export function truncatePrBodyForPrompt(body: string): string {
   // security: strip control smuggling before length-capping; newlines stay.
@@ -21,11 +24,9 @@ export function formatIncrementalFiles(list: { files: readonly string[]; total: 
   if (list === undefined) return "files changed by the new commits";
   const { files, total: count } = list;
   if (files.length === 0 && count === 0) return "files changed by the new commits (empty range)";
-  // Bound the prompt like the 50-file changedFiles scope cap: one git spawn
-  // per file per lens stalls very large branches, so name the first files
-  // and count the rest instead of inlining hundreds of bullets.
+  // Bound the prompt listing so very large branches don't inline hundreds of bullets.
   // security: hostile names are display-sanitized; tool paths stay raw.
-  const shown = files.slice(0, MAX_REVIEW_CHANGED_FILES).map((file) => sanitizeReviewPathForPrompt(file));
+  const shown = files.slice(0, MAX_PROMPT_CHANGED_FILES).map((file) => sanitizeReviewPathForPrompt(file));
   const rest = count - shown.length;
   const bullets = shown.map((file) => `- ${file}`).join("\n");
   return rest > 0
@@ -48,6 +49,7 @@ export type ReviewScope = Omit<ReviewTodoScope, "repoRoot" | "branch" | "mergeBa
   changedFilesTruncated?: number;
   committedDiff: string | undefined;
   committedDiffBytes: number;
+  diffFilePath?: string;
   staleMainCommits?: number;
   staleMainRef?: string;
   staleMainFailureReason?: string;
@@ -84,9 +86,8 @@ async function runGitScopeCommand(cwd: string, args: string[], trimOutput = true
 // the files the new commits touch instead of only saying "prioritize".
 export async function collectChangedFileList(cwd: string, fromSha: string, toSha: string): Promise<{ files: readonly string[]; total: number }> {
   const raw = await runGitScopeCommand(cwd, ["diff", "--name-only", "-z", `${fromSha}..${toSha}`], false);
-  // Bound the re-review listing like the 50-file changedFiles scope cap:
-  // the prompt names 50 and counts the rest, so keep 50 and count the
-  // total by scanning NUL separators without materializing the tail.
+  // Bound the re-review listing like the prompt changedFiles cap:
+  // the prompt names the first files and counts the rest without materializing the tail.
   const files: string[] = [];
   let total = 0;
   let start = 0;
@@ -96,7 +97,7 @@ export async function collectChangedFileList(cwd: string, fromSha: string, toSha
     start = end === -1 ? raw.length : end + 1;
     if (entry.length === 0) continue;
     total += 1;
-    if (files.length < MAX_REVIEW_CHANGED_FILES) files.push(entry);
+    if (files.length < MAX_PROMPT_CHANGED_FILES) files.push(entry);
   }
   return { files, total };
 }
@@ -139,6 +140,93 @@ export async function collectCommittedDiff(cwd: string, args: string[], options?
     return { committedDiff: undefined, committedDiffBytes };
   }
   return { committedDiff: output.toString("utf8"), committedDiffBytes };
+}
+
+export function removeReviewDiffFile(filePath: string | undefined): void {
+  if (!filePath) return;
+  try {
+    rmSync(filePath, { force: true });
+  } catch {
+    // Best-effort temp file cleanup.
+  }
+}
+
+export async function writeReviewDiffFile(
+  cwd: string,
+  baseline: string,
+  changedFiles: readonly string[],
+  diffStat: string,
+): Promise<string> {
+  const filePath = join(tmpdir(), `pi-code-review-diff-${randomBytes(8).toString("hex")}.diff`);
+  const out = createWriteStream(filePath, { mode: 0o600, flags: "wx" });
+  const headerLines = [
+    `# Changed files (${changedFiles.length}):`,
+    ...changedFiles.map((file) => `# - ${sanitizeReviewPathForPrompt(file)}`),
+    "",
+    ...(diffStat ? ["# Diff stat:", diffStat, ""] : []),
+    `# Full diff (${baseline}):`,
+    "",
+  ];
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        out.destroy();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      };
+
+      out.on("error", fail);
+      out.write(headerLines.join("\n"));
+
+      const child = spawn(
+        "git",
+        ["diff", "--text", "--no-ext-diff", "--no-textconv", baseline],
+        { cwd, stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 },
+      );
+
+      let stderr = "";
+      child.stderr.on("data", (chunk: Buffer) => {
+        if (stderr.length < 4096) stderr += chunk.toString("utf8");
+      });
+      child.on("error", fail);
+      child.stdout.pipe(out, { end: false });
+
+      let childCode: number | null | undefined;
+      let childSignal: NodeJS.Signals | null = null;
+      let stdoutEnded = false;
+      const maybeFinish = () => {
+        if (settled || childCode === undefined || !stdoutEnded) return;
+        if (childCode !== 0 || childSignal !== null) {
+          const reason = stderr.trim()
+            || (childSignal ? `git diff ${baseline} terminated by ${childSignal}` : `git diff ${baseline} exited with code ${childCode}`);
+          fail(new Error(reason));
+          return;
+        }
+        out.end(() => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        });
+      };
+
+      child.stdout.on("end", () => {
+        stdoutEnded = true;
+        maybeFinish();
+      });
+      child.on("close", (code, signal) => {
+        childCode = code;
+        childSignal = signal;
+        maybeFinish();
+      });
+    });
+    return filePath;
+  } catch (error) {
+    removeReviewDiffFile(filePath);
+    throw error;
+  }
 }
 
 export function formatReviewDiffSize(bytes: number): string {
@@ -308,30 +396,20 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number, cu
   const changedFiles = changedRaw
     .split("\0")
     .filter((file) => file.length > 0);
-  // Bound per-file review_diff fan-out: one git spawn per file per lens would
-  // stall very large branches, so review the first files and say so.
-  const changedFilesTruncated = changedFiles.length > MAX_REVIEW_CHANGED_FILES
-    ? changedFiles.length - MAX_REVIEW_CHANGED_FILES
-    : 0;
-  const scopedChangedFiles = changedFilesTruncated > 0
-    ? changedFiles.slice(0, MAX_REVIEW_CHANGED_FILES)
-    : changedFiles;
-  // Stat and full diff are only buffered for reviewable branches; a huge branch
-  // refuses unconditionally, so never pay stat/diff cost on the path that throws.
-  const [diffStat, { committedDiff, committedDiffBytes }] = changedFilesTruncated > 0
-    ? [
-      "",
-      // Degraded lower bound like collectCommittedDiff: the diff was never
-      // measured, so report over the inline limit instead of 0 bytes.
-      { committedDiff: undefined, committedDiffBytes: MAX_INLINE_REVIEW_DIFF_BYTES + 1 },
-    ]
-    : await Promise.all([
-      runGitScopeCommand(repoRoot, ["diff", "--text", "--no-ext-diff", "--no-textconv", "--stat", baseline]),
-      scopedChangedFiles.length > 0
-        // Fail fast past the inline limit instead of buffering megabytes only to discard them.
-        ? collectCommittedDiff(repoRoot, ["diff", baseline], { maxBuffer: REVIEW_INLINE_DIFF_MAX_BUFFER })
-        : Promise.resolve({ committedDiff: "", committedDiffBytes: 0 }),
-    ]);
+  const [diffStat, { committedDiff, committedDiffBytes }] = await Promise.all([
+    changedFiles.length > 0
+      ? runGitScopeCommand(repoRoot, ["diff", "--text", "--no-ext-diff", "--no-textconv", "--stat", baseline])
+      : Promise.resolve(""),
+    changedFiles.length > 0
+      // Fail fast past the inline limit instead of buffering megabytes only to discard them.
+      ? collectCommittedDiff(repoRoot, ["diff", baseline], { maxBuffer: REVIEW_INLINE_DIFF_MAX_BUFFER })
+      : Promise.resolve({ committedDiff: "", committedDiffBytes: 0 }),
+  ]);
+
+  let diffFilePath: string | undefined;
+  if (committedDiff === undefined && changedFiles.length > 0) {
+    diffFilePath = await writeReviewDiffFile(repoRoot, baseline, changedFiles, diffStat);
+  }
 
   const [{ staleMainCommits, staleMainRef, staleMainFailure }, prResult] = await Promise.all([
     staleMainPromise,
@@ -346,10 +424,10 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number, cu
     headSha,
     mergeBase,
     diffStat,
-    changedFiles: scopedChangedFiles,
-    ...(changedFilesTruncated > 0 ? { changedFilesTruncated } : {}),
+    changedFiles,
     committedDiff,
     committedDiffBytes,
+    ...(diffFilePath !== undefined ? { diffFilePath } : {}),
     staleMainCommits,
     staleMainRef,
     ...(staleMainFailure !== undefined ? { staleMainFailureReason: staleMainFailure } : {}),

@@ -10,7 +10,7 @@ import {
   REVIEW_FEEDBACK_EXCLUDE_PATTERN,
   REVIEW_SETTINGS_EXCLUDE_PATTERN,
 } from "../internal/review-git-exclude.ts";
-import { collectChangedFileList, collectCommittedDiff, formatIncrementalFiles, formatReviewDiffSize, resolveReviewScope, REVIEW_INLINE_DIFF_MAX_BUFFER, staleMainFailureReason } from "../internal/review-scope.ts";
+import { collectChangedFileList, collectCommittedDiff, formatIncrementalFiles, formatReviewDiffSize, resolveReviewScope, REVIEW_INLINE_DIFF_MAX_BUFFER, staleMainFailureReason, writeReviewDiffFile } from "../internal/review-scope.ts";
 
 function errorWith(props: Record<string, unknown>, message = "git failed"): Error {
   return Object.assign(new Error(message), props);
@@ -176,7 +176,7 @@ describe("review scope stale-main failure", () => {
     expect(formatReviewDiffSize(120001)).toBe("over 120000 bytes");
   });
 
-  test("caps an oversized branch without buffering its stat or diff", async () => {
+  test("keeps all changed files in scope for branches with more than 50 files", async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
     try {
       const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -192,15 +192,30 @@ describe("review scope stale-main failure", () => {
       git("commit", "-m", "55 files");
 
       const scope = await resolveReviewScope(root);
-      // Stat and the full diff are skipped on the refusing path so a huge
-      // branch never pays buffer cost before reaching reviewer-coverage refusal.
-      expect(scope.changedFiles).toHaveLength(50);
-      expect(scope.changedFilesTruncated).toBe(5);
-      expect(scope.diffStat).toBe("");
-      expect(scope.committedDiff).toBeUndefined();
-      // Degraded lower bound, never a 0-byte total: the diff was skipped, not measured empty.
-      expect(scope.committedDiffBytes).toBeGreaterThan(120000);
-      expect(formatReviewDiffSize(scope.committedDiffBytes)).toBe("over 120000 bytes");
+      expect(scope.changedFiles).toHaveLength(55);
+      expect(scope.changedFilesTruncated).toBeUndefined();
+      expect(scope.diffStat).toContain("55 files changed");
+      expect(scope.committedDiff).toBeDefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("writeReviewDiffFile cleans up the temp file when git diff fails", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    const before = new Set(readdirSync(tmpdir()).filter((f) => f.startsWith("pi-code-review-diff-")));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+      git("init", "-b", "main");
+      let error: unknown;
+      try {
+        await writeReviewDiffFile(root, "nonexistent-ref...HEAD", ["a.txt"], "");
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(Error);
+      const after = readdirSync(tmpdir()).filter((f) => f.startsWith("pi-code-review-diff-") && !before.has(f));
+      expect(after).toHaveLength(0);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -289,14 +304,14 @@ describe("review scope changed files", () => {
       git("add", "base.txt");
       git("commit", "-m", "base");
       const from = git("rev-parse", "HEAD");
-      for (let i = 0; i < 60; i++) writeFileSync(join(root, `new-${i}.txt`), `content ${i}\n`);
+      for (let i = 0; i < 110; i++) writeFileSync(join(root, `new-${i}.txt`), `content ${i}\n`);
       git("add", "-A");
-      git("commit", "-m", "60 files");
+      git("commit", "-m", "110 files");
       const to = git("rev-parse", "HEAD");
       const { files, total } = await collectChangedFileList(root, from, to);
-      // Prompt names 50 and counts the rest; the total keeps the true count.
-      expect(files).toHaveLength(50);
-      expect(total).toBe(60);
+      // Prompt names 100 and counts the rest; the total keeps the true count.
+      expect(files).toHaveLength(100);
+      expect(total).toBe(110);
       expect(files[0]).toBe("new-0.txt");
       // Wire-through: collect output into the prompt formatter keeps +10.
       expect(formatIncrementalFiles({ files, total })).toContain("(+10 more)");
