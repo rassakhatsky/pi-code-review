@@ -99,9 +99,13 @@ Then use the command directly in Pi:
 
 ### Git
 
+Install a pinned release tag (recommended):
+
 ```bash
-pi install git:github.com/rassakhatsky/pi-code-review
+pi install git:github.com/rassakhatsky/pi-code-review@v0.2.3
 ```
+
+See [releases](https://github.com/rassakhatsky/pi-code-review/tags) for available tags. Pinned git tags stay on that version across `pi update --extensions`; to upgrade, run `pi install` with the newer tag.
 
 ## Usage
 
