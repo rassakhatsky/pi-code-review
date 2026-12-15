@@ -9,16 +9,9 @@ import {
 export { sweepReviewAgentTempFiles, writeReviewAgentAssetIfChanged };
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerReviewGitScopeGuard } from "../../internal/review-git-scope-guard.js";
-import { REVIEW_DIFF_TRUNCATED_SIGNAL, clearReviewDiffCoverage, formatReviewDiffTruncatedDiagnostic, getReviewDiffIncompleteFiles } from "../../internal/review-diff-cache.js";
+import { REVIEW_DIFF_TRUNCATED_SIGNAL, clearReviewDiffCache, clearReviewDiffCoverage, formatReviewDiffTruncatedDiagnostic, getReviewDiffIncompleteFiles } from "../../internal/review-diff-cache.js";
 import type { ReviewDiffScope } from "../../internal/review-git-scope.js";
-import {
-  buildPrReviewPayload,
-  fetchExistingPrReviewComments,
-  fetchPrHeadSha,
-  hasExistingCleanPrComment,
-  postPrReviewComments,
-  resolvePrRepoTarget,
-} from "../../internal/review-pr-comment.js";
+import { maybePostPrReviewComments } from "../../internal/review-pr-comment.js";
 import {
   buildReviewMessage,
   COMMAND_MARKER,
@@ -166,153 +159,6 @@ function removeReviewOnlyTools(tools: readonly string[]) {
 const REVIEWER_MODE_OFF =
   'Reviewer-comment mode is disabled for this review: do not emit a "Comments for the author" section.';
 const REVIEWER_MODE_ON = 'Reviewer-comment mode is enabled for this review (--reviewer): after publishing the report, append a "Comments for the author" section exactly as the reviewer-mode subsection below specifies; omit it when Findings is empty.';
-
-
-async function verifyPrHeadMatches(
-  ctx: ExtensionContext,
-  repoRoot: string,
-  prNumber: number,
-  expectedHeadSha: string,
-): Promise<boolean> {
-  const prHead = await fetchPrHeadSha(repoRoot, prNumber);
-  if (!prHead.headSha) {
-    ctx.ui.notify(prHead.error ?? `Failed to verify PR #${prNumber} head commit via gh.`, "error");
-    return false;
-  }
-  if (prHead.headSha !== expectedHeadSha) {
-    ctx.ui.notify(
-      `Skipped posting comments to PR #${prNumber}: PR head (${prHead.headSha.slice(0, 7)}) differs from reviewed local HEAD (${expectedHeadSha.slice(0, 7)}). Push or re-review before posting.`,
-      "warning",
-    );
-    return false;
-  }
-  return true;
-}
-
-async function maybePostPrReviewComments(
-  ctx: ExtensionContext,
-  commentPrNumber: number,
-  completedState: ReviewTodoState,
-  reportText: string | undefined,
-): Promise<void> {
-  if (!completedState.scope) return;
-  if (completedState.outcome !== "complete") {
-    ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}: review outcome is ${completedState.outcome ?? "unknown"}, not complete.`, "warning");
-    return;
-  }
-  if (!reportText) {
-    ctx.ui.notify(`Unable to post comments to PR #${commentPrNumber}: no published review report text found.`, "warning");
-    return;
-  }
-  const commentRepoRoot = completedState.scope.repoRoot ?? ctx.cwd;
-  const commentHeadSha = completedState.scope.headSha;
-  const resolved = await resolvePrRepoTarget(commentRepoRoot, commentPrNumber);
-  if (!resolved.target) {
-    ctx.ui.notify(resolved.error ?? `Unable to resolve GitHub repository for PR #${commentPrNumber}.`, "error");
-    return;
-  }
-  if (!await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
-    return;
-  }
-  // Clean verdicts skip the review-comment fetch; interactive runs re-check
-  // after confirmation and union with the pre-confirm snapshot so the posted
-  // set can only shrink (never add unconfirmed comments, never repost duplicates).
-  const peeked = buildPrReviewPayload({
-    reportText,
-    headSha: commentHeadSha,
-    target: resolved.target,
-    existingComments: [],
-  });
-  if (peeked.kind === "unparsable") {
-    ctx.ui.notify(peeked.error, "warning");
-    return;
-  }
-  const fetched = peeked.kind === "clean"
-    ? undefined
-    : await fetchExistingPrReviewComments(commentRepoRoot, resolved.target);
-  if (fetched?.error) {
-    ctx.ui.notify(fetched.error, "error");
-    return;
-  }
-  const built = fetched === undefined ? peeked : buildPrReviewPayload({
-    reportText,
-    headSha: commentHeadSha,
-    target: resolved.target,
-    existingComments: fetched.comments ?? [],
-  });
-  if (built.kind === "unparsable") {
-    ctx.ui.notify(built.error, "warning");
-    return;
-  }
-  if (built.kind === "empty") {
-    ctx.ui.notify(
-      `No new inline comments to post to PR #${commentPrNumber} (${built.skippedDuplicates} duplicate, ${built.skippedUnlocated} without file/line).`,
-      "info",
-    );
-    return;
-  }
-  if (built.kind === "clean" && completedState.mode !== "full") {
-    ctx.ui.notify(
-      `Skipped posting clean summary to PR #${commentPrNumber}: a clean verdict requires a full review, not a selected-lens run.`,
-      "info",
-    );
-    return;
-  }
-  if (built.kind === "clean") {
-    const cleanCheck = await hasExistingCleanPrComment(commentRepoRoot, resolved.target);
-    if (cleanCheck.error) {
-      ctx.ui.notify(cleanCheck.error, "error");
-      return;
-    }
-    if (cleanCheck.duplicate === true) {
-      ctx.ui.notify(`Clean review summary already posted to PR #${commentPrNumber}; skipped duplicate.`, "info");
-      return;
-    }
-  }
-  const skippedNote = built.kind === "review" && (built.skippedDuplicates > 0 || built.skippedUnlocated > 0)
-    ? ` Skipped ${built.skippedDuplicates} duplicate and ${built.skippedUnlocated} without file/line will not be posted.`
-    : "";
-  const summary = built.kind === "clean"
-    ? `Post clean review summary comment to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?`
-    : `Post ${built.payload.comments.length} inline ${built.payload.comments.length === 1 ? "comment" : "comments"} to PR #${commentPrNumber} (${resolved.target.owner}/${resolved.target.repo})?${skippedNote}`;
-  const confirmed = !ctx.hasUI || await ctx.ui.confirm("Post GitHub PR comments", summary);
-  if (!confirmed) {
-    ctx.ui.notify(`Skipped posting comments to PR #${commentPrNumber}.`, "info");
-    return;
-  }
-  if (!await verifyPrHeadMatches(ctx, commentRepoRoot, commentPrNumber, commentHeadSha)) {
-    return;
-  }
-  let postExistingComments = fetched?.comments;
-  if (built.kind === "clean") {
-    const recheck = await hasExistingCleanPrComment(commentRepoRoot, resolved.target);
-    if (recheck.error) {
-      ctx.ui.notify(recheck.error, "error");
-      return;
-    }
-    if (recheck.duplicate === true) {
-      ctx.ui.notify(`Clean review summary already posted to PR #${commentPrNumber}; skipped duplicate.`, "info");
-      return;
-    }
-  } else if (ctx.hasUI) {
-    const refetched = await fetchExistingPrReviewComments(commentRepoRoot, resolved.target);
-    if (refetched.error) {
-      ctx.ui.notify(refetched.error, "error");
-      return;
-    }
-    postExistingComments = [...(fetched?.comments ?? []), ...(refetched.comments ?? [])];
-  }
-  const posted = await postPrReviewComments({
-    repoRoot: commentRepoRoot,
-    target: resolved.target,
-    headSha: commentHeadSha,
-    reportText,
-    existingComments: postExistingComments,
-    skipCleanDuplicateCheck: true,
-  });
-  const level = !posted.ok ? "error" : posted.kind === "review" && posted.partial ? "warning" : "info";
-  ctx.ui.notify(posted.ok ? posted.message : posted.error, level);
-}
 
 export default function codeReviewExtension(pi: ExtensionAPI) {
   const lifecycle = createReviewLifecycleState();
@@ -577,13 +423,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     pi.setActiveTools(removeReviewOnlyTools(pi.getActiveTools()));
   };
 
-  const releaseReviewTodo = () => {
-    // Loop state survives release across rounds; the agent_settled chain
-    // rule disarms explicitly on zero findings, incomplete coverage,
-    // stuck HEAD, or budget out.
-    const finishedState = lifecycle.reviewTodoState;
-    pruneStaleReviewAgentDirectories(finishedState);
-    removeFinishedReviewAgentDirectory(finishedState);
+  const resetReviewRuntimeState = (options?: { preservePostSettlementFlags?: boolean }) => {
     clearReviewPromptDispatchTimer(lifecycle);
     if (lifecycle.reviewAgentEndSettlementTimer !== undefined) {
       clearTimeout(lifecycle.reviewAgentEndSettlementTimer);
@@ -598,10 +438,27 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     lifecycle.reviewDeepEnabled = false;
     lifecycle.reviewReviewerEnabled = false;
     lifecycle.reviewScopeGuardActive = false;
+    if (!options?.preservePostSettlementFlags) {
+      lifecycle.reviewFixCommitBlockActive = false;
+      lifecycle.reviewNoAutoFix = false;
+      lifecycle.reviewCommentPrNumber = undefined;
+    }
     removeReviewDiffFile(lifecycle.activeReviewScope?.diffFilePath);
     lifecycle.activeReviewScope = undefined;
-    clearReviewDiffCoverage();
+    clearReviewDiffCache();
     restoreReviewTools();
+  };
+
+  const releaseReviewTodo = () => {
+    // Loop state survives release across rounds; the agent_settled chain
+    // rule disarms explicitly on zero findings, incomplete coverage,
+    // stuck HEAD, or budget out.
+    const finishedState = lifecycle.reviewTodoState;
+    pruneStaleReviewAgentDirectories(finishedState);
+    removeFinishedReviewAgentDirectory(finishedState);
+    // Keep reviewNoAutoFix and reviewCommentPrNumber for the agent_settled
+    // continuation that runs right after finishReviewTodo() returns.
+    resetReviewRuntimeState({ preservePostSettlementFlags: true });
   };
 
   const reviewIsInProgress = () => lifecycle.reviewTodoState?.active === true || lifecycle.pendingReviewTodoPersistence?.finalize === true;
@@ -652,21 +509,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
 
   const restoreReviewSession = (ctx: ExtensionContext) => {
     if (lifecycle.pendingReviewTodoPersistence && !retryPendingReviewTodoPersistence(ctx)) return;
-    lifecycle.reviewTurnActive = false;
-    lifecycle.reviewScopeGuardActive = false;
-    lifecycle.reviewFixCommitBlockActive = false;
-    removeReviewDiffFile(lifecycle.activeReviewScope?.diffFilePath);
-    lifecycle.activeReviewScope = undefined;
-    lifecycle.pendingReviewPrompt = undefined;
-    clearReviewPromptDispatchTimer(lifecycle);
-    if (lifecycle.reviewAgentEndSettlementTimer !== undefined) {
-      clearTimeout(lifecycle.reviewAgentEndSettlementTimer);
-      lifecycle.reviewAgentEndSettlementTimer = undefined;
-    }
-    clearReviewTurnDiagnostics(lifecycle);
-    lifecycle.reviewFailedSubagentResults = [];
-    lifecycle.reviewWorkflowRetryCount = 0;
-    restoreReviewTools();
+    resetReviewRuntimeState();
 
     const restored = restoreReviewTodoStateResult(ctx);
     if (restored.kind === "missing") {
@@ -1217,9 +1060,11 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       // Shutdown is the last chance to flush a terminal checklist state;
       // retry once before the extension runtime is disposed.
       if (!finished) retryPendingReviewTodoPersistence(ctx);
+      clearReviewDiffCache();
       return;
     }
     retryPendingReviewTodoPersistence(ctx);
+    clearReviewDiffCache();
   });
 
   const reviewHelpText = () => [
