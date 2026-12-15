@@ -1,7 +1,7 @@
 {
   "name": "pi-code-review",
   "version": "0.3.1",
-  "description": "Pi package that reviews the current branch against local main via a Pi command.",
+  "description": "Pi package that reviews the current branch against a local base branch via a Pi command.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rassakhatsky/pi-code-review.git"

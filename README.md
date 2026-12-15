@@ -1,6 +1,6 @@
 # pi-code-review
 
-A Pi package that reviews the committed diff of your current branch against local `main`, fanning out to eight specialized review agents in parallel — all through a single `/code-review` command.
+A Pi package that reviews the committed diff of your current branch against a local base branch (auto-detected `main`, `master`, or `origin/HEAD`, overridable with `--base <ref>`), fanning out to eight specialized review agents in parallel — all through a single `/code-review` command.
 
 Inspired by the excellent [Claude Code](https://claude.ai/code) `code-review` plugin — a huge fan of that workflow and wanted it in Pi.
 
@@ -8,8 +8,9 @@ Inspired by the excellent [Claude Code](https://claude.ai/code) `code-review` pl
 
 ### Extension commands
 
-- `/code-review` — run the full review workflow (all eight lenses in parallel) against the current branch relative to local `main`
+- `/code-review` — run the full review workflow (all eight lenses in parallel) against the current branch relative to the auto-detected local base branch (or `--base <ref>`)
 - `/code-review --only <agent[,agent...]>` — run one or more named review lenses against the same local baseline
+- `/code-review --base <ref>` — compare against any local branch, tag, commit SHA, or `HEAD~N` instead of the auto-detected default branch
 - `/code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>` — record finding outcomes for per-lens accuracy tuning
 
 `/code-review` tab-completes its flags and the `--only` lens names, including after a trailing comma; `/code-review-feedback` tab-completes lens names and feedback outcomes.
@@ -38,17 +39,18 @@ At runtime, the extension bootstraps real project-scoped subagents under `.pi/ag
 
 ## Behavior
 
-The review is intentionally local and compares the current branch with local `main`:
+The review is intentionally local and compares the current branch with a local base branch (defaults to local `main`, then `master`, then the local branch matching `refs/remotes/origin/HEAD`; `--base <ref>` overrides it):
 
-- resolve the local branch, `main`, `HEAD`, merge-base, diff stat, and changed files in TypeScript before starting the review
+- resolve the local branch, base ref, `HEAD`, merge-base, diff stat, and changed files in TypeScript before starting the review
 - render committed diffs with `git diff --text --no-ext-diff --no-textconv` so repo-controlled `.gitattributes` (`-diff`, `diff=`, textconv) cannot hide reviewed content
 - inline smaller committed diffs in a fenced `diff` block bound to a per-review token (`BEGIN/END COMMITTED DIFF <token>`); only the matching END marker ends the block, while larger diffs are streamed to a temporary diff file (cleaned up when the review ends) for `read`/`grep` access alongside the permission-free `review_diff` tool (30KB pages; follow `offset`/`nextOffset` until `truncated` is false)
 - display-sanitize hostile filenames in review and `--fix` prompts (newlines/controls shown as `�`); file tooling keeps raw paths
 - block Bash `git status` and unscoped `git diff` calls during the matching active review turn
 - block routine Bash inspection probes such as `printf`, `ls`, and `rg`; use direct file/review tools instead of entering the permission gate
-- use `main...HEAD` as the committed review scope
-- require a local `main` branch
-- apply a best-effort local-main scope nudge at the Pi Bash tool boundary, blocking high-confidence out-of-scope Git commands and selected opaque, unresolved, or multi-command shell forms (including unscoped history/diff commands, remote refs, and repository mutations); Bash remains available and this is not a security or policy gate
+- use `<base>...HEAD` as the committed review scope
+- auto-detect the local default branch (`main` → `master` → local branch matching `origin/HEAD`), and fail with a clear hint to create one or pass `--base <ref>` when none exists locally
+- accept any local commit-ish for `--base <ref>` (local branch, tag, commit SHA, `HEAD~N`); remote-tracking refs such as `origin/*` and `refs/remotes/*` are rejected
+- apply a best-effort local-base scope nudge at the Pi Bash tool boundary, blocking high-confidence out-of-scope Git commands and selected opaque, unresolved, or multi-command shell forms (including unscoped history/diff commands, remote refs, and repository mutations); Bash remains available and this is not a security or policy gate
 - consume reviewer findings from the `subagent` result; do not inspect or reconstruct Pi's internal session/artifact paths
 - do not include staged, unstaged, or untracked working-tree changes
 - gather relevant `AGENTS.md` files
@@ -66,12 +68,12 @@ The review is intentionally local and compares the current branch with local `ma
 - record the exact foreground reviewer failure reason on blocked checklist items instead of showing only a generic failed state
 - report a code overview, pass-by-pass checks performed, checklist completion, and findings summary in chat
 - do not use GitHub, `gh`, web requests, or external services during the review itself (local-only by default)
-- optionally enrich the review with PR title and body via `/code-review --pr <n>`, fetched with the `gh` CLI; a missing/failing `gh` warns and the review continues local-only, and the PR base is cross-checked against local `main`
+- optionally enrich the review with PR title and body via `/code-review --pr <n>`, fetched with the `gh` CLI; a missing/failing `gh` warns and the review continues local-only, and the PR base is cross-checked against the resolved local base branch (skipped for non-branch bases)
 
 ## Tooling notes
 
 - Uses local `git` for branch and committed diff inspection.
-- Requires the checked-out repository to have a local `main` branch.
+- Requires a local base branch (`main`, `master`, or the local branch matching `origin/HEAD`) or an explicit local `--base <ref>`.
 - If Pi has the `subagent` tool available, the specialized review fanout runs in parallel using the bootstrapped named agents, followed by a single fresh foreground validator subagent for candidate findings.
 - The extension bootstraps one project-scoped Markdown file per review agent under `.pi/agents/pi-code-review/` and tries to add that path to `.git/info/exclude` so generated agent files do not dirty the repository.
 
@@ -122,24 +124,35 @@ See [releases](https://github.com/rassakhatsky/pi-code-review/tags) for availabl
 /code-review --loop
 /code-review --fix
 /code-review --pr 123
+/code-review --base develop
 /code-review --pr 123 --comment
 /code-review --help
 ```
 
-`--help` prints all options, every lens and its focus, the review scope (committed `main...HEAD` only, no staged, unstaged, or untracked files), and examples. Unknown flags still error even with `--help`.
+`--help` prints all options, every lens and its focus, the review scope (committed `<base>...HEAD` only, no staged, unstaged, or untracked files), and examples. Unknown flags still error even with `--help`.
+
+### Choosing a base branch (`--base`)
+
+By default `/code-review` auto-detects a local default branch in this order: local `main`, local `master`, then the local branch matching `git symbolic-ref refs/remotes/origin/HEAD`. If none exists locally, it fails with a clear message suggesting either creating a local default branch or passing `--base <ref>`.
+
+- `--base <ref>` accepts any local commit-ish: a local branch (`develop`), tag (`v1.2.3`), commit SHA, or revision expression such as `HEAD~2`.
+- Remote-tracking refs (`origin/main`, `refs/remotes/...`, and any ref resolving under `refs/remotes/`) are rejected; the review stays local-only.
+- When the resolved base is a local branch, the stale-baseline check compares it with its configured upstream (falling back to `origin/<base>`). Non-branch bases (tags, SHAs, `HEAD~N`) skip the stale-baseline check silently.
+- `--base <ref>` is CLI-only (not persisted by `--config`), cannot be combined with `--fix` or `--config`, and is carried across `--loop` rounds. It works with `--pr <n>`, `--only`, `--quick`, `--deep`, `--full`, `--nits`, and `--reviewer`.
+- With `--pr <n>`, the PR base ref is cross-checked against the resolved local base branch name and a mismatch is warned; the mismatch warning is skipped when the base is a non-branch ref.
 
 ### Selecting lenses and scope
 
 - `--only <agent[,agent...]>` runs one or more named lenses, case-insensitive. Select them comma-separated (for example `--only pr-test-analyzer,silent-failure-hunter`) or with repeated flags (`--only pr-test-analyzer --only silent-failure-hunter`); duplicates are removed while order is preserved. Use `--pr` at most once per run.
 - `--quick` is shorthand for `--only code-reviewer`.
-- `--deep` runs every applicable lens and requires a bounded history lookup (such as `git log main..HEAD --oneline -S'<term>' -- <path>`) for each candidate finding to confirm the committed diff introduced it.
+- `--deep` runs every applicable lens and requires a bounded history lookup (such as `git log <base>..HEAD --oneline -S'<term>' -- <path>`) for each candidate finding to confirm the committed diff introduced it.
 - `--full` forces a whole-diff re-review even when nothing changed since the last review, and disables automatic lens skipping so all eight lenses run.
 - `--nits` re-enables `nitpick` comments, which are dropped by default because nitpicks on agent-authored commits mostly cost a round. `--full` and `--nits` can be combined in either order.
 - Mutual exclusions: `--quick`, `--deep`, and `--only` cannot be combined; `--full` cannot be combined with `--quick` or `--only`.
 
-Full reviews automatically skip lenses that clearly cannot apply to the resolved `main...HEAD` diff. `code-reviewer` and `agents-compliance-reviewer` always run. Docs- and config-only diffs skip the code-focused lenses (CI workflow YAML under `.github/workflows/` counts as code); test-only diffs skip type-design and silent-failure analysis unless changed (added or removed) lines include type definitions or error handling; `comment-analyzer` runs only when docs changed or changed lines include comments. Skipped lenses stay visible in the checklist as `skipped` with the reason and do not weaken review completion. When a file type is unknown, or when the diff is too large to inline (except filename-proven docs- or config-only diffs), the heuristic keeps the lens instead of dropping coverage. Pass `--full` to run every lens regardless.
+Full reviews automatically skip lenses that clearly cannot apply to the resolved `<base>...HEAD` diff. `code-reviewer` and `agents-compliance-reviewer` always run. Docs- and config-only diffs skip the code-focused lenses (CI workflow YAML under `.github/workflows/` counts as code); test-only diffs skip type-design and silent-failure analysis unless changed (added or removed) lines include type definitions or error handling; `comment-analyzer` runs only when docs changed or changed lines include comments. Skipped lenses stay visible in the checklist as `skipped` with the reason and do not weaken review completion. When a file type is unknown, or when the diff is too large to inline (except filename-proven docs- or config-only diffs), the heuristic keeps the lens instead of dropping coverage. Pass `--full` to run every lens regardless.
 
-`--pr <n>` fetches the pull request's title, body, and base ref via `gh pr view` and adds them as author-intent context (not ground truth). Titles and refs are collapsed to a single line and bodies have control characters stripped before reaching the model. If `gh` is missing, unauthenticated, or cannot find the PR, the command warns and continues with the local diff only. If the PR base ref differs from local `main`, the mismatch is flagged in the review scope.
+`--pr <n>` fetches the pull request's title, body, and base ref via `gh pr view` and adds them as author-intent context (not ground truth). Titles and refs are collapsed to a single line and bodies have control characters stripped before reaching the model. If `gh` is missing, unauthenticated, or cannot find the PR, the command warns and continues with the local diff only. If the PR base ref differs from the resolved local base branch, the mismatch is flagged in the review scope; non-branch bases skip this check.
 
 `--comment` (requires `--pr <n>`, cannot be combined with `--fix`, `--config`, or `--loop`) posts validated findings directly to the GitHub pull request after the review settles, using `gh api` from the extension (never giving the review model write access to `gh`). Findings are formatted as inline comments with full-SHA blob permalinks and committable `suggestion` blocks when present, deduplicated against existing PR review comments, and confirmed via a TUI prompt before posting (or posted directly in non-interactive mode). Clean reviews post a single summary comment via `gh pr comment` — in full mode only; a clean selected-lens run (`--only`/`--quick`) posts nothing, since one lens cannot certify a clean review.
 
@@ -149,16 +162,16 @@ Every validated comment — blocking `issue`/`todo` and non-blocking `issue`/`to
 
 `--reviewer` appends a `## Comments for the author` section after the standard report. Each finding gets one compact comment: a `#### path/file.ext:Lstart` header, what is wrong, a `Check:` verification step, and a `Fix:` line only when the fix is self-contained and near-certain. It covers every entry under `Findings` and is omitted when there are none.
 
-- Combinable with `--quick`, `--deep`, `--full`, `--nits`, `--pr`, and `--only`; cannot be combined with `--fix`.
-- Run bare `/code-review --reviewer` after a completed or non-truncation incomplete review to generate comments from the last report without re-running reviewers (requires unchanged `HEAD` and local `main`, non-empty `Findings`, and no existing comments section).
-- If there are zero findings or comments already exist, it reports nothing to do. If the report is missing, `HEAD`/`main` moved, the count is unreadable, coverage was truncated, or the working tree is not a verifiable git repo, it falls back to a full review with comments enabled.
+- Combinable with `--quick`, `--deep`, `--full`, `--nits`, `--pr`, `--base <ref>`, and `--only`; cannot be combined with `--fix`.
+- Run bare `/code-review --reviewer` after a completed or non-truncation incomplete review to generate comments from the last report without re-running reviewers (requires unchanged `HEAD` and local base ref, non-empty `Findings`, and no existing comments section).
+- If there are zero findings or comments already exist, it reports nothing to do. If the report is missing, `HEAD` or the local base moved, the count is unreadable, coverage was truncated, or the working tree is not a verifiable git repo, it falls back to a full review with comments enabled.
 
 ### Applying fixes (`--fix`)
 
 `--fix` applies each validated finding from the last completed or incomplete review with a published report — blocking first, then non-blocking. When adding tests, it folds assertions into existing user/business-flow tests instead of appending standalone single-permutation micro-tests, then runs targeted checks (such as `bun run typecheck`) without `review_diff`.
 
 - **Landing modes:** Unstaged runs block `git commit` for the fix turn so nothing commits unexpectedly. Per-fix-commit runs commit each finding as it is fixed (using the finding subject as the commit message, grouping shared hunks under the blocking finding's subject, leaving unrelated edits unstaged), re-run targeted checks after each commit, and report every SHA and message.
-- **Eligibility and safety:** `--fix` cannot be combined with review flags (`--quick`, `--deep`, `--full`, `--nits`, `--reviewer`, `--config`, `--only`, `--pr`), stops when the report has no findings, and refuses reviews that ended `incomplete` with truncated `review_diff` coverage. A review counts as complete when the model closes the `report` checklist row or publishes the structured report as its final message; `--fix` re-derives the findings count from the report text. If `HEAD` or local `main` moved since the review, `--fix` warns and tells the fixer to verify each finding before editing.
+- **Eligibility and safety:** `--fix` cannot be combined with review flags (`--quick`, `--deep`, `--full`, `--nits`, `--reviewer`, `--config`, `--only`, `--pr`, `--base`), stops when the report has no findings, and refuses reviews that ended `incomplete` with truncated `review_diff` coverage. A review counts as complete when the model closes the `report` checklist row or publishes the structured report as its final message; `--fix` re-derives the findings count from the report text. If `HEAD` or the local base moved since the review, `--fix` warns and tells the fixer to verify each finding before editing.
 - **Selection and saved defaults:** By default, manual `/code-review --fix` opens a multi-select checklist (all pre-checked: arrows to move, `Space` to toggle, `a` for all/none, `Enter` to apply, `Esc` to cancel) before asking how fixes should land (`Leave fixes unstaged` or `Commit each fix as you go`). `--loop` and `autoFix` always apply all findings without prompting.
 - **Saving and overriding:** `/code-review --config` Update saves landing, auto-fix, and finding selection (`select` or `all`) to `.pi/code-review-settings.json`; missing keys default to unstaged, no auto-fix, and interactive selection. One-shot flags do not change the saved file: `--all` skips the selection menu (`--fix` only), `--commit` / `--leave-unstaged` pick a landing (`--fix` only, mutually exclusive), and `--no-auto-fix` skips auto-fix once on a normal review (ignored with `--fix`).
 
@@ -175,7 +188,7 @@ Every validated comment — blocking `issue`/`todo` and non-blocking `issue`/`to
 
 - Stops on zero findings, incomplete/truncated coverage, fixes that do not advance `HEAD`, or when the 3-round budget runs out.
 - Incompatible with `--fix`, `--config`, `--no-auto-fix`, and bare `--reviewer`.
-- Compatible with `--only`, `--quick`, `--deep`, `--nits`, and `--pr` (`--full` applies to round 1 only; selected-lens loops re-run the same lenses fresh each round).
+- Compatible with `--only`, `--quick`, `--deep`, `--nits`, `--pr`, and `--base <ref>` (`--full` applies to round 1 only; selected-lens loops re-run the same lenses fresh each round, and an explicit `--base` ref is reused across rounds).
 
 For cross-session loops from bash, each run is independent (no `--session-id` needed): with auto-fix on, `/code-review` reviews and commits fixes in the same session, and the next run sees the new `HEAD`. Start with a clean tree; `--commit` refuses dirty trees.
 
@@ -194,7 +207,7 @@ When auto-fix is enabled (via `/code-review --config` Update or `export PI_REVIE
 
 ### Incremental re-reviews
 
-Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same `main`, `HEAD`, and changed-file set, `/code-review` reports `No changes since last review at <headSha>; N findings stand.` instead of re-running. A selected-lens (`--only`) review never satisfies this skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review with every lens.
+Re-runs on an unchanged committed diff are skipped: if a completed full review already covers the same resolved base SHA, `HEAD`, and changed-file set, `/code-review` reports `No changes since last review at <headSha>; N findings stand.` instead of re-running. A selected-lens (`--only`) review never satisfies this skip. When only `HEAD` has advanced past the last reviewed commit, the review runs incrementally and prioritizes the new-commits diff. Pass `--full` to force a whole-diff re-review with every lens.
 
 ### Reviewer model and thinking level
 
@@ -272,7 +285,7 @@ The active review checklist is also available through the model-facing `review_t
 ## Requirements
 
 - `git` available in the repo
-- review scope is the committed current-branch diff relative to local `main`
+- review scope is the committed current-branch diff relative to the resolved local base ref (default `main`/`master`/`origin/HEAD`, or `--base <ref>`)
 - optional: `pi-subagents` for parallel reviewer fanout
 
 ## Exposed commands

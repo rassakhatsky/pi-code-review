@@ -428,13 +428,13 @@ function reviewGitScopeViolationTokens(
       || hasAlternateRepositoryWrapper(prefix)
       || hasAlternateRepositorySelector(args)
     ) {
-      return "Blocked alternate Git repository. Review history and diffs must use the checked-out repository's local main and HEAD; do not use -C, --git-dir, --namespace, --work-tree, or repository-selecting Git environment variables.";
+      return "Blocked alternate Git repository. Review history and diffs must use the checked-out repository's local base and HEAD; do not use -C, --git-dir, --namespace, --work-tree, or repository-selecting Git environment variables.";
     }
 
     if (!subcommand) continue;
 
     if (hasForbiddenScopeArgument(args)) {
-      return "Blocked Git scope expansion. Review history and diffs must not use --all, remote/ref discovery, reflogs, or staged changes; use local main and HEAD only.";
+      return "Blocked Git scope expansion. Review history and diffs must not use --all, remote/ref discovery, reflogs, or staged changes; use the local base and HEAD only.";
     }
 
     if (hasForbiddenHistoryArgument(args)) {
@@ -442,7 +442,7 @@ function reviewGitScopeViolationTokens(
     }
 
     if (hasRemoteRef(args, subcommandIndex, baseRef)) {
-      return "Blocked remote Git ref. This review must use the checked-out repository's local main and HEAD, not origin/*, upstream/*, or refs/remotes/*.";
+      return "Blocked remote Git ref. This review must use the checked-out repository's local base and HEAD, not origin/*, upstream/*, or refs/remotes/*.";
     }
 
     if (subcommand === "status") {

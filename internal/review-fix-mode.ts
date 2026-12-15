@@ -284,7 +284,7 @@ export async function runReviewFixMode(
   }
   const fixScope = completed.scope;
   const fixBaseLabel = fixScope.baseRef ?? "main";
-  // Warn when HEAD or local main moved since the review, but proceed so local
+  // Warn when HEAD or the local base moved since the review, but proceed so local
   // workflows (such as committing unrelated WIP or manual fixes before --fix)
   // are not blocked. The warning is emitted after the remaining gates so it
   // cannot promise a dispatch that a later check refuses. The fix prompt
