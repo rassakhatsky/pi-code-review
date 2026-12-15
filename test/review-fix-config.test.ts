@@ -788,12 +788,10 @@ describe("config fix display and gate", () => {
       join(repoRoot, ".pi", "code-review-settings.json"),
       JSON.stringify({ fix: { landing: "unstaged", autoFix: false } }),
     );
-    process.env.PI_REVIEW_FIX_LANDING = "per-fix-commit";
-    const details = await formatReviewCurrentConfig(repoRoot, "off");
+    const details = await formatReviewCurrentConfig(repoRoot, "off", { PI_REVIEW_FIX_LANDING: "per-fix-commit" });
     expect(details).toContain("Fix defaults (mixed sources (see pins below)):");
     expect(details).toContain("landing per-fix-commit");
     expect(details).toContain("Fix env overrides file for: landing.");
-    delete process.env.PI_REVIEW_FIX_LANDING;
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
@@ -876,7 +874,6 @@ describe("config fix display and gate", () => {
       join(repoRoot, ".pi", "code-review-settings.json"),
       JSON.stringify({ reviewer: { thinking: "low" }, light: { thinking: "low" } }),
     );
-    process.env.PI_REVIEW_FIX_LANDING = "unstaged";
     const seen: string[] = [];
     const ctx = makeCtx({
       select: async (title) => {
@@ -889,12 +886,11 @@ describe("config fix display and gate", () => {
       },
       confirm: async () => true,
     });
-    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("saved");
+    expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true, { PI_REVIEW_FIX_LANDING: "unstaged" })).toBe("saved");
     expect(seen).not.toContain("Review fix landing");
     const saved = JSON.parse(readFileSync(join(repoRoot, ".pi", "code-review-settings.json"), "utf8"));
     expect(saved.fix.landing).toBeUndefined();
     expect(saved.fix.autoFix).toBe(false);
-    delete process.env.PI_REVIEW_FIX_LANDING;
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
@@ -998,30 +994,22 @@ describe("config fix display and gate", () => {
       const before = { reviewer: { thinking: "low" }, light: { thinking: "low" } };
       const path = join(repoRoot, ".pi", "code-review-settings.json");
       writeFileSync(path, JSON.stringify(before));
-      const savedModelEnv = process.env.PI_REVIEW_MODEL;
-      const savedLandingEnv = process.env.PI_REVIEW_FIX_LANDING;
-      process.env.PI_REVIEW_MODEL = "acme/strong";
-      process.env.PI_REVIEW_FIX_LANDING = "per-fix-commit";
       const seen: string[] = [];
-      try {
-        const ctx = makeCtx({
-          select: async (title) => {
-            seen.push(title);
-            if (title.startsWith("Review setup - current:")) return "Update values";
-            if (title === "Review auto-fix after review") return undefined;
-            throw new Error(`unexpected prompt: ${title}`);
-          },
-          confirm: async () => true,
-        });
-        expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("no-change");
-        expect(seen).not.toContain("Review fix landing");
-        expect(readFileSync(path, "utf8")).toBe(JSON.stringify(before));
-      } finally {
-        if (savedModelEnv === undefined) delete process.env.PI_REVIEW_MODEL;
-        else process.env.PI_REVIEW_MODEL = savedModelEnv;
-        if (savedLandingEnv === undefined) delete process.env.PI_REVIEW_FIX_LANDING;
-        else process.env.PI_REVIEW_FIX_LANDING = savedLandingEnv;
-      }
+      const ctx = makeCtx({
+        select: async (title) => {
+          seen.push(title);
+          if (title.startsWith("Review setup - current:")) return "Update values";
+          if (title === "Review auto-fix after review") return undefined;
+          throw new Error(`unexpected prompt: ${title}`);
+        },
+        confirm: async () => true,
+      });
+      expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true, {
+        PI_REVIEW_MODEL: "acme/strong",
+        PI_REVIEW_FIX_LANDING: "per-fix-commit",
+      })).toBe("no-change");
+      expect(seen).not.toContain("Review fix landing");
+      expect(readFileSync(path, "utf8")).toBe(JSON.stringify(before));
     } finally {
       rmSync(repoRoot, { recursive: true, force: true });
     }
@@ -1058,11 +1046,6 @@ describe("config fix display and gate", () => {
 
   test("--config Update on invalid-fix-only file with all keys env-pinned does not write unreadable {}", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
-    const savedModelEnv = process.env.PI_REVIEW_MODEL;
-    process.env.PI_REVIEW_MODEL = "acme/strong";
-    process.env.PI_REVIEW_FIX_LANDING = "unstaged";
-    process.env.PI_REVIEW_FIX_AUTO = "0";
-    process.env.PI_REVIEW_FIX_SELECTION = "all";
     try {
       mkdirSync(join(repoRoot, ".pi"), { recursive: true });
       const raw = JSON.stringify({ fix: { landing: "bogus" } });
@@ -1075,11 +1058,14 @@ describe("config fix display and gate", () => {
         },
         confirm: async () => true,
       });
-      expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("no-change");
+      expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true, {
+        PI_REVIEW_MODEL: "acme/strong",
+        PI_REVIEW_FIX_LANDING: "unstaged",
+        PI_REVIEW_FIX_AUTO: "0",
+        PI_REVIEW_FIX_SELECTION: "all",
+      })).toBe("no-change");
       expect(readFileSync(path, "utf8")).toBe(raw);
     } finally {
-      if (savedModelEnv === undefined) delete process.env.PI_REVIEW_MODEL;
-      else process.env.PI_REVIEW_MODEL = savedModelEnv;
       rmSync(repoRoot, { recursive: true, force: true });
     }
   });
