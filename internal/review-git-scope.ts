@@ -238,7 +238,8 @@ function historyOptionConsumesNextArgument(arg: string, subcommand?: string) {
 }
 
 function isAllowedScopedRange(arg: string, allowSymmetricRange: boolean, baseRef: string): boolean {
-  if (arg === "main..HEAD" || (allowSymmetricRange && arg === "main...HEAD")) return true;
+  // Legacy scopes without a baseRef default to "main" at the violation
+  // entry points, so the configured base range alone covers both cases.
   return arg === `${baseRef}..HEAD` || (allowSymmetricRange && arg === `${baseRef}...HEAD`);
 }
 

@@ -294,11 +294,16 @@ describe("review Git scope guard", () => {
     expect(reviewGitScopeViolation(command, reviewScope)).toBeUndefined();
   });
 
-  test("allows the resolved base ref range alongside main", () => {
+  test("allows only the resolved base ref range, not the legacy main range", () => {
     const reviewScope: Pick<ReviewDiffScope, "changedFiles" | "baseRef"> = { changedFiles: ["file.ts"], baseRef: "develop" };
     expect(reviewGitScopeViolation("git diff develop...HEAD -- file.ts", reviewScope)).toBeUndefined();
     expect(reviewGitScopeViolation("git log develop..HEAD --oneline -- file.ts", reviewScope)).toBeUndefined();
-    expect(reviewGitScopeViolation("git diff main...HEAD -- file.ts", reviewScope)).toBeUndefined();
+    expect(reviewGitScopeViolation("git diff main...HEAD -- file.ts", reviewScope)).toEqual(
+      expect.stringContaining("develop...HEAD"),
+    );
+    expect(reviewGitScopeViolation("git log main..HEAD --oneline -- file.ts", reviewScope)).toEqual(
+      expect.stringContaining("develop..HEAD"),
+    );
     expect(reviewGitScopeViolation("git diff HEAD~2...HEAD -- file.ts", reviewScope)).toEqual(
       expect.stringContaining("develop...HEAD"),
     );
