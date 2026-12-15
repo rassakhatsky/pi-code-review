@@ -38,9 +38,11 @@ const execFileAsync = promisify(execFile);
 
 // Canonical frozen scope lives in review-todos (ReviewTodoScope); the full
 // resolved scope only adds run-specific details on top of it.
-export type ReviewScope = Omit<ReviewTodoScope, "repoRoot" | "branch" | "mergeBase" | "changedFiles"> & {
+export type ReviewScope = Omit<ReviewTodoScope, "repoRoot" | "branch" | "mergeBase" | "changedFiles" | "baseRef"> & {
   repoRoot: string;
   branch: string;
+  baseRef: string;
+  baseBranch?: string;
   mainSha: string;
   headSha: string;
   mergeBase: string;
@@ -291,30 +293,105 @@ async function collectPullRequestContext(repoRoot: string, prNumber: number): Pr
 }
 
 const STALE_MAIN_TIMEOUT_MS = 15_000;
+const LOCAL_BRANCH_PREFIX = "refs/heads/";
+const REMOTE_REF_PREFIX = "refs/remotes/";
 
-async function resolveStaleMainRef(repoRoot: string): Promise<string> {
-  // Prefer the configured upstream of local main so forks tracking
-  // upstream/main (not origin/main) still get a stale-baseline warning.
-  // Local git only; failures fall back to the legacy origin/main check.
+export type ResolvedBaseRef = {
+  baseRef: string;
+  baseSha: string;
+  baseBranch?: string;
+};
+
+async function resolveCommitish(repoRoot: string, ref: string): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync("git", ["rev-parse", "--symbolic-full-name", "main@{upstream}"], {
+    return await runGitScopeCommand(repoRoot, ["rev-parse", "--verify", `${ref}^{commit}`]);
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveSymbolicFullName(repoRoot: string, ref: string): Promise<string | undefined> {
+  try {
+    const out = await runGitScopeCommand(repoRoot, ["rev-parse", "--symbolic-full-name", ref]);
+    return out || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function remoteBaseRefError(ref: string): Error {
+  return new Error(`Remote ref "${ref}" is not allowed for --base; use a local branch, tag, or commit instead.`);
+}
+
+export async function resolveBaseRef(repoRoot: string, requestedBase?: string): Promise<ResolvedBaseRef> {
+  if (requestedBase !== undefined) {
+    if (requestedBase.startsWith("-")) {
+      throw new Error(`Invalid --base "${requestedBase}": base ref must not start with "-".`);
+    }
+    const symbolic = await resolveSymbolicFullName(repoRoot, requestedBase);
+    const symbolicRefs = symbolic?.split("\n").filter((line) => line.length > 0) ?? [];
+    if (symbolicRefs.some((ref) => ref.startsWith(REMOTE_REF_PREFIX))) {
+      throw remoteBaseRefError(requestedBase);
+    }
+    const resolvedLocalRef = symbolicRefs.some((ref) => ref.startsWith(LOCAL_BRANCH_PREFIX) || ref.startsWith("refs/tags/"));
+    if (!resolvedLocalRef && await resolveCommitish(repoRoot, `${REMOTE_REF_PREFIX}${requestedBase}`) !== undefined) {
+      throw remoteBaseRefError(requestedBase);
+    }
+    const baseSha = await resolveCommitish(repoRoot, requestedBase);
+    if (baseSha === undefined) {
+      throw new Error(`Base ref "${requestedBase}" could not be resolved to a local commit; use a local branch, tag, or commit.`);
+    }
+    const branchRef = symbolicRefs.find((ref) => ref.startsWith(LOCAL_BRANCH_PREFIX));
+    const baseBranch = branchRef?.slice(LOCAL_BRANCH_PREFIX.length);
+    return { baseRef: requestedBase, baseSha, ...(baseBranch !== undefined ? { baseBranch } : {}) };
+  }
+
+  for (const candidate of ["main", "master"]) {
+    const baseSha = await resolveCommitish(repoRoot, `${LOCAL_BRANCH_PREFIX}${candidate}`);
+    if (baseSha !== undefined) return { baseRef: candidate, baseSha, baseBranch: candidate };
+  }
+
+  let originHead: string | undefined;
+  try {
+    originHead = await runGitScopeCommand(repoRoot, ["symbolic-ref", "refs/remotes/origin/HEAD"]);
+  } catch {
+    originHead = undefined;
+  }
+  const originPrefix = "refs/remotes/origin/";
+  if (originHead?.startsWith(originPrefix)) {
+    const candidate = originHead.slice(originPrefix.length);
+    if (candidate.length > 0) {
+      const baseSha = await resolveCommitish(repoRoot, `${LOCAL_BRANCH_PREFIX}${candidate}`);
+      if (baseSha !== undefined) return { baseRef: candidate, baseSha, baseBranch: candidate };
+    }
+  }
+
+  throw new Error("No local default branch found (tried main, master, and origin/HEAD); create a local default branch or pass --base <ref>.");
+}
+
+async function resolveStaleMainRef(repoRoot: string, baseBranch: string): Promise<string> {
+  // Prefer the configured upstream of the local base branch so forks tracking
+  // upstream/<base> (not origin/<base>) still get a stale-baseline warning.
+  // Local git only; failures fall back to origin/<base>.
+  try {
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--symbolic-full-name", `${baseBranch}@{upstream}`], {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: STALE_MAIN_TIMEOUT_MS,
       maxBuffer: 50 * 1024 * 1024,
     });
     const ref = stdout.trim();
-    if (ref.startsWith("refs/remotes/")) return ref;
+    if (ref.startsWith(REMOTE_REF_PREFIX)) return ref;
   } catch {
-    // Fall through to the legacy origin/main check.
+    // Fall through to the origin/<base> check.
   }
-  return "origin/main";
+  return `origin/${baseBranch}`;
 }
 
-async function countStaleMainCommits(repoRoot: string, ref: string): Promise<{ count: number | undefined; reason?: string }> {
+async function countStaleMainCommits(repoRoot: string, baseBranch: string, ref: string): Promise<{ count: number | undefined; reason?: string }> {
   // undefined count on git failure; otherwise the parsed count (0 when up to date).
   try {
-    const { stdout } = await execFileAsync("git", ["rev-list", "--count", `main..${ref}`], {
+    const { stdout } = await execFileAsync("git", ["rev-list", "--count", `${baseBranch}..${ref}`], {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: STALE_MAIN_TIMEOUT_MS,
@@ -332,23 +409,25 @@ export function staleMainFailureReason(error: unknown): string | undefined {
   return prFailureReason(error, undefined, STALE_MAIN_TIMEOUT_MS);
 }
 
-async function resolveStaleMainStatus(repoRoot: string): Promise<{
+async function resolveStaleMainStatus(repoRoot: string, baseBranch?: string): Promise<{
   staleMainCommits?: number;
   staleMainRef?: string;
   staleMainFailure?: string;
 }> {
-  const staleMainUpstream = await resolveStaleMainRef(repoRoot);
-  let staleResult = await countStaleMainCommits(repoRoot, staleMainUpstream);
+  if (baseBranch === undefined) return {};
+  const fallbackRef = `origin/${baseBranch}`;
+  const staleMainUpstream = await resolveStaleMainRef(repoRoot, baseBranch);
+  let staleResult = await countStaleMainCommits(repoRoot, baseBranch, staleMainUpstream);
   let staleCount = staleResult.count;
   let staleFailureReason = staleResult.reason;
   let staleRef = staleMainUpstream;
-  if (staleCount === undefined && staleMainUpstream !== "origin/main") {
+  if (staleCount === undefined && staleMainUpstream !== fallbackRef) {
     // Configured upstream ref never fetched or pruned: fall back to the
-    // legacy origin/main check instead of silently losing the warning.
-    staleResult = await countStaleMainCommits(repoRoot, "origin/main");
+    // origin/<base> check instead of silently losing the warning.
+    staleResult = await countStaleMainCommits(repoRoot, baseBranch, fallbackRef);
     staleCount = staleResult.count;
     staleFailureReason = staleResult.reason;
-    staleRef = "origin/main";
+    staleRef = fallbackRef;
   }
   if (staleCount === undefined) {
     return { staleMainFailure: staleFailureReason };
@@ -362,31 +441,22 @@ async function resolveStaleMainStatus(repoRoot: string): Promise<{
   return {};
 }
 
-export async function resolveReviewScope(repoRoot: string, prNumber?: number, currentBranch?: string): Promise<ReviewScope> {
+export async function resolveReviewScope(repoRoot: string, prNumber?: number, currentBranch?: string, requestedBase?: string): Promise<ReviewScope> {
   // Independent reads run together so one slow git call never stacks behind the rest.
-  // Start optional PR fetch and stale-main check immediately alongside ref resolution.
+  // Start optional PR fetch, HEAD, and branch reads immediately alongside base resolution.
   const prPromise = prNumber !== undefined ? collectPullRequestContext(repoRoot, prNumber) : undefined;
-  const staleMainPromise = resolveStaleMainStatus(repoRoot);
   const headPromise = runGitScopeCommand(repoRoot, ["rev-parse", "HEAD"]);
   const branchPromise = currentBranch !== undefined
     ? Promise.resolve(currentBranch)
     : runGitScopeCommand(repoRoot, ["branch", "--show-current"]);
-  // Prevent unhandled rejections if mainSha fails before we await these.
+  // Prevent unhandled rejections if base resolution fails before we await these.
   headPromise.catch(() => {});
   branchPromise.catch(() => {});
 
-  // Main is awaited alone first: only its failure may report a missing local main,
-  // so a failing HEAD/branch read can never be misattributed to refs/heads/main.
-  let mainSha: string;
-  try {
-    mainSha = await runGitScopeCommand(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    if (/refs\/heads\/main|unknown revision|bad revision|Needed a single revision/i.test(detail)) {
-      throw new Error(`Local main branch is missing (refs/heads/main not found); create local main before running /code-review. (${detail})`, { cause: error });
-    }
-    throw error;
-  }
+  // Base resolution is awaited alone first: only its failure may report a
+  // missing local base, so a failing HEAD/branch read cannot be misattributed.
+  const { baseRef, baseSha: mainSha, baseBranch } = await resolveBaseRef(repoRoot, requestedBase);
+  const staleMainPromise = resolveStaleMainStatus(repoRoot, baseBranch);
   const [branch, headSha] = await Promise.all([branchPromise, headPromise]);
   const baseline = `${mainSha}...${headSha}`;
   const [mergeBase, changedRaw] = await Promise.all([
@@ -420,6 +490,8 @@ export async function resolveReviewScope(repoRoot: string, prNumber?: number, cu
   return {
     repoRoot,
     branch,
+    baseRef,
+    ...(baseBranch !== undefined ? { baseBranch } : {}),
     mainSha,
     headSha,
     mergeBase,

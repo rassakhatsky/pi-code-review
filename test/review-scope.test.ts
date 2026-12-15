@@ -242,7 +242,7 @@ describe("review scope stale-main failure", () => {
     }
   });
 
-  test("reports a missing local main instead of raw git output", async () => {
+  test("reports a missing local default branch instead of raw git output", async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
     try {
       const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -261,7 +261,171 @@ describe("review scope stale-main failure", () => {
         error = caught;
       }
       expect(error).toBeInstanceOf(Error);
-      expect(String(error)).toContain("Local main branch is missing");
+      expect(String(error)).toContain("No local default branch found");
+      expect(String(error)).toContain("--base <ref>");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("review base ref resolution", () => {
+  function initBaseRepo(branch: string) {
+    const root = mkdtempSync(join(tmpdir(), "pi-code-review-scope-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    git("init", "-b", branch);
+    git("config", "user.name", "Pi Code Review Test");
+    git("config", "user.email", "pi-code-review-test@example.com");
+    writeFileSync(join(root, "base.txt"), "base\n");
+    git("add", "base.txt");
+    git("commit", "-m", "base");
+    return { root, git };
+  }
+
+  test("auto-detects main before master and origin/HEAD", async () => {
+    const { root, git } = initBaseRepo("main");
+    try {
+      git("branch", "master");
+      git("branch", "develop");
+      git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop");
+      git("switch", "-c", "review-b");
+      writeFileSync(join(root, "b.txt"), "B\n");
+      git("add", "b.txt");
+      git("commit", "-m", "review B");
+
+      const scope = await resolveReviewScope(root);
+      expect(scope.baseRef).toBe("main");
+      expect(scope.baseBranch).toBe("main");
+      expect(scope.mainSha).toBe(git("rev-parse", "main"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("auto-detects master when main is absent", async () => {
+    const { root, git } = initBaseRepo("master");
+    try {
+      git("switch", "-c", "review-b");
+      writeFileSync(join(root, "b.txt"), "B\n");
+      git("add", "b.txt");
+      git("commit", "-m", "review B");
+
+      const scope = await resolveReviewScope(root);
+      expect(scope.baseRef).toBe("master");
+      expect(scope.baseBranch).toBe("master");
+      expect(scope.mainSha).toBe(git("rev-parse", "master"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("auto-detects the local branch matching origin/HEAD", async () => {
+    const { root, git } = initBaseRepo("develop");
+    try {
+      git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop");
+      git("switch", "-c", "review-b");
+      writeFileSync(join(root, "b.txt"), "B\n");
+      git("add", "b.txt");
+      git("commit", "-m", "review B");
+
+      const scope = await resolveReviewScope(root);
+      expect(scope.baseRef).toBe("develop");
+      expect(scope.baseBranch).toBe("develop");
+      expect(scope.mainSha).toBe(git("rev-parse", "develop"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("resolves an explicit local branch base and runs its stale-baseline check", async () => {
+    const { root, git } = initBaseRepo("main");
+    try {
+      git("switch", "-c", "develop");
+      writeFileSync(join(root, "dev.txt"), "dev\n");
+      git("add", "dev.txt");
+      git("commit", "-m", "develop work");
+      const developSha = git("rev-parse", "HEAD");
+      git("switch", "main");
+      writeFileSync(join(root, "main.txt"), "main\n");
+      git("add", "main.txt");
+      git("commit", "-m", "main work");
+      git("switch", "-c", "topic");
+      writeFileSync(join(root, "topic.txt"), "topic\n");
+      git("add", "topic.txt");
+      git("commit", "-m", "topic work");
+
+      git("switch", "-c", "remote-tip", "develop");
+      for (const name of ["remote-1.txt", "remote-2.txt"]) {
+        writeFileSync(join(root, name), `${name}\n`);
+        git("add", name);
+        git("commit", "-m", name);
+      }
+      git("update-ref", "refs/remotes/origin/develop", git("rev-parse", "HEAD"));
+      git("switch", "topic");
+
+      const scope = await resolveReviewScope(root, undefined, undefined, "develop");
+      expect(scope.baseRef).toBe("develop");
+      expect(scope.baseBranch).toBe("develop");
+      expect(scope.mainSha).toBe(developSha);
+      expect(scope.changedFiles).toEqual(["main.txt", "topic.txt"]);
+      expect(scope.staleMainCommits).toBe(2);
+      expect(scope.staleMainRef).toBe("origin/develop");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("resolves tag, SHA, and HEAD~N bases and skips stale-baseline checks", async () => {
+    const { root, git } = initBaseRepo("main");
+    try {
+      writeFileSync(join(root, "main.txt"), "main\n");
+      git("add", "main.txt");
+      git("commit", "-m", "main work");
+      const mainSha = git("rev-parse", "main");
+      git("tag", "v1");
+      git("switch", "-c", "topic");
+      writeFileSync(join(root, "topic.txt"), "topic\n");
+      git("add", "topic.txt");
+      git("commit", "-m", "topic work");
+
+      git("switch", "-c", "remote-tip");
+      for (const name of ["remote-1.txt", "remote-2.txt"]) {
+        writeFileSync(join(root, name), `${name}\n`);
+        git("add", name);
+        git("commit", "-m", name);
+      }
+      git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"));
+      git("switch", "topic");
+
+      for (const ref of ["v1", mainSha, "HEAD~1"]) {
+        const scope = await resolveReviewScope(root, undefined, undefined, ref);
+        expect(scope.baseRef).toBe(ref);
+        expect(scope.baseBranch).toBeUndefined();
+        expect(scope.mainSha).toBe(mainSha);
+        expect(scope.staleMainCommits).toBeUndefined();
+        expect(scope.staleMainRef).toBeUndefined();
+        expect(scope.staleMainFailureReason).toBeUndefined();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects remote-tracking base refs", async () => {
+    const { root, git } = initBaseRepo("main");
+    try {
+      git("update-ref", "refs/remotes/origin/main", git("rev-parse", "main"));
+      for (const ref of ["origin/main", "refs/remotes/origin/main"]) {
+        let error: unknown;
+        try {
+          await resolveReviewScope(root, undefined, undefined, ref);
+        } catch (caught) {
+          error = caught;
+        }
+        expect(error).toBeInstanceOf(Error);
+        expect(String(error)).toContain("Remote ref");
+        expect(String(error)).toContain("is not allowed for --base");
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

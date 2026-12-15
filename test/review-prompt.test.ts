@@ -9,6 +9,7 @@ import type { ReviewScope } from "../internal/review-scope.ts";
 const scope: ReviewScope = {
   repoRoot: "/repo",
   branch: "feature",
+  baseRef: "main",
   mainSha: "a".repeat(40),
   headSha: "b".repeat(40),
   mergeBase: "c".repeat(40),

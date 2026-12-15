@@ -30,6 +30,8 @@ export interface ReviewTodoScope {
   /** Branch and merge-base are retained to bind model-authored workflow args to the frozen scope. */
   readonly branch?: string;
   readonly mergeBase?: string;
+  /** Local base ref name when it differs from the legacy implicit "main". */
+  readonly baseRef?: string;
   readonly mainSha: string;
   readonly headSha: string;
   readonly changedFiles: readonly string[];
@@ -144,7 +146,7 @@ function isAutoSkippableReviewAgentName(value: unknown): value is AutoSkippableR
 }
 
 const REVIEW_SETUP_TODOS = [
-  { id: "scope", label: "Freeze the extension-provided main...HEAD scope" },
+  { id: "scope", label: "Freeze the extension-provided review scope" },
   { id: "guidance", label: "Read applicable AGENTS.md and repository instructions" },
   { id: "diff", label: "Inspect and summarize the committed diff" },
 ] as const;
@@ -178,6 +180,7 @@ function cloneReviewTodoScope(scope: ReviewTodoScope): ReviewTodoScope {
     ...(scope.repoRoot ? { repoRoot: scope.repoRoot } : {}),
     ...(scope.branch ? { branch: scope.branch } : {}),
     ...(scope.mergeBase ? { mergeBase: scope.mergeBase } : {}),
+    ...(scope.baseRef ? { baseRef: scope.baseRef } : {}),
     mainSha: scope.mainSha,
     headSha: scope.headSha,
     changedFiles: [...scope.changedFiles],
@@ -762,11 +765,14 @@ function parseReviewTodoScope(value: unknown): ReviewTodoScope | undefined {
   if (hasMergeBase && (typeof value.mergeBase !== "string" || value.mergeBase.trim().length === 0)) return undefined;
   const hasTruncated = Object.prototype.hasOwnProperty.call(value, "changedFilesTruncated");
   if (hasTruncated && (!Number.isSafeInteger(value.changedFilesTruncated) || (value.changedFilesTruncated as number) < 0)) return undefined;
+  const hasBaseRef = Object.prototype.hasOwnProperty.call(value, "baseRef");
+  if (hasBaseRef && (typeof value.baseRef !== "string" || value.baseRef.trim().length === 0)) return undefined;
 
   return {
     ...(typeof value.repoRoot === "string" ? { repoRoot: value.repoRoot } : {}),
     ...(typeof value.branch === "string" ? { branch: value.branch } : {}),
     ...(typeof value.mergeBase === "string" ? { mergeBase: value.mergeBase } : {}),
+    ...(typeof value.baseRef === "string" ? { baseRef: value.baseRef } : {}),
     mainSha: value.mainSha,
     headSha: value.headSha,
     changedFiles: [...value.changedFiles] as string[],
