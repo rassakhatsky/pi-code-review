@@ -235,6 +235,8 @@ Suggested tier pairings:
 | Claude | Claude Opus 5.5 (`high` / `xhigh`) | Claude Sonnet 5.5 (`low` / `medium`) |
 | Google | Gemini 4 Neon (`high` / `xhigh`) | Gemini 4 Neon (`low`) |
 | OpenCode Go | `opencode-go/muse-ember-1.1-free` (`max`) | `opencode-go/deepseek-v4.1-flash` (`medium`) |
+| GitHub Copilot (microservices) | GPT-6.2 Sol (`high`) | GPT-6 Luna (`medium`) |
+| GitHub Copilot (monorepo) | Gemini 4 Neon (`high` / `xhigh`) | Gemini 4 Neon (`low`) |
 
 Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the repo file, then the current session's model or thinking level. Model defaults to `inherit` (the session model). The repo file is local-only: it is kept out of git, so never commit it — a tracked copy's saved model pin is ignored with a warning (only thinking still applies), but committing it still leaks thinking levels to anyone who reviews that branch. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
 
