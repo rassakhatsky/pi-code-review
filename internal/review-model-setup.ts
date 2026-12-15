@@ -297,8 +297,8 @@ export async function ensureReviewModelSetup(
   tiers: readonly ReviewAgentTier[],
   currentThinking: string | undefined,
   forceReprompt = false,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<ReviewModelSetupResult> {
-  const env = process.env;
   const settingsStatus = readReviewSettingsFileWithStatus(repoRoot);
   const existing = settingsStatus.file;
   if (settingsStatus.status === "unreadable" && ctx.hasUI) {
@@ -622,17 +622,21 @@ export async function ensureReviewModelSetup(
   return "saved";
 }
 
-export async function formatReviewCurrentConfig(repoRoot: string, currentThinking: string | undefined): Promise<string> {
+export async function formatReviewCurrentConfig(
+  repoRoot: string,
+  currentThinking: string | undefined,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Promise<string> {
   const status = readReviewSettingsFileWithStatus(repoRoot);
   const file = status.file;
   const tracking = await getReviewSettingsTrackingAsync(repoRoot);
-  const source = reviewSettingsSource(process.env, file, tracking);
-  const reviewer = resolveReviewAgentSettings(process.env, currentThinking, "reviewer", file, tracking);
-  const light = resolveReviewAgentSettings(process.env, currentThinking, "light", file, tracking);
+  const source = reviewSettingsSource(env, file, tracking);
+  const reviewer = resolveReviewAgentSettings(env, currentThinking, "reviewer", file, tracking);
+  const light = resolveReviewAgentSettings(env, currentThinking, "light", file, tracking);
   const where = source === "env" ? "environment" : source === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : "the session";
-  const fixDefaults = resolveReviewFixDefaults(process.env, file, tracking);
-  const fixSource = reviewFixSource(process.env, file, tracking);
-  const fixCoverage = reviewFixEnvCoverage(process.env);
+  const fixDefaults = resolveReviewFixDefaults(env, file, tracking);
+  const fixSource = reviewFixSource(env, file, tracking);
+  const fixCoverage = reviewFixEnvCoverage(env);
   const fixEnvPinned = fixCoverage.landing || fixCoverage.auto || fixCoverage.selection;
   const fixWhere =
     fixSource === "environment" ? "environment" : fixSource === "repo" ? REVIEW_SETTINGS_RELATIVE_PATH : fixSource === "mixed" ? (fixEnvPinned ? "mixed sources (see pins below)" : "mixed sources") : "safe defaults";
@@ -647,12 +651,12 @@ export async function formatReviewCurrentConfig(repoRoot: string, currentThinkin
   if (fixTrackingWarning) lines.push(fixTrackingWarning);
   const invalidFix = findInvalidReviewFields(status.record).fix;
   if (invalidFix.length > 0) lines.push(`Review settings file has unrecognized fix defaults for ${invalidFix.join(", ")}; falling back to safe defaults until fixed.`);
-  for (const warning of collectInvalidReviewFixEnvWarnings(process.env)) {
+  for (const warning of collectInvalidReviewFixEnvWarnings(env)) {
     lines.push(warning);
   }
   const envPinned: string[] = [];
-  if (reviewTierCoveredByEnv(process.env, "reviewer")) envPinned.push("reviewer");
-  if (reviewTierCoveredByEnv(process.env, "light")) envPinned.push("light");
+  if (reviewTierCoveredByEnv(env, "reviewer")) envPinned.push("reviewer");
+  if (reviewTierCoveredByEnv(env, "light")) envPinned.push("light");
   if (envPinned.length > 0) {
     lines.push(`Env overrides file for: ${envPinned.join(", ")}. Unset PI_REVIEW_* to let the file apply.`);
   }

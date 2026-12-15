@@ -295,6 +295,102 @@ describe("code review workflow delegation", () => {
     });
   });
 
+  test("skips automatic retry when a reviewer times out and preserves completed lenses", async () => {
+    const calls: WorkflowTask[][] = [];
+    const timedOutKey = "code-simplifier";
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        return tasks.map(({ key }) => key === timedOutKey
+          ? {
+            key,
+            ok: false,
+            state: "failed",
+            error: "Task timed out after 600000ms",
+            terminalOutcome: { state: "timeout", reason: "reviewer deadline exceeded" },
+          }
+          : {
+            key,
+            ok: true,
+            state: "completed",
+            output: `output:${key}`,
+          });
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as WorkflowResult[];
+
+    expect(calls).toHaveLength(1);
+    expect(result).toHaveLength(8);
+    expect(result.filter((receipt) => receipt.ok === true)).toHaveLength(7);
+    expect(result.find((receipt) => receipt.key === timedOutKey)).toMatchObject({
+      key: timedOutKey,
+      ok: false,
+      state: "failed",
+      error: "Task timed out after 600000ms",
+    });
+  });
+
+  test("skips automatic retry when a reviewer is stopped or cancelled, or when fan-out is aborted", async () => {
+    const failedKey = "code-simplifier";
+    const runWorkflow = createWorkflowFunction();
+
+    const nonRetryableReceipts = [
+      { key: failedKey, ok: false, state: "failed", stopped: true, error: "run ended" },
+      { key: failedKey, ok: false, state: "cancelled" },
+      { key: failedKey, ok: false, state: "Timed Out", error: "deadline exceeded" },
+      { key: failedKey, ok: false, state: "failed", error: "Task timed-out after 600000ms" },
+      { key: failedKey, ok: false, state: "failed", error: "Task stopped by user" },
+    ];
+
+    for (const failedReceipt of nonRetryableReceipts) {
+      const calls: WorkflowTask[][] = [];
+      const result = await runWorkflow({
+        ...validScopeArgs,
+        runtimeAgents: runtimeAgentNames,
+        selectedChecklistId: "full",
+        selectedRuntimeAgent: "full",
+      }, {
+        all: async (tasks) => {
+          calls.push(tasks);
+          return tasks.map(({ key }) => key === failedKey
+            ? failedReceipt
+            : { key, ok: true, state: "completed", output: `output:${key}` });
+        },
+      }) as WorkflowResult[];
+
+      expect(calls).toHaveLength(1);
+      expect(result.filter((receipt) => receipt.ok === true)).toHaveLength(7);
+      expect(result.find((receipt) => receipt.key === failedKey)).toMatchObject({
+        key: failedKey,
+        ok: false,
+      });
+    }
+
+    const abortCalls: WorkflowTask[][] = [];
+    const abortedResult = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, {
+      all: async (tasks) => {
+        abortCalls.push(tasks);
+        throw new Error("This operation was aborted");
+      },
+    }) as WorkflowResult[];
+
+    expect(abortCalls).toHaveLength(1);
+    expect(abortedResult).toHaveLength(8);
+    expect(abortedResult.every((receipt) => receipt.ok === false)).toBe(true);
+  });
+
   test("retries each reviewer after initial fan-out rejection", async () => {
     const calls: WorkflowTask[][] = [];
     let initialFanout = true;
