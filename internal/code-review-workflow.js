@@ -162,6 +162,7 @@ if (passesToRun.length === 0) {
 }
 
 const MAX_REVIEWER_ATTEMPTS = 2;
+const REVIEWER_TIMEOUT_MS = 10 * 60 * 1000;
 
 function reviewerResultKey(result) {
   if (!result || typeof result !== "object") return undefined;
@@ -194,6 +195,7 @@ function reviewerTask({ key, agent, lens }) {
     agent,
     task: "Return findings only. " + sharedContext + " Checklist ID: " + key + " Lens: " + lens,
     async: false,
+    timeoutMs: REVIEWER_TIMEOUT_MS,
   };
 }
 

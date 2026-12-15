@@ -819,6 +819,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         WORKFLOW_SCRIPT_PATH,
       );
       if (!validation.valid) {
+        if (lifecycle.reviewToolFailureDiagnostic !== undefined && !(isRecord(input) && input.workflow !== undefined)) {
+          return;
+        }
         lifecycle.reviewSubagentResultDiagnostic = validation.diagnostic;
         lifecycle.reviewWorkflowRetryEligible = true;
         return;
