@@ -51,7 +51,7 @@ If the resolved scope block is absent (for example, when following the workflow 
 - merge-base SHA between the base ref and `HEAD`
 - committed changed files from `<base>...HEAD`
 
-Preferred commands (replace `main` with the resolved local base ref when `--base <ref>` was supplied):
+Preferred commands (replace `main` with the resolved local base ref whenever it is not `main` — auto-detected or supplied with `--base <ref>`):
 
 ```bash
 git branch --show-current
