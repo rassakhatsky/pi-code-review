@@ -163,6 +163,39 @@ if (passesToRun.length === 0) {
 
 const MAX_REVIEWER_ATTEMPTS = 2;
 const REVIEWER_TIMEOUT_MS = 10 * 60 * 1000;
+const NON_RETRYABLE_STATES = new Set([
+  "timeout",
+  "timed_out",
+  "timed-out",
+  "cancelled",
+  "canceled",
+  "aborted",
+  "stopped",
+]);
+const NON_RETRYABLE_PATTERN = /\b(?:timed?\s*out|timeout|aborted|cancelled|canceled)\b/i;
+
+function normalizeStateValue(value) {
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim().toLowerCase() || undefined : undefined;
+}
+
+function shouldSkipReviewerRetry(result) {
+  if (!result || typeof result !== "object") return false;
+  if (result.stopped === true || result.interrupted === true) return true;
+  const state = normalizeStateValue(result.state);
+  if (state !== undefined && NON_RETRYABLE_STATES.has(state)) return true;
+  const outcome = result.terminalOutcome;
+  if (outcome && typeof outcome === "object") {
+    const outcomeState = normalizeStateValue(outcome.state ?? outcome.status);
+    if (outcomeState !== undefined && NON_RETRYABLE_STATES.has(outcomeState)) return true;
+  }
+  const diagnostics = [
+    result.error,
+    result.reason,
+    result.message,
+    typeof outcome === "string" ? outcome : outcome?.reason ?? outcome?.error ?? outcome?.message,
+  ];
+  return diagnostics.some((value) => typeof value === "string" && NON_RETRYABLE_PATTERN.test(value));
+}
 
 function reviewerResultKey(result) {
   if (!result || typeof result !== "object") return undefined;
@@ -264,12 +297,15 @@ for (const result of results) {
   }
 }
 
-// Retry only the reviewer passes that returned no usable successful receipt.
-// A transient provider failure must not invalidate the other successful
-// reviewer passes or turn the whole review into an all-or-nothing operation.
+// Retry only the reviewer passes that returned no usable successful receipt
+// due to a transient failure. Skip automatic retries for timed-out, stopped,
+// or cancelled lenses so a slow lens never traps the user in another full
+// timeout window and completed lenses are preserved immediately.
 const retryTasks = reviewerTasks.filter((task) => {
   const result = resultsByKey.get(task.key);
-  return result === undefined || !reviewerResultSucceeded(result);
+  if (result === undefined) return true;
+  if (reviewerResultSucceeded(result)) return false;
+  return !shouldSkipReviewerRetry(result);
 });
 
 if (retryTasks.length > 0 && MAX_REVIEWER_ATTEMPTS > 1) {
