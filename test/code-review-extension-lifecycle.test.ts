@@ -683,6 +683,31 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
   });
 
+  test("does not retry the workflow after a timed-out fanout followed by a validator call and completed report", async () => {
+    const { harness, context } = startLifecycleTurn();
+
+    await startReviewTurn(harness, "code-review", "", context);
+    await harness.lifecycle.get("tool_result")?.(
+      {
+        toolName: "subagent",
+        isError: true,
+        input: { workflow: WORKFLOW_SCRIPT_PATH, async: false },
+        content: [{ type: "text", text: "Workflow failed: Workflow script timed out after 1800000ms." }],
+        details: { mode: "workflow", results: [] },
+      },
+      context,
+    );
+    await harness.lifecycle.get("tool_result")?.(
+      subagentResult({ agent: "pcr-validator", task: "Validate findings" }, { mode: "single", results: [] }),
+      context,
+    );
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context);
+
+    expect(harness.sentMessages).toHaveLength(1);
+    expect(harness.appendedStates.at(-1)?.active).toBe(false);
+  });
+
   test("does not dispatch a retry when retry checklist persistence fails", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
@@ -786,6 +811,8 @@ describe("code review extension foreground lifecycle", () => {
       const expectedScope = {
         repoRoot,
         branch: "review-b",
+        baseRef: "main",
+        baseBranch: "main",
         mainSha,
         headSha: expectedHeadSha,
         mergeBase: mainSha,
@@ -801,6 +828,7 @@ describe("code review extension foreground lifecycle", () => {
 
       const bridge = readFileSync(bridgePath, "utf8");
       expect(bridge).toContain(`repoRoot: ${JSON.stringify(expectedScope.repoRoot)}`);
+      expect(bridge).toContain(`baseRef: ${JSON.stringify(expectedScope.baseRef)}`);
       expect(bridge).toContain(`mainSha: ${JSON.stringify(expectedScope.mainSha)}`);
       expect(bridge).toContain(`headSha: ${JSON.stringify(expectedScope.headSha)}`);
       expect(bridge).toContain(`changedFiles: Object.freeze(${JSON.stringify(expectedScope.changedFiles)})`);

@@ -16,6 +16,7 @@ export const REVIEW_COMMAND_OPTIONS = [
   { flag: "--nits", help: "Include nitpick (non-blocking) feedback; dropped by default" },
   { flag: "--reviewer", help: "Append compact per-issue comments for the PR author (location, issue, check, optional fix)" },
   { flag: "--pr <n>", help: "Add PR #n title/body as author-intent context (uses gh)" },
+  { flag: "--base <ref>", help: "Compare against a local base ref instead of the auto-detected default branch" },
   { flag: "--comment", help: "Post validated findings as inline PR comments (requires --pr <n>)" },
   { flag: "--loop", help: "Review, auto-fix, and re-review until clean (max 3 rounds)" },
   { flag: "--fix", help: "Apply fixes from the last review report (supports --all, --commit, --leave-unstaged)" },
@@ -62,6 +63,7 @@ export type ParsedReviewCommand =
     fixAll: boolean;
     noAutoFix: boolean;
     prNumber?: number;
+    baseRef?: string;
     commentReview: boolean;
     mode: ReviewTodoMode;
     agents?: ReviewAgentName[];
@@ -85,6 +87,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   let fixAll = false;
   let noAutoFix = false;
   let prNumber: number | undefined;
+  let baseRef: string | undefined;
   let commentReview = false;
   const onlyAgents: ReviewAgentName[] = [];
 
@@ -201,12 +204,36 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       index++;
       continue;
     }
+    if (token === "--base") {
+      if (baseRef !== undefined) {
+        return {
+          kind: "error",
+          message: "/code-review --base can be used only once with a single local ref.",
+        };
+      }
+      const value = tokens[index + 1];
+      if (value === undefined || value.length === 0 || value.startsWith("-")) {
+        return {
+          kind: "error",
+          message: "/code-review --base requires a local ref value, e.g. /code-review --base develop or /code-review --base HEAD~1.",
+        };
+      }
+      if (value.startsWith("refs/remotes/")) {
+        return {
+          kind: "error",
+          message: `Remote ref "${value}" is not allowed for --base; use a local branch, tag, or commit instead.`,
+        };
+      }
+      baseRef = value;
+      index++;
+      continue;
+    }
     unknownTokens.push(token);
   }
   if (unknownTokens.length > 0) {
     return {
       kind: "error",
-      message: `/code-review accepts only ${formatReviewCommandFlags()}; it reviews the current branch against local main.`,
+      message: `/code-review accepts only ${formatReviewCommandFlags()}; it reviews the current branch against a local base branch.`,
     };
   }
   if (hasHelp) return { kind: "help" };
@@ -234,7 +261,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
       message: "/code-review --loop cannot be combined with --no-auto-fix; --loop always runs auto-fix with per-fix commits.",
     };
   }
-  if (loopReview && reviewerReview && !fullReview && !nitsReview && !deepReview && !quickReview && onlyAgents.length === 0 && prNumber === undefined) {
+  if (loopReview && reviewerReview && !fullReview && !nitsReview && !deepReview && !quickReview && onlyAgents.length === 0 && prNumber === undefined && baseRef === undefined) {
     return {
       kind: "error",
       message: "/code-review --loop cannot be combined with bare --reviewer; --loop runs a fresh review with auto-fix and re-review, while bare --reviewer reuses the last report without re-running reviewers.",
@@ -249,16 +276,16 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
   // Collapse the landing axis to a single optional once mutual exclusivity
   // above rules out the both-flags case, so the run type cannot express it.
   const fixLanding = commitPerFix ? "per-fix-commit" : leaveUnstaged ? "unstaged" : undefined;
-  if (fixReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || configReview || onlyAgents.length > 0 || prNumber !== undefined || commentReview)) {
+  if (fixReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || configReview || onlyAgents.length > 0 || prNumber !== undefined || baseRef !== undefined || commentReview)) {
     return {
       kind: "error",
-      message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --config, --only <agent[,agent...]>, --pr <n>, or --comment; run it alone after a completed or incomplete review with a published report.",
+      message: "/code-review --fix cannot be combined with --quick, --deep, --full, --nits, --reviewer, --config, --only <agent[,agent...]>, --pr <n>, --base <ref>, or --comment; run it alone after a completed or incomplete review with a published report.",
     };
   }
-  if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgents.length > 0 || prNumber !== undefined || commentReview || fixLanding !== undefined || fixAll || noAutoFix)) {
+  if (configReview && (quickReview || deepReview || fullReview || nitsReview || reviewerReview || fixReview || onlyAgents.length > 0 || prNumber !== undefined || baseRef !== undefined || commentReview || fixLanding !== undefined || fixAll || noAutoFix)) {
     return {
       kind: "error",
-      message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --all, --commit, --leave-unstaged, --no-auto-fix, --only <agent[,agent...]>, --pr <n>, or --comment; run it alone to show the current configuration and re-run setup.",
+      message: "/code-review --config cannot be combined with --quick, --deep, --full, --nits, --reviewer, --fix, --all, --commit, --leave-unstaged, --no-auto-fix, --only <agent[,agent...]>, --pr <n>, --base <ref>, or --comment; run it alone to show the current configuration and re-run setup.",
     };
   }
   if (commentReview && prNumber === undefined) {
@@ -321,7 +348,7 @@ export function parseReviewCommandArgs(args: string): ParsedReviewCommand {
     mode = "single";
     agents = ["code-reviewer"];
   }
-  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, commentReview, mode, agents };
+  return { kind: "run", fullReview, nitsReview, reviewerReview, quickReview, deepReview, fixReview, configReview, loopReview, fixLanding, fixAll, noAutoFix, prNumber, baseRef, commentReview, mode, agents };
 }
 
 export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] | null {
@@ -347,7 +374,7 @@ export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] 
     return items.length > 0 ? items : null;
   }
 
-  if (previousToken === "--pr") {
+  if (previousToken === "--pr" || previousToken === "--base") {
     return null;
   }
 
@@ -362,7 +389,8 @@ export function getReviewCommandCompletions(prefix: string): AutocompleteItem[] 
     // A `help` result only counts for --help itself: with --help already in
     // the prefix the parser short-circuits before exclusion checks, so
     // accepting `help` there would offer every incompatible combination.
-    const probe = argHint ? `${lead}${flagName} ${flagName === "--pr" ? "1" : REVIEW_AGENT_NAMES[0]}` : `${lead}${flagName}`;
+    const probeValue = flagName === "--pr" ? "1" : flagName === "--base" ? "main" : REVIEW_AGENT_NAMES[0];
+    const probe = argHint ? `${lead}${flagName} ${probeValue}` : `${lead}${flagName}`;
     const probeKind = parseReviewCommandArgs(probe).kind;
     if (probeKind === "error" || (probeKind === "help" && flagName !== "--help")) continue;
     items.push({

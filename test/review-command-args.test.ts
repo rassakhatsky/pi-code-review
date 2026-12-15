@@ -15,6 +15,9 @@ describe("review command args", () => {
     expect(parseReviewCommandArgs("--pr 123")).toEqual(
       expect.objectContaining({ kind: "run", prNumber: 123 }),
     );
+    expect(parseReviewCommandArgs("--base develop")).toEqual(
+      expect.objectContaining({ kind: "run", baseRef: "develop" }),
+    );
     expect(parseReviewCommandArgs("--nits --full")).toEqual(
       expect.objectContaining({ kind: "run", nitsReview: true, fullReview: true }),
     );
@@ -34,6 +37,32 @@ describe("review command args", () => {
     expect(parseReviewCommandArgs("--pr 1 --pr 2").kind).toBe("error");
     expect(parseReviewCommandArgs("--pr 99999999999999999999").kind).toBe("error");
     expect(parseReviewCommandArgs("--pr 9007199254740993").kind).toBe("error");
+  });
+
+  test("parses --base local refs and rejects missing, duplicate, and remote values", () => {
+    for (const ref of ["develop", "v1.2.3", "HEAD~2", "a".repeat(40)]) {
+      expect(parseReviewCommandArgs(`--base ${ref}`)).toEqual(
+        expect.objectContaining({ kind: "run", baseRef: ref }),
+      );
+    }
+    expect(parseReviewCommandArgs("--base").kind).toBe("error");
+    expect(parseReviewCommandArgs("--base --quick").kind).toBe("error");
+    expect(parseReviewCommandArgs("--base main --base develop").kind).toBe("error");
+    const remote = parseReviewCommandArgs("--base refs/remotes/origin/main");
+    expect(remote.kind).toBe("error");
+    if (remote.kind === "error") expect(remote.message).toContain("Remote ref");
+  });
+
+  test("rejects --base with --fix or --config and accepts it with review intent flags", () => {
+    for (const args of ["--fix --base main", "--config --base main"]) {
+      expect(parseReviewCommandArgs(args).kind).toBe("error");
+    }
+    for (const args of ["--loop --base develop", "--pr 123 --base develop", "--only code-reviewer --base develop", "--loop --reviewer --base develop"]) {
+      expect(parseReviewCommandArgs(args)).toEqual(
+        expect.objectContaining({ kind: "run", baseRef: "develop" }),
+      );
+    }
+    expect(parseReviewCommandArgs("--loop --reviewer").kind).toBe("error");
   });
 
   test("matches --only agent names case-insensitively", () => {
@@ -109,6 +138,7 @@ describe("review command args", () => {
       fixAll: false,
       noAutoFix: false,
       prNumber: undefined,
+      baseRef: undefined,
       commentReview: false,
       mode: "full",
       agents: undefined,
@@ -219,7 +249,7 @@ describe("review command args", () => {
       expect(error.message).toContain(flag);
       // And every tabled flag parses: --only/--pr need their values,
       // fix-scoped overrides need --fix (except --no-auto-fix).
-      const probe = flag === "--only <agent[,agent...]>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag === "--comment" ? "--pr 1 --comment" : flag === "--commit" || flag === "--leave-unstaged" || flag === "--all" ? `--fix ${flag}` : flag;
+      const probe = flag === "--only <agent[,agent...]>" ? "--only code-reviewer" : flag === "--pr <n>" ? "--pr 1" : flag === "--base <ref>" ? "--base main" : flag === "--comment" ? "--pr 1 --comment" : flag === "--commit" || flag === "--leave-unstaged" || flag === "--all" ? `--fix ${flag}` : flag;
       expect(parseReviewCommandArgs(probe).kind).not.toBe("error");
     }
   });
@@ -239,6 +269,7 @@ describe("getReviewCommandCompletions", () => {
     const all = getReviewCommandCompletions("");
     expect(all?.length).toBe(REVIEW_COMMAND_OPTIONS.length - 4);
     expect(all?.find((item) => item.label === "--only <agent[,agent...]>")?.value).toBe("--only ");
+    expect(all?.find((item) => item.label === "--base <ref>")?.value).toBe("--base ");
     expect(all?.find((item) => item.label === "--quick")?.value).toBe("--quick ");
     expect(all?.some((item) => item.label === "--all")).toBe(false);
     expect(all?.some((item) => item.label === "--commit")).toBe(false);
@@ -289,6 +320,7 @@ describe("getReviewCommandCompletions", () => {
 
     expect(getReviewCommandCompletions("--only nope")).toBeNull();
     expect(getReviewCommandCompletions("--pr ")).toBeNull();
+    expect(getReviewCommandCompletions("--base ")).toBeNull();
     // Lens values go through the same parser probe as flags.
     expect(getReviewCommandCompletions("--fix --only ")).toBeNull();
     expect(getReviewCommandCompletions("--quick --only ")).toBeNull();
@@ -302,7 +334,7 @@ describe("getReviewCommandCompletions", () => {
 
   test("completes flags after a completed --only or --pr value", () => {
     const afterOnly = getReviewCommandCompletions("--only code-reviewer ");
-    expect(afterOnly?.map((item) => item.label)).toEqual(["--nits", "--reviewer", "--pr <n>", "--loop", "--no-auto-fix", "--help"]);
+    expect(afterOnly?.map((item) => item.label)).toEqual(["--nits", "--reviewer", "--pr <n>", "--base <ref>", "--loop", "--no-auto-fix", "--help"]);
     expect(afterOnly?.every((item) => item.value.startsWith("--only code-reviewer "))).toBe(true);
     expect(afterOnly?.some((item) => item.label === "--quick")).toBe(false);
     expect(afterOnly?.find((item) => item.label === "--nits")?.value).toBe("--only code-reviewer --nits ");

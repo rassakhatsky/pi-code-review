@@ -58,8 +58,9 @@ export async function runReviewReviewerMode(
     ctx.ui.notify("Last review ended incomplete; generating comments from the published report.", "warning");
   }
   const reviewerScope = completed.scope;
+  const reviewerBaseLabel = reviewerScope.baseRef ?? "main";
   // The report describes the pinned review HEAD. Refuse when the branch or
-  // local main moved since, so comments never describe code they did not review.
+  // local base moved since, so comments never describe code they did not review.
   let reviewerRepoRoot: string | undefined;
   try {
     reviewerRepoRoot = reviewerScope.repoRoot ?? await resolveRepoRootAsync(ctx.cwd);
@@ -72,9 +73,9 @@ export async function runReviewReviewerMode(
     ctx.ui.notify("Not a git repository; run /code-review inside a git working tree; running a fresh review with comments instead.", "warning");
     return false;
   }
-  const baseline = await readCurrentFixBaseline(reviewerRepoRoot);
+  const baseline = await readCurrentFixBaseline(reviewerRepoRoot, reviewerScope.baseRef, reviewerScope.baseBranch);
   if (baseline.headSha === undefined || baseline.mainSha === undefined) {
-    ctx.ui.notify("Could not verify HEAD and local main; running a fresh review with comments instead.", "warning");
+    ctx.ui.notify(`Could not verify HEAD and local ${reviewerBaseLabel}; running a fresh review with comments instead.`, "warning");
     return false;
   }
   if (baseline.headSha !== reviewerScope.headSha) {
@@ -82,7 +83,7 @@ export async function runReviewReviewerMode(
     return false;
   }
   if (baseline.mainSha !== reviewerScope.mainSha) {
-    ctx.ui.notify(`Local main moved since the last review (reviewed ${reviewerScope.mainSha}, now ${baseline.mainSha}); running a fresh review with comments instead.`, "warning");
+    ctx.ui.notify(`Local ${reviewerBaseLabel} moved since the last review (reviewed ${reviewerScope.mainSha}, now ${baseline.mainSha}); running a fresh review with comments instead.`, "warning");
     return false;
   }
   // A fresh or compacted session has no report in model context; fall
@@ -133,7 +134,7 @@ export async function runReviewReviewerMode(
   }
   const reviewerMessage = [
     "[pi-code-review] Generate reviewer comments.",
-    `Branch ${reviewerScope.branch || "(detached)"} at ${reviewerScope.headSha} (local main ${reviewerScope.mainSha}).`,
+    `Branch ${reviewerScope.branch || "(detached)"} at ${reviewerScope.headSha} (local ${reviewerBaseLabel} ${reviewerScope.mainSha}).`,
     // security: same display sanitizer as review prompts; the model needs no raw paths here.
     `Changed files: ${reviewerScope.changedFiles.slice(0, MAX_PROMPT_CHANGED_FILES).map((file) => sanitizeReviewPathForPrompt(file)).join(", ")}${reviewerScope.changedFiles.length > MAX_PROMPT_CHANGED_FILES ? `, ... (+${reviewerScope.changedFiles.length - MAX_PROMPT_CHANGED_FILES} more)` : ""}${reviewerScope.changedFilesTruncated ? ` (+${reviewerScope.changedFilesTruncated} more files beyond the reviewed scope)` : ""}.`,
     "Last published review report (authoritative; generate comments only from its Findings):",

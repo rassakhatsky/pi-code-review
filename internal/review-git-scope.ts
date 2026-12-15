@@ -237,14 +237,21 @@ function historyOptionConsumesNextArgument(arg: string, subcommand?: string) {
   return undefined;
 }
 
+function isAllowedScopedRange(arg: string, allowSymmetricRange: boolean, baseRef: string): boolean {
+  // Legacy scopes without a baseRef default to "main" at the violation
+  // entry points, so the configured base range alone covers both cases.
+  return arg === `${baseRef}..HEAD` || (allowSymmetricRange && arg === `${baseRef}...HEAD`);
+}
+
 function shouldSkipUnknownHistoryOptionOperand(
   args: string[],
   index: number,
   allowSymmetricRange: boolean,
+  baseRef: string,
 ) {
   const value = args[index + 1];
   if (value === undefined || value === "--" || value.startsWith("-")) return false;
-  if (value === "main..HEAD" || (allowSymmetricRange && value === "main...HEAD")) return false;
+  if (isAllowedScopedRange(value, allowSymmetricRange, baseRef)) return false;
   return true;
 }
 
@@ -252,6 +259,7 @@ function hasLocalMainRange(
   args: string[],
   subcommandIndex: number,
   allowSymmetricRange: boolean,
+  baseRef: string,
   changedFiles?: readonly string[],
 ) {
   let foundRange = false;
@@ -261,7 +269,7 @@ function hasLocalMainRange(
     if (arg === undefined) continue;
     if (arg === "--") return foundRange;
 
-    if (arg === "main..HEAD" || (allowSymmetricRange && arg === "main...HEAD")) {
+    if (isAllowedScopedRange(arg, allowSymmetricRange, baseRef)) {
       if (foundRange) return false;
       foundRange = true;
       continue;
@@ -270,7 +278,7 @@ function hasLocalMainRange(
     if (arg.startsWith("-")) {
       const consumesNextArgument = historyOptionConsumesNextArgument(arg, args[subcommandIndex]);
       if (consumesNextArgument === undefined) {
-        if (shouldSkipUnknownHistoryOptionOperand(args, index, allowSymmetricRange)) index += 1;
+        if (shouldSkipUnknownHistoryOptionOperand(args, index, allowSymmetricRange, baseRef)) index += 1;
         continue;
       }
       if (consumesNextArgument) {
@@ -307,7 +315,7 @@ function hasForbiddenHistoryArgument(args: string[]) {
   });
 }
 
-function hasRemoteRef(args: string[], subcommandIndex: number) {
+function hasRemoteRef(args: string[], subcommandIndex: number, baseRef: string) {
   for (let index = subcommandIndex + 1; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === undefined || arg === "--") return false;
@@ -315,7 +323,7 @@ function hasRemoteRef(args: string[], subcommandIndex: number) {
     if (arg.startsWith("-")) {
       const consumesNextArgument = historyOptionConsumesNextArgument(arg, args[subcommandIndex]);
       if (consumesNextArgument === undefined) {
-        if (shouldSkipUnknownHistoryOptionOperand(args, index, false)) index += 1;
+        if (shouldSkipUnknownHistoryOptionOperand(args, index, false, baseRef)) index += 1;
       } else if (consumesNextArgument) {
         index += 1;
       }
@@ -386,7 +394,7 @@ function hasPersistentAlternateRepositoryEnvironment(words: string[]) {
  */
 export function reviewGitScopeViolation(
   command: string,
-  reviewScope?: Pick<ReviewDiffScope, "changedFiles">,
+  reviewScope?: Pick<ReviewDiffScope, "changedFiles" | "baseRef">,
 ): string | undefined {
   return reviewGitScopeViolationTokens(tokenizeShellCommand(command), command, reviewScope);
 }
@@ -395,7 +403,7 @@ export function reviewGitScopeViolation(
 // violation checks share one tokenization.
 export function reviewBashScopeViolation(
   command: string,
-  reviewScope?: Pick<ReviewDiffScope, "changedFiles">,
+  reviewScope?: Pick<ReviewDiffScope, "changedFiles" | "baseRef">,
 ): string | undefined {
   const tokens = tokenizeShellCommand(command);
   return reviewGitScopeViolationTokens(tokens, command, reviewScope)
@@ -405,8 +413,9 @@ export function reviewBashScopeViolation(
 function reviewGitScopeViolationTokens(
   tokens: TokenizedShellCommand,
   command: string,
-  reviewScope?: Pick<ReviewDiffScope, "changedFiles">,
+  reviewScope?: Pick<ReviewDiffScope, "changedFiles" | "baseRef">,
 ): string | undefined {
+  const baseRef = reviewScope?.baseRef ?? "main";
   if (hasShellSubstitution(command) || hasUnsupportedShellWrapperTokens(tokens)) return REVIEW_OPAQUE_SHELL_REASON;
   if (hasUnresolvedShellExecutableTokens(tokens)) return REVIEW_DYNAMIC_EXECUTABLE_REASON;
   if (hasUnquotedShellSeparator(command)) return REVIEW_MULTIPLE_COMMANDS_REASON;
@@ -420,21 +429,21 @@ function reviewGitScopeViolationTokens(
       || hasAlternateRepositoryWrapper(prefix)
       || hasAlternateRepositorySelector(args)
     ) {
-      return "Blocked alternate Git repository. Review history and diffs must use the checked-out repository's local main and HEAD; do not use -C, --git-dir, --namespace, --work-tree, or repository-selecting Git environment variables.";
+      return "Blocked alternate Git repository. Review history and diffs must use the checked-out repository's local base and HEAD; do not use -C, --git-dir, --namespace, --work-tree, or repository-selecting Git environment variables.";
     }
 
     if (!subcommand) continue;
 
     if (hasForbiddenScopeArgument(args)) {
-      return "Blocked Git scope expansion. Review history and diffs must not use --all, remote/ref discovery, reflogs, or staged changes; use local main and HEAD only.";
+      return "Blocked Git scope expansion. Review history and diffs must not use --all, remote/ref discovery, reflogs, or staged changes; use the local base and HEAD only.";
     }
 
     if (hasForbiddenHistoryArgument(args)) {
       return "Blocked Git history output. Review commands must not write files; use the supplied committed diff or review_diff instead.";
     }
 
-    if (hasRemoteRef(args, subcommandIndex)) {
-      return "Blocked remote Git ref. This review must use the checked-out repository's local main and HEAD, not origin/*, upstream/*, or refs/remotes/*.";
+    if (hasRemoteRef(args, subcommandIndex, baseRef)) {
+      return "Blocked remote Git ref. This review must use the checked-out repository's local base and HEAD, not origin/*, upstream/*, or refs/remotes/*.";
     }
 
     if (subcommand === "status") {
@@ -442,21 +451,21 @@ function reviewGitScopeViolationTokens(
     }
 
     if (subcommand === "diff") {
-      if (!hasLocalMainRange(args, subcommandIndex, true, reviewScope?.changedFiles)) {
-        return "Blocked unscoped Git diff. Use git diff main...HEAD ... or the supplied committed diff/review_diff instead of reading working-tree changes.";
+      if (!hasLocalMainRange(args, subcommandIndex, true, baseRef, reviewScope?.changedFiles)) {
+        return `Blocked unscoped Git diff. Use git diff ${baseRef}...HEAD ... or the supplied committed diff/review_diff instead of reading working-tree changes.`;
       }
       continue;
     }
 
     if (BOUNDED_HISTORY_COMMANDS.has(subcommand)) {
-      if (!hasLocalMainRange(args, subcommandIndex, false)) {
-        return `Blocked unscoped Git ${subcommand}. Use git ${subcommand} main..HEAD ... for history inside this review's local-main range.`;
+      if (!hasLocalMainRange(args, subcommandIndex, false, baseRef)) {
+        return `Blocked unscoped Git ${subcommand}. Use git ${subcommand} ${baseRef}..HEAD ... for history inside this review's local base range.`;
       }
       continue;
     }
 
     if (UNSCOPED_HISTORY_COMMANDS.has(subcommand)) {
-      return `Blocked unscoped Git ${subcommand}. Use the supplied committed diff/review_diff or a bounded local-main history command.`;
+      return `Blocked unscoped Git ${subcommand}. Use the supplied committed diff/review_diff or a bounded local base history command.`;
     }
 
     if (GIT_MUTATING_COMMANDS.has(subcommand)) {

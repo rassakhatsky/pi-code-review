@@ -46,6 +46,7 @@ export type ReviewLoopOrchestrationDeps = {
     fullReview?: boolean,
     prNumber?: number,
     currentBranch?: string,
+    baseRef?: string,
   ) => Promise<PreparedReview>;
   startAndDispatchReview: (
     ctx: ExtensionContext,
@@ -139,7 +140,7 @@ export function createReviewLoopOrchestration({
     const loopPr = loopIntent?.prNumber;
     let loopPrepared: PreparedReview;
     try {
-      loopPrepared = await prepareReview(ctx, loopMode, loopAgents, false, loopPr, undefined);
+      loopPrepared = await prepareReview(ctx, loopMode, loopAgents, false, loopPr, undefined, loopAtEntry.baseRef);
     } catch (error) {
       if (lifecycle.reviewLoopState !== loopAtEntry) return;
       disarmReviewLoop(lifecycle);
@@ -168,7 +169,7 @@ export function createReviewLoopOrchestration({
     startAndDispatchReview(ctx, loopPrepared, {
       startErrorLabel: "start loop re-review",
       beforeDispatch: () => {
-        lifecycle.reviewLoopState = { remaining: loopAtEntry.remaining - 1, maxRounds: loopAtEntry.maxRounds, phase: "review" };
+        lifecycle.reviewLoopState = { ...loopAtEntry, remaining: loopAtEntry.remaining - 1, phase: "review" };
       },
     });
   };

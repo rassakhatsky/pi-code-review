@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { writeReviewSettingsFile } from "../internal/review-agent-settings.ts";
 import { reviewSettingsTrackingForTest } from "../internal/review-agent-settings.ts";
-import { buildTruncatedFixReport, runReviewFixMode } from "../internal/review-fix-mode.ts";
+import { buildTruncatedFixReport, readCurrentFixBaseline, runReviewFixMode } from "../internal/review-fix-mode.ts";
 import {
   createFixSelectionComponent,
   parseFixFindingEntries,
@@ -138,6 +138,25 @@ describe("review fix mode baseline guard", () => {
       changedFiles: ["topic.txt"],
     });
   }
+
+  test("resolves the current base by recorded kind: branch, tag-named-like-branch, and legacy main", async () => {
+    const { root, git } = makeRepo();
+    try {
+      const mainSha = git("rev-parse", "main");
+      const headSha = git("rev-parse", "HEAD");
+      git("branch", "v1", mainSha);
+      git("tag", "v1", headSha);
+      // Tag base (no recorded branch): plain resolution picks the tag,
+      // matching review-time DWIM, not the same-named branch.
+      expect((await readCurrentFixBaseline(root, "v1")).mainSha).toBe(headSha);
+      // Branch base: refs/heads/<branch> wins over the same-named tag.
+      expect((await readCurrentFixBaseline(root, "v1", "v1")).mainSha).toBe(mainSha);
+      // Legacy scope with nothing recorded: local main branch.
+      expect((await readCurrentFixBaseline(root)).mainSha).toBe(mainSha);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   test("refuses without a published report even when the checklist claims zero", async () => {
     const { root, git } = makeRepo();

@@ -11,6 +11,7 @@ type WorkflowTask = {
   agent: string;
   task: string;
   async: boolean;
+  timeoutMs?: number;
 };
 
 type WorkflowResult = {
@@ -71,6 +72,32 @@ describe("code review workflow delegation", () => {
   test("keeps the file-backed workflow script syntactically valid", () => {
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (body: string) => Function;
     expect(() => new AsyncFunction(workflowScript)).not.toThrow();
+  });
+
+  test("sets a bounded per-reviewer timeoutMs on fan-out tasks", async () => {
+    const calls: WorkflowTask[][] = [];
+    const runWorkflow = createWorkflowFunction();
+    await runWorkflow(
+      {
+        ...validScopeArgs,
+        selectedChecklistId: "full",
+        runtimeAgents: runtimeAgentNames,
+      },
+      {
+        all: async (tasks) => {
+          calls.push(tasks);
+          return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: "ok" }));
+        },
+      },
+    );
+
+    expect(calls).toHaveLength(1);
+    for (const task of calls[0] ?? []) {
+      expect(typeof task.timeoutMs).toBe("number");
+      expect(Number.isInteger(task.timeoutMs)).toBe(true);
+      expect(task.timeoutMs).toBeGreaterThan(0);
+      expect(task.timeoutMs).toBeLessThan(1_800_000);
+    }
   });
 
   test("uses parent-provided reviewer lenses and fails fast when absent", async () => {

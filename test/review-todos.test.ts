@@ -99,6 +99,19 @@ describe("review todo persistence", () => {
     expect(restored?.scope).not.toBe(state.scope);
   });
 
+  test("persists and restores optional baseRef/baseBranch while legacy scopes stay valid", () => {
+    const state = createReviewTodoState("full", undefined, { ...scope, baseRef: "develop", baseBranch: "develop" }, 123);
+    const restored = restoreReviewTodoState(contextWithState(state));
+    expect(restored?.scope?.baseRef).toBe("develop");
+    expect(restored?.scope?.baseBranch).toBe("develop");
+
+    const legacy = createReviewTodoState("full", undefined, scope, 123);
+    expect(restoreReviewTodoState(contextWithState(legacy))?.scope?.baseRef).toBeUndefined();
+    expect(restoreReviewTodoState(contextWithState(legacy))?.scope?.baseBranch).toBeUndefined();
+    expect(restoreReviewTodoState(contextWithState({ ...legacy, scope: { ...legacy.scope, baseRef: "  " } }))).toBeUndefined();
+    expect(restoreReviewTodoState(contextWithState({ ...legacy, scope: { ...legacy.scope, baseBranch: "  " } }))).toBeUndefined();
+  });
+
   test("stores and restores the reported findings count", () => {
     const state = createReviewTodoState("full", undefined, scope, 123);
     const counted = { ...state, findingsCount: 3 };

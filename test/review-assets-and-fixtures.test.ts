@@ -126,8 +126,10 @@ describe("review agent assets", () => {
         repoRoot: dir,
         mainSha: "a".repeat(40),
         headSha: "b".repeat(40),
+        baseRef: "develop",
         changedFiles: ["src/example.ts"],
       });
+      expect(bridgeSource).toContain('baseRef: "develop"');
       writeFileSync(bridgePath, bridgeSource, "utf8");
       const agentMd = renderReviewAgentMarkdown("pcr-test-code-reviewer", "test", "body", { model: "test/model", thinking: "low" }, bridgePath);
       const extLine = agentMd.split("\n").find((line) => line.startsWith("subagentOnlyExtensions: "));

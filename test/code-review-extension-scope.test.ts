@@ -215,6 +215,43 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.notifications.some((notification) => notification.message.includes("Unable to verify local main freshness"))).toBe(false);
   });
 
+  test("/code-review --base <ref> reviews against the named local base", async () => {
+    const { repoRoot, mainSha } = createReviewRepository();
+    runGit(repoRoot, "tag", "base-tag", mainSha);
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "--base base-tag", context, false);
+    expect(prompt).toContain(`Local base (base-tag) SHA: ${mainSha}`);
+    expect(prompt).toContain("Review the current branch against local base-tag");
+    expect(prompt).not.toContain("WARNING: local base-tag");
+    expect(harness.appendedStates.at(-1)?.scope?.baseRef).toBe("base-tag");
+  });
+
+  test("reviews the main branch against a non-branch --base ref like HEAD~1", async () => {
+    const { repoRoot, mainSha } = createReviewRepository();
+    runGit(repoRoot, "switch", "main");
+    commitFile(repoRoot, "main-extra.txt", "main extra\n");
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    const prompt = await startReviewTurn(harness, "code-review", "--base HEAD~1", context, false);
+    expect(prompt).toContain(`Local base (HEAD~1) SHA: ${mainSha}`);
+    expect(prompt).toContain("Review the current branch against local HEAD~1");
+  });
+
+  test("rejects a remote --base ref before dispatching", async () => {
+    const { repoRoot, mainSha } = createReviewRepository();
+    runGit(repoRoot, "update-ref", "refs/remotes/origin/main", mainSha);
+    const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
+    const context = createReviewContext(repoRoot, harness);
+
+    await reviewCommand(harness).handler("--base origin/main", context);
+    expect(harness.sentMessages).toHaveLength(0);
+    expect(harness.notifications.at(-1)?.message).toContain("Remote ref");
+    expect(harness.notifications.at(-1)?.message).toContain("is not allowed for --base");
+  });
+
   test("skips an unchanged completed review and reports how many findings stand", async () => {
     const { repoRoot } = createReviewRepository();
     const { headSha } = branchScopeFiles(repoRoot);

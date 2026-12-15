@@ -188,6 +188,7 @@ export function createReviewDispatch(deps: ReviewDispatchDeps) {
     const state = lifecycle.reviewTodoState;
     const generation = deps.generationForState(state);
     if (!state || !generation) return false;
+    if (state.items.some((item) => item.id === "report" && item.status === "completed")) return false;
 
     const retryTodo = applyReviewTodoAction(state, {
       action: "start",
