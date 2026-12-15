@@ -5,7 +5,7 @@
  * `registerReviewGitScopeGuard` bridge. No behavior change.
  */
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -52,7 +52,7 @@ const reviewDiffCoverage = new Map<string, { complete: boolean; totalChars: numb
 
 export type ReviewDiffRawEntry =
   | { kind: "memory"; text: string; chars: string[] }
-  | { kind: "disk"; filePath: string; totalChars: number; totalBytes: number };
+  | { kind: "disk"; filePath: string; totalChars: number; totalBytes: number; pageByteOffsets: number[] };
 
 // Raw per-file diffs keyed without offset so paginated tail fetches reuse
 // one `git diff` instead of re-running it per page. Modest diffs keep a
@@ -84,14 +84,41 @@ function spillReviewDiffToDisk(text: string): ReviewDiffRawEntry {
   }
   const filePath = join(reviewDiffSpillDir, `diff-${++reviewDiffSpillSeq}.patch`);
   writeFileSync(filePath, text, "utf8");
+  const pageByteOffsets: number[] = [0];
   let totalChars = 0;
-  for (const _ of text) totalChars += 1;
+  let byteOffset = 0;
+  for (const ch of text) {
+    byteOffset += Buffer.byteLength(ch, "utf8");
+    totalChars += 1;
+    if (totalChars % REVIEW_DIFF_RETURN_MAX_CHARS === 0) {
+      pageByteOffsets.push(byteOffset);
+    }
+  }
   return {
     kind: "disk",
     filePath,
     totalChars,
-    totalBytes: Buffer.byteLength(text, "utf8"),
+    totalBytes: byteOffset,
+    pageByteOffsets,
   };
+}
+
+function readDiskSlice(filePath: string, byteStart: number, byteEnd: number): string {
+  const length = Math.max(0, byteEnd - byteStart);
+  if (length === 0) return "";
+  const buf = Buffer.allocUnsafe(length);
+  const fd = openSync(filePath, "r");
+  try {
+    let bytesRead = 0;
+    while (bytesRead < length) {
+      const n = readSync(fd, buf, bytesRead, length - bytesRead, byteStart + bytesRead);
+      if (n <= 0) break;
+      bytesRead += n;
+    }
+    return buf.subarray(0, bytesRead).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function paginateReviewDiffRawEntry(
@@ -111,14 +138,24 @@ export function paginateReviewDiffRawEntry(
     return paginateReviewDiffText(emptyFallback, offset);
   }
   const start = Math.max(0, offset);
-  const raw = readFileSync(entry.filePath, "utf8");
   const end = Math.min(totalChars, start + REVIEW_DIFF_RETURN_MAX_CHARS);
-  let idx = 0;
-  let page = "";
-  for (const ch of raw) {
-    if (idx >= start && idx < end) page += ch;
-    idx += 1;
-    if (idx >= end) break;
+  const startPage = Math.floor(start / REVIEW_DIFF_RETURN_MAX_CHARS);
+  const byteStart = entry.pageByteOffsets[startPage] ?? 0;
+  let page: string;
+  if (start % REVIEW_DIFF_RETURN_MAX_CHARS === 0) {
+    const byteEnd = end >= totalChars
+      ? entry.totalBytes
+      : (entry.pageByteOffsets[startPage + 1] ?? entry.totalBytes);
+    page = readDiskSlice(entry.filePath, byteStart, byteEnd);
+  } else {
+    const endPage = Math.ceil(end / REVIEW_DIFF_RETURN_MAX_CHARS);
+    const byteEnd = endPage < entry.pageByteOffsets.length
+      ? entry.pageByteOffsets[endPage]!
+      : entry.totalBytes;
+    const chunk = readDiskSlice(entry.filePath, byteStart, byteEnd);
+    const relStart = start - startPage * REVIEW_DIFF_RETURN_MAX_CHARS;
+    const relEnd = end - startPage * REVIEW_DIFF_RETURN_MAX_CHARS;
+    page = Array.from(chunk).slice(relStart, relEnd).join("");
   }
   const prefix = start > 0 ? `…continued from char ${start} of ${totalChars} — ` : "";
   if (end >= totalChars) {
