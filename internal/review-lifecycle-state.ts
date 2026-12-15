@@ -27,6 +27,9 @@ export type ReviewLoopState = {
   remaining: number;
   maxRounds: number;
   phase: ReviewLoopPhase;
+  // Pinned base for later rounds: the stable ref name, or the resolved SHA
+  // for relative revs (`HEAD~N`, `ref^`, reflogs) that would otherwise
+  // re-resolve against each round's new HEAD and shrink the scope.
   baseRef?: string;
 };
 
@@ -102,12 +105,15 @@ export function createReviewLifecycleState(): ReviewLifecycleState {
   };
 }
 
-export function startReviewLoop(state: ReviewLifecycleState, baseRef?: string): void {
+export function startReviewLoop(state: ReviewLifecycleState, baseRef?: string, baseSha?: string): void {
+  const pinnedBaseRef = baseRef !== undefined && baseSha !== undefined && (/[~^]/.test(baseRef) || baseRef.includes("@{"))
+    ? baseSha
+    : baseRef ?? baseSha;
   state.reviewLoopState = {
     remaining: REVIEW_LOOP_MAX_ROUNDS,
     maxRounds: REVIEW_LOOP_MAX_ROUNDS,
     phase: "review",
-    ...(baseRef !== undefined ? { baseRef } : {}),
+    ...(pinnedBaseRef !== undefined ? { baseRef: pinnedBaseRef } : {}),
   };
 }
 

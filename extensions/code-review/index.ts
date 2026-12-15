@@ -1310,7 +1310,9 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         // Notify routing and arm --loop only once preparation succeeded so
         // doomed runs (empty diff, main branch, detached HEAD) show just the error.
         if (loopReview) {
-          startReviewLoop(lifecycle, baseRef);
+          // Pin the resolved scope's base (not the raw parser string) so
+          // relative revs such as HEAD~1 keep the round-1 baseline.
+          startReviewLoop(lifecycle, preparedReview.state.scope?.baseRef, preparedReview.state.scope?.mainSha);
           ctx.ui.notify("--loop forces auto-fix with per-fix commits and a pinned scope for loop duration.", "info");
         }
         ctx.ui.notify(await reviewRoutingNotice(setupRepoRoot, setupThinking), "info");

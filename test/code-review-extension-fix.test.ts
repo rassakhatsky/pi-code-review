@@ -912,23 +912,26 @@ describe("loop chain rule", () => {
     expect(harness.notifications.some((n) => n.message.includes("budget exhausted"))).toBe(true);
   });
 
-  test("HEAD advanced under --loop --base preserves the base ref in round 2", async () => {
+  test("HEAD advanced under --loop --base HEAD~1 pins the resolved base SHA in round 2", async () => {
     const { repoRoot } = createReviewRepository();
     writeReviewSettingsFile(repoRoot, { fix: { landing: "unstaged", autoFix: true } });
     const mainSha = runGit(repoRoot, "rev-parse", "main");
-    runGit(repoRoot, "tag", "base-tag", mainSha);
     const harness = makeLoopHarness(repoRoot);
     const context = createReviewContext(repoRoot, harness);
-    const activeState = await beginLoop(harness, context, "--loop --base base-tag");
-    expect(activeState.scope?.baseRef).toBe("base-tag");
+    const activeState = await beginLoop(harness, context, "--loop --base HEAD~1");
+    expect(activeState.scope?.baseRef).toBe("HEAD~1");
+    expect(activeState.scope?.mainSha).toBe(mainSha);
     await finishWithReport(harness, context, REPORT_ONE, activeState);
     const sentAfterReview = harness.sentMessages.length;
     advanceHead(repoRoot, "fix.txt");
     await harness.lifecycle.get("agent_settled")?.({ type: "agent_settled" }, context);
     expect(harness.sentMessages.length).toBe(sentAfterReview + 1);
     const rereview = harness.sentMessages.at(-1) ?? "";
-    expect(rereview).toContain(`Local base (base-tag) SHA: ${mainSha}`);
-    expect(harness.appendedStates.at(-1)?.scope?.baseRef).toBe("base-tag");
+    // Without pinning, HEAD~1 would re-resolve to the pre-fix topic commit
+    // and round 2 would silently review only the fix commit.
+    expect(rereview).toContain(`Local base (${mainSha}) SHA: ${mainSha}`);
+    expect(harness.appendedStates.at(-1)?.scope?.baseRef).toBe(mainSha);
+    expect(harness.appendedStates.at(-1)?.scope?.mainSha).toBe(mainSha);
   });
 
   test("HEAD advanced under --loop --pr dispatches an incremental re-review and preserves prNumber", async () => {
