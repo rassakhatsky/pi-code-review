@@ -238,6 +238,8 @@ Suggested tier pairings:
 | GitHub Copilot (microservices) | GPT-6.2 Sol (`high`) | GPT-6 Luna (`medium`) |
 | GitHub Copilot (monorepo) | Gemini 4 Neon (`high` / `xhigh`) | Gemini 4 Neon (`low`) |
 
+For extra-complex or high-risk PRs, **Gemini 4 Carbon** (`high`) is a deeper (slightly pricier/slower) alternative for the reviewer tier.
+
 Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the repo file, then the current session's model or thinking level. Model defaults to `inherit` (the session model). The repo file is local-only: it is kept out of git, so never commit it — a tracked copy's saved model pin is ignored with a warning (only thinking still applies), but committing it still leaks thinking levels to anyone who reviews that branch. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
 
 Fix defaults use the same local-only file under a `fix` key (`landing`, `autoFix`, `selection`). Precedence is env, then the repo file, then safe defaults (unstaged, no auto-fix, interactive selection). A tracked copy's saved fix defaults are ignored with a warning, same as model pins — untrack the file to use local fix defaults. Headless runs never prompt and use env, then file, then safe defaults.
