@@ -812,6 +812,7 @@ describe("code review extension foreground lifecycle", () => {
         repoRoot,
         branch: "review-b",
         baseRef: "main",
+        baseBranch: "main",
         mainSha,
         headSha: expectedHeadSha,
         mergeBase: mainSha,
