@@ -12,6 +12,7 @@ type WorkflowTask = {
   task: string;
   async: boolean;
   timeoutMs?: number;
+  thinking?: string;
 };
 
 type WorkflowResult = {
@@ -335,6 +336,93 @@ describe("code review workflow delegation", () => {
       state: "failed",
       error: "Task timed out after 600000ms",
     });
+  });
+
+  test("steps down thinking by one level on timeout retry and keeps non-timeout retries unchanged", async () => {
+    const calls: WorkflowTask[][] = [];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (calls.length === 1) {
+          return tasks.map(({ key }) => {
+            if (key === "code-reviewer") {
+              return { key, ok: false, state: "failed", error: "Subagent timed out" };
+            }
+            if (key === "code-simplifier") {
+              return { key, ok: false, state: "failed", output: "termination: timed-out" };
+            }
+            if (key === "comment-analyzer") {
+              return { key, ok: false, state: "failed", error: "Task timed-out after 600000ms" };
+            }
+            if (key === "pr-test-analyzer") {
+              return { key, ok: false, state: "failed", error: "Task timed out" };
+            }
+            if (key === "silent-failure-hunter") {
+              return { key, ok: false, state: "failed", error: "transient provider 503" };
+            }
+            return { key, ok: true, state: "completed", output: `output:${key}` };
+          });
+        }
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `recovered:${key}` }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      reviewerThinking: {
+        "code-reviewer": "max",
+        "code-simplifier": "xhigh",
+        "comment-analyzer": "high",
+        "pr-test-analyzer": "medium",
+        "silent-failure-hunter": "high",
+      },
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as WorkflowResult[];
+
+    expect(calls).toHaveLength(2);
+    const retryTasks = calls[1] ?? [];
+    expect(retryTasks.map(({ key, thinking }) => ({ key, thinking }))).toEqual([
+      { key: "code-reviewer-retry-1", thinking: "high" },
+      { key: "code-simplifier-retry-1", thinking: "high" },
+      { key: "comment-analyzer-retry-1", thinking: "medium" },
+      { key: "pr-test-analyzer-retry-1", thinking: "low" },
+      { key: "silent-failure-hunter-retry-1", thinking: undefined },
+    ]);
+    expect(result.every((receipt) => receipt.ok === true)).toBe(true);
+  });
+
+  test("skips timeout retry when thinking is already at low, minimal, or off", async () => {
+    const calls: WorkflowTask[][] = [];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        return tasks.map(({ key }) => ({
+          key,
+          ok: false,
+          state: "failed",
+          error: "Subagent timed out",
+        }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      reviewerThinking: {
+        "code-reviewer": "low",
+        "code-simplifier": "minimal",
+        "comment-analyzer": "off",
+      },
+      selectedChecklistIds: ["code-reviewer", "code-simplifier", "comment-analyzer"],
+    }, runs) as WorkflowResult[];
+
+    expect(calls).toHaveLength(1);
+    expect(result).toHaveLength(3);
+    expect(result.every((receipt) => receipt.ok === false)).toBe(true);
   });
 
   test("skips automatic retry when a reviewer is stopped or cancelled, or when fan-out is aborted", async () => {

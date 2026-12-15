@@ -163,13 +163,28 @@ if (passesToRun.length === 0) {
 
 const MAX_REVIEWER_ATTEMPTS = 2;
 const REVIEWER_TIMEOUT_MS = 10 * 60 * 1000;
-const NON_RETRYABLE_PATTERN = /\b(?:timed?[\s_-]*out|aborted|cancelled|canceled|stopped|interrupted)\b/i;
+const TIMEOUT_PATTERN = /\b(?:timed?[\s_-]*out)\b/i;
+const NON_RETRYABLE_PATTERN = /\b(?:aborted|cancelled|canceled|stopped|interrupted)\b/i;
+const STEP_DOWN_THINKING = {
+  max: "high",
+  xhigh: "high",
+  high: "medium",
+  medium: "low",
+};
+const reviewerThinkingArg = args?.reviewerThinking && typeof args.reviewerThinking === "object" && !Array.isArray(args.reviewerThinking)
+  ? args.reviewerThinking
+  : {};
 
-function shouldSkipReviewerRetry(result) {
-  if (!result || typeof result !== "object") return false;
-  if (result.stopped === true || result.interrupted === true) return true;
+function steppedDownThinking(key) {
+  const current = typeof reviewerThinkingArg[key] === "string"
+    ? reviewerThinkingArg[key].trim().toLowerCase()
+    : "";
+  return STEP_DOWN_THINKING[current];
+}
+
+function reviewerDiagnostics(result) {
   const outcome = result.terminalOutcome;
-  const diagnostics = [
+  return [
     result.state,
     outcome && typeof outcome === "object" ? outcome.state ?? outcome.status : undefined,
     result.error,
@@ -177,7 +192,18 @@ function shouldSkipReviewerRetry(result) {
     result.message,
     typeof outcome === "string" ? outcome : outcome?.reason ?? outcome?.error ?? outcome?.message,
   ];
-  return diagnostics.some((value) => typeof value === "string" && NON_RETRYABLE_PATTERN.test(value));
+}
+
+function isNonRetryableReviewerResult(result) {
+  if (!result || typeof result !== "object") return false;
+  if (result.stopped === true || result.interrupted === true) return true;
+  return reviewerDiagnostics(result).some((value) => typeof value === "string" && NON_RETRYABLE_PATTERN.test(value));
+}
+
+function isTimedOutReviewerResult(result) {
+  if (!result || typeof result !== "object") return false;
+  const diagnostics = [...reviewerDiagnostics(result), result.output];
+  return diagnostics.some((value) => typeof value === "string" && TIMEOUT_PATTERN.test(value));
 }
 
 function reviewerResultKey(result) {
@@ -244,11 +270,12 @@ function syntheticReviewerFailure(key, diagnostic) {
   };
 }
 
-function reviewerRetryTask(task, attempt) {
+function reviewerRetryTask(task, attempt, thinkingOverride) {
   return {
     ...task,
     key: `${task.key}-retry-${attempt}`,
     label: `Retry ${task.key} (${attempt})`,
+    ...(thinkingOverride !== undefined ? { thinking: thinkingOverride } : {}),
   };
 }
 
@@ -280,21 +307,37 @@ for (const result of results) {
   }
 }
 
-// Retry only the reviewer passes that returned no usable successful receipt
-// due to a transient failure. Skip automatic retries for timed-out, stopped,
-// or cancelled lenses so a slow lens never traps the user in another full
-// timeout window and completed lenses are preserved immediately.
-const retryTasks = reviewerTasks.filter((task) => {
+// Retry reviewer passes that returned no usable successful receipt.
+// - Stopped, interrupted, or cancelled lenses skip retry immediately.
+// - Timed-out lenses step down thinking by one level (max/xhigh -> high ->
+//   medium -> low) when a lower level is available; otherwise they skip retry
+//   so a slow lens never stalls for another full timeout window.
+// - Other transient failures retry once at the original thinking level.
+const retryPlans = [];
+for (const task of reviewerTasks) {
   const result = resultsByKey.get(task.key);
-  if (result === undefined) return true;
-  if (reviewerResultSucceeded(result)) return false;
-  return !shouldSkipReviewerRetry(result);
-});
+  if (result === undefined) {
+    retryPlans.push({ task, thinkingOverride: undefined });
+    continue;
+  }
+  if (reviewerResultSucceeded(result) || isNonRetryableReviewerResult(result)) continue;
+  if (isTimedOutReviewerResult(result)) {
+    const nextThinking = steppedDownThinking(task.key);
+    if (nextThinking !== undefined) {
+      retryPlans.push({ task, thinkingOverride: nextThinking });
+    }
+    continue;
+  }
+  retryPlans.push({ task, thinkingOverride: undefined });
+}
 
-if (retryTasks.length > 0 && MAX_REVIEWER_ATTEMPTS > 1) {
+if (retryPlans.length > 0 && MAX_REVIEWER_ATTEMPTS > 1) {
   // One parallel fan-out for all retries: sequential per-lens retries cost
   // one round trip each when several lenses fail at once.
-  const attempts = retryTasks.map((task) => ({ task, retry: reviewerRetryTask(task, 1) }));
+  const attempts = retryPlans.map(({ task, thinkingOverride }) => ({
+    task,
+    retry: reviewerRetryTask(task, 1, thinkingOverride),
+  }));
   const retryKeys = new Set(attempts.map(({ retry }) => retry.key));
   let retryResults = [];
   let retryOk = false;

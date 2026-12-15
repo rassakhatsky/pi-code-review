@@ -16,6 +16,7 @@ import {
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
   reviewTrackedModelWarning,
+  type ReviewThinkingLevel,
 } from "./review-agent-settings.js";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import type { ReviewDiffScope } from "./review-git-scope.js";
@@ -160,7 +161,7 @@ export async function ensureProjectReviewAgents(
   generation: string,
   liveThinking?: string,
   wantedRuntimeNames?: readonly string[],
-): Promise<{ repoRoot: string; agentDir: string }> {
+): Promise<{ repoRoot: string; agentDir: string; reviewerThinking: Record<ReviewAgentName, ReviewThinkingLevel> }> {
   const repoRoot = reviewScope.repoRoot;
   const { generationKey, agents } = reviewGenerationAssets(generation);
   // A blocked `.pi` (a regular file in its place, permissions) must not
@@ -212,5 +213,8 @@ export async function ensureProjectReviewAgents(
     const detail = exclude.reason ? ` (${exclude.reason})` : "";
     ctx.ui.notify(`Unable to update git exclude${detail}: .pi/code-review-settings.json may not stay local-only.`, "warning");
   }
-  return { repoRoot, agentDir };
+  const reviewerThinking = Object.fromEntries(
+    REVIEW_AGENT_SPECS.map(({ name, tier }) => [name, settingsByTier[tier].thinking]),
+  ) as Record<ReviewAgentName, ReviewThinkingLevel>;
+  return { repoRoot, agentDir, reviewerThinking };
 }
