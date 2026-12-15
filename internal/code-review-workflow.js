@@ -172,21 +172,25 @@ const NON_RETRYABLE_STATES = new Set([
   "aborted",
   "stopped",
 ]);
-const NON_RETRYABLE_PATTERN = /\b(?:timed?\s*out|timeout|aborted|cancelled|canceled)\b/i;
+const NON_RETRYABLE_PATTERN = /\b(?:timed?[\s_-]*out|timeout|aborted|cancelled|canceled|stopped|interrupted)\b/i;
 
 function normalizeStateValue(value) {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim().toLowerCase() || undefined : undefined;
 }
 
+function isNonRetryableState(value) {
+  const state = normalizeStateValue(value);
+  if (state === undefined) return false;
+  return NON_RETRYABLE_STATES.has(state) || NON_RETRYABLE_PATTERN.test(state);
+}
+
 function shouldSkipReviewerRetry(result) {
   if (!result || typeof result !== "object") return false;
   if (result.stopped === true || result.interrupted === true) return true;
-  const state = normalizeStateValue(result.state);
-  if (state !== undefined && NON_RETRYABLE_STATES.has(state)) return true;
+  if (isNonRetryableState(result.state)) return true;
   const outcome = result.terminalOutcome;
   if (outcome && typeof outcome === "object") {
-    const outcomeState = normalizeStateValue(outcome.state ?? outcome.status);
-    if (outcomeState !== undefined && NON_RETRYABLE_STATES.has(outcomeState)) return true;
+    if (isNonRetryableState(outcome.state ?? outcome.status)) return true;
   }
   const diagnostics = [
     result.error,

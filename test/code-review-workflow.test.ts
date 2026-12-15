@@ -338,31 +338,40 @@ describe("code review workflow delegation", () => {
   });
 
   test("skips automatic retry when a reviewer is stopped or cancelled, or when fan-out is aborted", async () => {
-    const cancelledKey = "code-simplifier";
-    const calls: WorkflowTask[][] = [];
+    const failedKey = "code-simplifier";
     const runWorkflow = createWorkflowFunction();
 
-    const cancelledResult = await runWorkflow({
-      ...validScopeArgs,
-      runtimeAgents: runtimeAgentNames,
-      selectedChecklistId: "full",
-      selectedRuntimeAgent: "full",
-    }, {
-      all: async (tasks) => {
-        calls.push(tasks);
-        return tasks.map(({ key }) => key === cancelledKey
-          ? { key, ok: false, state: "cancelled", stopped: true, error: "This operation was aborted" }
-          : { key, ok: true, state: "completed", output: `output:${key}` });
-      },
-    }) as WorkflowResult[];
+    const nonRetryableReceipts = [
+      { key: failedKey, ok: false, state: "failed", stopped: true, error: "run ended" },
+      { key: failedKey, ok: false, state: "cancelled" },
+      { key: failedKey, ok: false, state: "Timed Out", error: "deadline exceeded" },
+      { key: failedKey, ok: false, state: "failed", error: "Task timed-out after 600000ms" },
+      { key: failedKey, ok: false, state: "failed", error: "Task stopped by user" },
+    ];
 
-    expect(calls).toHaveLength(1);
-    expect(cancelledResult.filter((receipt) => receipt.ok === true)).toHaveLength(7);
-    expect(cancelledResult.find((receipt) => receipt.key === cancelledKey)).toMatchObject({
-      key: cancelledKey,
-      ok: false,
-      state: "cancelled",
-    });
+    for (const failedReceipt of nonRetryableReceipts) {
+      const calls: WorkflowTask[][] = [];
+      const result = await runWorkflow({
+        ...validScopeArgs,
+        runtimeAgents: runtimeAgentNames,
+        selectedChecklistId: "full",
+        selectedRuntimeAgent: "full",
+      }, {
+        all: async (tasks) => {
+          calls.push(tasks);
+          return tasks.map(({ key }) => key === failedKey
+            ? failedReceipt
+            : { key, ok: true, state: "completed", output: `output:${key}` });
+        },
+      }) as WorkflowResult[];
+
+      expect(calls).toHaveLength(1);
+      expect(result.filter((receipt) => receipt.ok === true)).toHaveLength(7);
+      expect(result.find((receipt) => receipt.key === failedKey)).toMatchObject({
+        key: failedKey,
+        ok: false,
+      });
+    }
 
     const abortCalls: WorkflowTask[][] = [];
     const abortedResult = await runWorkflow({
