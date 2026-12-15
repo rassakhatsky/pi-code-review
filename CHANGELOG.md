@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.3.0]
 
 - Remove the 50-file branch cap so large PRs are never refused: all changed files remain in scope, diffs exceeding the inline limit are streamed directly to a temporary diff file (cleaned up on review end) for `read`/`grep` access alongside `review_diff`, and the prompt's inline file list and diff stat are bounded to keep context usage predictable.
 
