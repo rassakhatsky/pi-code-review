@@ -73,13 +73,17 @@ async function readGitRevision(repoRoot: string, args: readonly string[]): Promi
   }
 }
 
-export async function readCurrentFixBaseline(repoRoot: string, baseRef = "main"): Promise<{ headSha?: string; mainSha?: string }> {
+export async function readCurrentFixBaseline(repoRoot: string, baseRef?: string, baseBranch?: string): Promise<{ headSha?: string; mainSha?: string }> {
+  // Resolve the base the same way review-time resolution did: branch bases
+  // via refs/heads/<branch>, other bases (tag/SHA/relative) plainly, and
+  // legacy scopes (no recorded base) via refs/heads/main. Branch-first for
+  // every base would misread a tag that shares a branch's name.
+  const baseRevision = baseBranch !== undefined ? `refs/heads/${baseBranch}` : baseRef ?? "refs/heads/main";
   // The two reads are independent, so run them concurrently; each failure
   // still maps to an absent SHA instead of failing the other read.
   const [headSha, mainSha] = await Promise.all([
     readGitRevision(repoRoot, ["rev-parse", "HEAD"]),
-    readGitRevision(repoRoot, ["rev-parse", "--verify", `refs/heads/${baseRef}^{commit}`])
-      .then((sha) => sha ?? readGitRevision(repoRoot, ["rev-parse", "--verify", `${baseRef}^{commit}`])),
+    readGitRevision(repoRoot, ["rev-parse", "--verify", `${baseRevision}^{commit}`]),
   ]);
   return { headSha, mainSha };
 }
@@ -301,7 +305,7 @@ export async function runReviewFixMode(
     ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "warning");
     return false;
   }
-  let fixBaseline = await readCurrentFixBaseline(fixRepoRoot, fixScope.baseRef);
+  let fixBaseline = await readCurrentFixBaseline(fixRepoRoot, fixScope.baseRef, fixScope.baseBranch);
   if (fixBaseline.headSha === undefined || fixBaseline.mainSha === undefined) {
     ctx.ui.notify(`Could not verify HEAD and local ${fixBaseLabel}; rerun /code-review before --fix.`, "warning");
     return false;
@@ -433,7 +437,7 @@ export async function runReviewFixMode(
   }
   // Prompts above can take unbounded user time; re-read so the warnings
   // and prompt SHAs describe HEAD/main at dispatch, not at invocation.
-  const refreshedBaseline = await readCurrentFixBaseline(fixRepoRoot, fixScope.baseRef);
+  const refreshedBaseline = await readCurrentFixBaseline(fixRepoRoot, fixScope.baseRef, fixScope.baseBranch);
   if (refreshedBaseline.headSha === undefined || refreshedBaseline.mainSha === undefined) {
     ctx.ui.notify(`Could not verify HEAD and local ${fixBaseLabel}; rerun /code-review before --fix.`, "warning");
     return false;

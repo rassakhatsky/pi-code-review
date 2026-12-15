@@ -197,13 +197,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   };
 
   const captureReviewScope = (
-    scope: Pick<ReviewScope, "repoRoot" | "branch" | "mergeBase" | "baseRef" | "mainSha" | "headSha" | "changedFiles" | "changedFilesTruncated" | "diffFilePath">,
+    scope: Pick<ReviewScope, "repoRoot" | "branch" | "mergeBase" | "baseRef" | "baseBranch" | "mainSha" | "headSha" | "changedFiles" | "changedFilesTruncated" | "diffFilePath">,
   ): ReviewDiffScope => {
     lifecycle.activeReviewScope = Object.freeze({
       repoRoot: scope.repoRoot,
       branch: scope.branch,
       mergeBase: scope.mergeBase,
       baseRef: scope.baseRef,
+      ...(scope.baseBranch !== undefined ? { baseBranch: scope.baseBranch } : {}),
       mainSha: scope.mainSha,
       headSha: scope.headSha,
       changedFiles: Object.freeze([...scope.changedFiles]),

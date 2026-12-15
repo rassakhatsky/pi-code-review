@@ -73,7 +73,7 @@ export async function runReviewReviewerMode(
     ctx.ui.notify("Not a git repository; run /code-review inside a git working tree; running a fresh review with comments instead.", "warning");
     return false;
   }
-  const baseline = await readCurrentFixBaseline(reviewerRepoRoot, reviewerScope.baseRef);
+  const baseline = await readCurrentFixBaseline(reviewerRepoRoot, reviewerScope.baseRef, reviewerScope.baseBranch);
   if (baseline.headSha === undefined || baseline.mainSha === undefined) {
     ctx.ui.notify(`Could not verify HEAD and local ${reviewerBaseLabel}; running a fresh review with comments instead.`, "warning");
     return false;
