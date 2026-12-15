@@ -59,6 +59,46 @@ describe("review prompt sanitizing", () => {
   });
 });
 
+describe("review prompt custom base ref", () => {
+  test("renders a custom local branch base in scope, stale, incremental, and PR warnings", () => {
+    const custom: ReviewScope = {
+      ...scope,
+      baseRef: "develop",
+      baseBranch: "develop",
+      staleMainCommits: 2,
+      staleMainRef: "origin/develop",
+      newCommitsOnly: true,
+      lastReviewedHead: "d".repeat(40),
+      incrementalDiff: undefined,
+      incrementalDiffBytes: 130_000,
+      incrementalFileList: { files: ["src/b.ts"], total: 1 },
+      prNumber: 7,
+      prBaseRefName: "main",
+      prContextAvailable: true,
+    };
+    const out = formatReviewScope(custom, "0123456789abcdef");
+    expect(out).toContain(`Local base (develop) SHA: ${scope.mainSha}`);
+    expect(out).not.toContain("Local main SHA");
+    expect(out).toContain("WARNING: local develop is 2 commits behind origin/develop");
+    expect(out).toContain("review the develop...HEAD diff");
+    expect(out).toContain("WARNING: PR #7 targets main, but this review compares against local develop");
+  });
+
+  test("skips the PR base mismatch warning for non-branch base refs", () => {
+    const sha = "e".repeat(40);
+    const nonBranch: ReviewScope = {
+      ...scope,
+      baseRef: sha,
+      prNumber: 7,
+      prBaseRefName: "develop",
+      prContextAvailable: true,
+    };
+    const out = formatReviewScope(nonBranch, "0123456789abcdef");
+    expect(out).toContain(`Local base (${sha}) SHA: ${scope.mainSha}`);
+    expect(out).not.toContain("targets develop");
+  });
+});
+
 describe("review prompt truncated stat", () => {
   test("a truncated single-lens scope names the skipped stat instead of (empty)", () => {
     const truncated: ReviewScope = {

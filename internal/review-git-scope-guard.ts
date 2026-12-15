@@ -3,7 +3,7 @@
  *
  * NOT A SECURITY OR POLICY GATE. Bash remains available during review. This
  * module only nudges well-behaved agents toward the intended workflow (local
- * main...HEAD scope, review_diff, and read tools) and blocks high-confidence,
+ * base...HEAD scope, review_diff, and read tools) and blocks high-confidence,
  * literal violations that would obviously widen or mutate the review scope.
  *
  * This is intentionally shallow: basename matching, simple shell tokenizing,
@@ -93,8 +93,8 @@ export function registerReviewGitScopeGuard(
     name: "review_diff",
     label: "Review diff",
     defaultActive: false,
-    description: "Read one changed file's committed diff from the local-main...HEAD scope resolved at review start (30KB pages; follow details.nextOffset while details.truncated is true). Uses pinned repository/base/head SHAs, accepts only listed changed files, does not invoke Bash or read working-tree changes, and never fetches or falls back to a remote base.",
-    promptSnippet: "Read one listed file from the frozen local-main...HEAD committed diff (30KB pages; follow nextOffset while truncated, no Bash or working-tree changes)",
+    description: "Read one changed file's committed diff from the resolved local-base...HEAD scope at review start (30KB pages; follow details.nextOffset while details.truncated is true). Uses pinned repository/base/head SHAs, accepts only listed changed files, does not invoke Bash or read working-tree changes, and never fetches or falls back to a remote base.",
+    promptSnippet: "Read one listed file from the frozen local-base...HEAD committed diff (30KB pages; follow nextOffset while truncated, no Bash or working-tree changes)",
     parameters: REVIEW_DIFF_PARAMETERS,
     executionMode: "parallel",
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -110,7 +110,7 @@ export function registerReviewGitScopeGuard(
         throw new Error(`Path is not part of the resolved review scope: ${params.path}`);
       }
 
-      // Reuse the local-main and HEAD SHAs captured when this review started;
+      // Reuse the resolved base and HEAD SHAs captured when this review started;
       // do not re-resolve the baseline or mix in working-tree changes here.
       const baseline = `${reviewScope.mainSha}...${reviewScope.headSha}`;
       // Older generated scope bridges did not retain the repository root. Keep

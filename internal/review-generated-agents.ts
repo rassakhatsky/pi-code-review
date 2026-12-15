@@ -119,6 +119,7 @@ export function reviewGenerationForState(state: ReviewTodoState | undefined) {
     (state.agents ?? []).join(","),
     scope?.mainSha ?? "",
     scope?.headSha ?? "",
+    ...(scope?.baseRef ? [scope.baseRef] : []),
     ...(scope?.changedFiles ?? []),
   ].join("\u0000");
 }
@@ -138,6 +139,7 @@ export function renderReviewScopeGuardBridge(scopeGuardPath: string, scope: Revi
     `  repoRoot: ${JSON.stringify(scope.repoRoot)},`,
     `  mainSha: ${JSON.stringify(scope.mainSha)},`,
     `  headSha: ${JSON.stringify(scope.headSha)},`,
+    ...(scope.baseRef !== undefined ? [`  baseRef: ${JSON.stringify(scope.baseRef)},`] : []),
     `  changedFiles: Object.freeze(${JSON.stringify([...scope.changedFiles])}),`,
     "});",
     "",

@@ -73,12 +73,13 @@ async function readGitRevision(repoRoot: string, args: readonly string[]): Promi
   }
 }
 
-export async function readCurrentFixBaseline(repoRoot: string): Promise<{ headSha?: string; mainSha?: string }> {
+export async function readCurrentFixBaseline(repoRoot: string, baseRef = "main"): Promise<{ headSha?: string; mainSha?: string }> {
   // The two reads are independent, so run them concurrently; each failure
   // still maps to an absent SHA instead of failing the other read.
   const [headSha, mainSha] = await Promise.all([
     readGitRevision(repoRoot, ["rev-parse", "HEAD"]),
-    readGitRevision(repoRoot, ["rev-parse", "--verify", "refs/heads/main^{commit}"]),
+    readGitRevision(repoRoot, ["rev-parse", "--verify", `refs/heads/${baseRef}^{commit}`])
+      .then((sha) => sha ?? readGitRevision(repoRoot, ["rev-parse", "--verify", `${baseRef}^{commit}`])),
   ]);
   return { headSha, mainSha };
 }
@@ -282,6 +283,7 @@ export async function runReviewFixMode(
     ctx.ui.notify("Last review ended incomplete; applying validated fixes from the published report.", "warning");
   }
   const fixScope = completed.scope;
+  const fixBaseLabel = fixScope.baseRef ?? "main";
   // Warn when HEAD or local main moved since the review, but proceed so local
   // workflows (such as committing unrelated WIP or manual fixes before --fix)
   // are not blocked. The warning is emitted after the remaining gates so it
@@ -299,9 +301,9 @@ export async function runReviewFixMode(
     ctx.ui.notify("Not a git repository; run /code-review inside a git working tree.", "warning");
     return false;
   }
-  let fixBaseline = await readCurrentFixBaseline(fixRepoRoot);
+  let fixBaseline = await readCurrentFixBaseline(fixRepoRoot, fixScope.baseRef);
   if (fixBaseline.headSha === undefined || fixBaseline.mainSha === undefined) {
-    ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");
+    ctx.ui.notify(`Could not verify HEAD and local ${fixBaseLabel}; rerun /code-review before --fix.`, "warning");
     return false;
   }
   const reusable = loadReusableReviewReport(ctx, completed, {
@@ -431,9 +433,9 @@ export async function runReviewFixMode(
   }
   // Prompts above can take unbounded user time; re-read so the warnings
   // and prompt SHAs describe HEAD/main at dispatch, not at invocation.
-  const refreshedBaseline = await readCurrentFixBaseline(fixRepoRoot);
+  const refreshedBaseline = await readCurrentFixBaseline(fixRepoRoot, fixScope.baseRef);
   if (refreshedBaseline.headSha === undefined || refreshedBaseline.mainSha === undefined) {
-    ctx.ui.notify("Could not verify HEAD and local main; rerun /code-review before --fix.", "warning");
+    ctx.ui.notify(`Could not verify HEAD and local ${fixBaseLabel}; rerun /code-review before --fix.`, "warning");
     return false;
   }
   fixBaseline = refreshedBaseline;
@@ -444,7 +446,7 @@ export async function runReviewFixMode(
     ctx.ui.notify(`HEAD moved since the last review (reviewed ${fixScope.headSha}, now ${fixBaseline.headSha}); proceeding with --fix against current HEAD.`, "warning");
   }
   if (mainMoved) {
-    ctx.ui.notify(`Local main moved since the last review (reviewed ${fixScope.mainSha}, now ${fixBaseline.mainSha}); proceeding with --fix against current local main.`, "warning");
+    ctx.ui.notify(`Local ${fixBaseLabel} moved since the last review (reviewed ${fixScope.mainSha}, now ${fixBaseline.mainSha}); proceeding with --fix against current local ${fixBaseLabel}.`, "warning");
   }
   const fixCommitInstruction = fixCommitPerFinding
     ? "Commit each Finding as you fix it: immediately after a Finding's fix is in place, create one commit for it before starting the next one. Use the Finding's subject (text after the leading `<label> (<blocking|non-blocking>):` prefix, for `issue` and `todo` findings plus `suggestion` and `nitpick` entries alike, dropping any list marker or bold wrapping) as the commit message. Commit only that Finding's hunks when they are separable; when two Findings share one hunk, fix and commit them together under the blocking finding's subject and say so. Leave unrelated edits unstaged. Report each commit SHA and message, and every Finding left uncommitted with the reason; never fold or drop a Finding silently. Re-run the targeted checks after each per-Finding commit so every commit is verified on its own, not just the combined tree."
@@ -455,10 +457,10 @@ export async function runReviewFixMode(
   const fixMessage = [
     "[pi-code-review] Apply review fixes.",
     headMoved || mainMoved
-      ? `Branch ${fixScope.branch || "(detached)"} reviewed at ${fixScope.headSha} (local main ${fixScope.mainSha}), now at ${fixBaseline.headSha} (local main ${fixBaseline.mainSha}).`
-      : `Branch ${fixScope.branch || "(detached)"} at ${fixScope.headSha} (local main ${fixScope.mainSha}).`,
+      ? `Branch ${fixScope.branch || "(detached)"} reviewed at ${fixScope.headSha} (local ${fixBaseLabel} ${fixScope.mainSha}), now at ${fixBaseline.headSha} (local ${fixBaseLabel} ${fixBaseline.mainSha}).`
+      : `Branch ${fixScope.branch || "(detached)"} at ${fixScope.headSha} (local ${fixBaseLabel} ${fixScope.mainSha}).`,
     ...(headMoved || mainMoved
-      ? ["Note: HEAD or local main moved since the review; verify each finding against the current working tree before editing and skip any finding that is already resolved or no longer applies (report it as skipped with the reason)."]
+      ? [`Note: HEAD or local ${fixBaseLabel} moved since the review; verify each finding against the current working tree before editing and skip any finding that is already resolved or no longer applies (report it as skipped with the reason).`]
       : []),
     // security: same display sanitizer as review prompts; fixer still edits raw paths.
     // Cap inline file listing so very large PRs do not bloat the fix prompt.
