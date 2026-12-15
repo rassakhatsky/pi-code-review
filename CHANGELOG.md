@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.1]
+
+- Harden GitHub Actions CI and release workflows with SHA-pinned actions, least-privilege token permissions, `persist-credentials: false`, a gated `release` environment, `.github/CODEOWNERS`, and documented CI/CD security invariants in `SECURITY.md`.
+- Update development and Pi host dependencies (`@earendil-works/pi-*` to `1.10.0`, `oxlint`, `@types/node`, `typebox`, and `actions/checkout` to `v7.0.1`).
+
 ## [0.3.0]
 
 - Remove the 50-file branch cap so large PRs are never refused: all changed files remain in scope, diffs exceeding the inline limit are streamed directly to a temporary diff file (cleaned up on review end) for `read`/`grep` access alongside `review_diff`, and the prompt's inline file list and diff stat are bounded to keep context usage predictable.
