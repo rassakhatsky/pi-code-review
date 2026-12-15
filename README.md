@@ -227,6 +227,15 @@ The eight lenses are split into two tiers, so you can spend a strong model on bu
 | Reviewer | `code-reviewer`, `silent-failure-hunter`, `type-design-analyzer`, `scale-lean-reviewer` | `PI_REVIEW_MODEL_REVIEWER` | `PI_REVIEW_THINKING_REVIEWER` |
 | Light | `agents-compliance-reviewer`, `code-simplifier`, `comment-analyzer`, `pr-test-analyzer` | `PI_REVIEW_MODEL_LIGHT` | `PI_REVIEW_THINKING_LIGHT` |
 
+Suggested tier pairings:
+
+| Provider | Reviewer tier | Light tier |
+|---|---|---|
+| OpenAI | GPT-6.2 Sol (`high` / `xhigh`) | GPT-6 Luna (`medium`) |
+| Claude | Claude Opus 5.5 (`high` / `xhigh`) | Claude Sonnet 5.5 (`low` / `medium`) |
+| Google | Gemini 4 Neon (`high` / `xhigh`) | Gemini 4 Neon (`low`) |
+| OpenCode Go | `opencode-go/muse-ember-1.1-free` (`max`) | `opencode-go/deepseek-v4.1-flash` (`medium`) |
+
 Precedence per tier: tier variable, then `PI_REVIEW_MODEL` / `PI_REVIEW_THINKING`, then the repo file, then the current session's model or thinking level. Model defaults to `inherit` (the session model). The repo file is local-only: it is kept out of git, so never commit it — a tracked copy's saved model pin is ignored with a warning (only thinking still applies), but committing it still leaks thinking levels to anyone who reviews that branch. Environment variables must be in the environment of the process that started Pi, so export them in the shell you launch `pi` from; they always win over the saved file, which is how CI and headless runs pin models without any prompt.
 
 Fix defaults use the same local-only file under a `fix` key (`landing`, `autoFix`, `selection`). Precedence is env, then the repo file, then safe defaults (unstaged, no auto-fix, interactive selection). A tracked copy's saved fix defaults are ignored with a warning, same as model pins — untrack the file to use local fix defaults. Headless runs never prompt and use env, then file, then safe defaults.
