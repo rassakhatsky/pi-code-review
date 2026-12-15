@@ -163,36 +163,15 @@ if (passesToRun.length === 0) {
 
 const MAX_REVIEWER_ATTEMPTS = 2;
 const REVIEWER_TIMEOUT_MS = 10 * 60 * 1000;
-const NON_RETRYABLE_STATES = new Set([
-  "timeout",
-  "timed_out",
-  "timed-out",
-  "cancelled",
-  "canceled",
-  "aborted",
-  "stopped",
-]);
-const NON_RETRYABLE_PATTERN = /\b(?:timed?[\s_-]*out|timeout|aborted|cancelled|canceled|stopped|interrupted)\b/i;
-
-function normalizeStateValue(value) {
-  return typeof value === "string" ? value.replace(/\s+/g, " ").trim().toLowerCase() || undefined : undefined;
-}
-
-function isNonRetryableState(value) {
-  const state = normalizeStateValue(value);
-  if (state === undefined) return false;
-  return NON_RETRYABLE_STATES.has(state) || NON_RETRYABLE_PATTERN.test(state);
-}
+const NON_RETRYABLE_PATTERN = /\b(?:timed?[\s_-]*out|aborted|cancelled|canceled|stopped|interrupted)\b/i;
 
 function shouldSkipReviewerRetry(result) {
   if (!result || typeof result !== "object") return false;
   if (result.stopped === true || result.interrupted === true) return true;
-  if (isNonRetryableState(result.state)) return true;
   const outcome = result.terminalOutcome;
-  if (outcome && typeof outcome === "object") {
-    if (isNonRetryableState(outcome.state ?? outcome.status)) return true;
-  }
   const diagnostics = [
+    result.state,
+    outcome && typeof outcome === "object" ? outcome.state ?? outcome.status : undefined,
     result.error,
     result.reason,
     result.message,
