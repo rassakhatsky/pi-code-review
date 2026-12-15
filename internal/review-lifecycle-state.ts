@@ -27,6 +27,7 @@ export type ReviewLoopState = {
   remaining: number;
   maxRounds: number;
   phase: ReviewLoopPhase;
+  baseRef?: string;
 };
 
 // Mutable review lifecycle state, previously inline `let` bindings in the
@@ -101,11 +102,12 @@ export function createReviewLifecycleState(): ReviewLifecycleState {
   };
 }
 
-export function startReviewLoop(state: ReviewLifecycleState): void {
+export function startReviewLoop(state: ReviewLifecycleState, baseRef?: string): void {
   state.reviewLoopState = {
     remaining: REVIEW_LOOP_MAX_ROUNDS,
     maxRounds: REVIEW_LOOP_MAX_ROUNDS,
     phase: "review",
+    ...(baseRef !== undefined ? { baseRef } : {}),
   };
 }
 

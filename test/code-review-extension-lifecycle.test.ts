@@ -786,6 +786,7 @@ describe("code review extension foreground lifecycle", () => {
       const expectedScope = {
         repoRoot,
         branch: "review-b",
+        baseRef: "main",
         mainSha,
         headSha: expectedHeadSha,
         mergeBase: mainSha,
@@ -801,6 +802,7 @@ describe("code review extension foreground lifecycle", () => {
 
       const bridge = readFileSync(bridgePath, "utf8");
       expect(bridge).toContain(`repoRoot: ${JSON.stringify(expectedScope.repoRoot)}`);
+      expect(bridge).toContain(`baseRef: ${JSON.stringify(expectedScope.baseRef)}`);
       expect(bridge).toContain(`mainSha: ${JSON.stringify(expectedScope.mainSha)}`);
       expect(bridge).toContain(`headSha: ${JSON.stringify(expectedScope.headSha)}`);
       expect(bridge).toContain(`changedFiles: Object.freeze(${JSON.stringify(expectedScope.changedFiles)})`);
