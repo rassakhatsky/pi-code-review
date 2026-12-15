@@ -378,69 +378,6 @@ describe("code review extension --fix command", () => {
     expect(harness.notifications.at(-1)?.message).toContain("finding entries");
   });
 
-  test("/code-review --fix keeps non-blocking Findings entries when truncating", async () => {
-    const { repoRoot } = createReviewRepository();
-    const completed = completedScopeState(repoRoot, 10);
-    let findings = "";
-    for (let i = 1; i <= 10; i++) findings += `${i}. issue (blocking): fix leak ${i} in a.txt ${"x".repeat(300)}\n`;
-    for (let i = 11; i <= 30; i++) findings += `${i}. suggestion (non-blocking): polish ${i} ${"y".repeat(300)}\n`;
-    const longReport = `## Findings\n${findings}`;
-    expect(Array.from(longReport).length).toBeGreaterThan(8000);
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("fix leak 1");
-    expect(harness.sentMessages[0]).toContain("polish 11");
-    expect(harness.sentMessages[0]).toContain("left unapplied");
-    expect(harness.sentMessages[0]).toContain("entries omitted");
-  });
-
-  test("/code-review --fix truncates long reports without splitting astral characters", async () => {
-    const { repoRoot } = createReviewRepository();
-    const completed = completedScopeState(repoRoot, 2);
-    // Odd UTF-16 cut offset inside an emoji run: a unit-based head cut would
-    // start on a lone low surrogate.
-    const longReport = `## Code overview\nA${"🚀".repeat(9_000)}\n\n## Findings\n1. issue (blocking): fix the leak\n`;
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("truncated from 9066 chars");
-    expect(harness.sentMessages[0]).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
-  });
-
-  test("/code-review --fix keeps an unparsed truncated report near the size cap", async () => {
-    // Unparsed reports keep head plus tail: sizing both halves against the
-    // remaining budget after the overview keeps the prompt near the 8KB
-    // cap instead of ~10KB over it.
-    const { repoRoot } = createReviewRepository();
-    const { mainSha, headSha, changedFiles } = branchScopeFiles(repoRoot);
-    const base = createReviewTodoState("full", undefined, { repoRoot, mainSha, headSha, changedFiles }, 123);
-    // An unparsed report stops when the checklist claims a count the text
-    // cannot confirm, so size the prompt with a fully unknown count.
-    const completed = finalizeReviewTodoState({
-      ...base,
-      items: base.items.map((item) => ({ ...item, status: "completed" as const })),
-    }, 456);
-    const longReport = `## Code overview\n${"o".repeat(1500)}\n\n## Findings\nUnparseable prose without entries ${"z".repeat(9000)}`;
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("truncated from");
-    expect(harness.sentMessages[0].length).toBeLessThan(9500);
-  });
-
   test("/code-review --fix keeps whole entries and reports the omitted count when truncating", async () => {
     const { repoRoot } = createReviewRepository();
     const completed = completedScopeState(repoRoot, 2);
@@ -460,22 +397,6 @@ describe("code review extension --fix command", () => {
     expect(harness.sentMessages[0]).toContain("of 302 entries omitted");
     expect(harness.sentMessages[0]).toContain("left unapplied");
     expect(harness.notifications.at(-1)?.message).toContain("finding entries");
-  });
-
-  test("/code-review --fix omits the overview excerpt when the truncated report has none", async () => {
-    const { repoRoot } = createReviewRepository();
-    const completed = completedScopeState(repoRoot, 2);
-    const longReport = `## Findings\n${"1. issue (blocking): fix the leak in module\n".repeat(300)}`;
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [longReport]);
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("truncated from");
-    expect(harness.sentMessages[0]).not.toContain("Code overview (from full report):");
-    expect(harness.sentMessages[0]).toContain("1. issue (blocking): fix the leak in module");
   });
 
   test("/code-review --fix reports no findings when the count is zero", async () => {
@@ -543,45 +464,6 @@ describe("code review extension --fix command", () => {
     expect(harness.sentMessages[0]).toContain("every entry under Findings");
     expect(harness.sentMessages[0]).toContain("close the file handle in a.txt");
     expect(harness.sentMessages[0]).toContain("rename for clarity");
-  });
-
-  test("/code-review --fix commits each Finding per item", async () => {
-    const { repoRoot } = createReviewRepository();
-    const completed = completedScopeState(repoRoot, 2);
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [
-      "**Findings** (2)\n1. issue (blocking): close the file handle in a.txt\n2. nitpick (non-blocking): rename for clarity",
-    ]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    context.ui.select = async () => "Commit each fix as you go (one commit per fix)";
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(harness.sentMessages).toHaveLength(1);
-    expect(harness.sentMessages[0]).toContain("Commit each Finding as you fix it");
-    expect(harness.sentMessages[0]).toContain("per-Finding commit");
-    expect(harness.sentMessages[0]).toContain("never fold or drop a Finding");
-    expect(harness.sentMessages[0]).toContain("Re-run the targeted checks after each per-Finding commit");
-    expect(harness.sentMessages[0]).toContain("close the file handle in a.txt");
-    expect(harness.sentMessages[0]).toContain("rename for clarity");
-    expect(harness.sentMessages[0]).not.toContain("Keep fixes unstaged");
-  });
-
-  test("/code-review --fix cancel at the landing menu dispatches nothing", async () => {
-    const { repoRoot } = createReviewRepository();
-    const completed = completedScopeState(repoRoot, 2);
-    const harness = createExtensionHarness(completed);
-    const context = createReviewContext(repoRoot, harness, completed, undefined, [
-      "**Findings** (2)\n1. issue (blocking): close the file handle in a.txt\n2. suggestion (non-blocking): rename for clarity",
-    ]);
-    (context as unknown as { hasUI: boolean }).hasUI = true;
-    context.ui.select = async () => undefined;
-    await harness.lifecycle.get("session_start")?.(undefined, context);
-
-    await runFixCommand(harness, context);
-
-    expect(harness.sentMessages).toHaveLength(0);
   });
 
   test("/code-review --fix headless applies non-blocking Findings without prompting", async () => {

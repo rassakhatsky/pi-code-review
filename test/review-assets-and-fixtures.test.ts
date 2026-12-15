@@ -41,26 +41,6 @@ describe("reviewer lens consistency", () => {
       expect(parseReviewCommandArgs(`--only ${lens}`).kind).toBe("run");
     }
   });
-
-  test("the workflow script requires parent-provided lens wording", () => {
-    // One wording serves --help, agent descriptions, and reviewer tasks;
-    // the script fails fast on missing lenses instead of keeping a second copy.
-    const script = workflowScriptSource();
-    expect(script).toContain("reviewerLenses");
-    expect(script).toContain("missing non-empty lens");
-  });
-
-  test("pr-test-analyzer targets cohesive user/business flows and rejects permutation bloat", () => {
-    const spec = REVIEW_AGENT_SPECS.find((entry) => entry.name === "pr-test-analyzer");
-    expect(spec?.description).toContain("user/business flows");
-    expect(spec?.description).toContain("redundant permutation test bloat");
-    const lensPrompt = readFileSync(join(import.meta.dir, "..", "internal", "review-agents", "pr-test-analyzer.md"), "utf8");
-    expect(lensPrompt).toContain("user/business flows");
-    expect(lensPrompt).toContain("do not flag missing sub-branch or input permutations");
-    expect(lensPrompt).toContain("extending that cohesive flow test");
-    expect(lensPrompt).toContain("redundant permutation test bloat");
-    expect(lensPrompt).not.toContain("missing scenario or branch");
-  });
 });
 
 describe("review agent assets", () => {

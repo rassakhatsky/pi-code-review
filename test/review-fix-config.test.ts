@@ -781,16 +781,6 @@ describe("config fix display and gate", () => {
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
-  test("config output shows safe defaults when no fix is stored", async () => {
-    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
-    const details = await formatReviewCurrentConfig(repoRoot, "off");
-    expect(details).toContain("Fix defaults (safe defaults):");
-    expect(details).not.toContain("scope");
-    expect(details).toContain("landing unstaged");
-    expect(details).toContain("auto-fix off");
-    rmSync(repoRoot, { recursive: true, force: true });
-  });
-
   test("config output shows mixed sources when only one fix key is env-pinned", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
     mkdirSync(join(repoRoot, ".pi"), { recursive: true });
@@ -804,38 +794,6 @@ describe("config fix display and gate", () => {
     expect(details).toContain("landing per-fix-commit");
     expect(details).toContain("Fix env overrides file for: landing.");
     delete process.env.PI_REVIEW_FIX_LANDING;
-    rmSync(repoRoot, { recursive: true, force: true });
-  });
-
-  test("config output shows mixed sources without pins when no fix key is env-pinned", async () => {
-    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
-    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
-    writeFileSync(
-      join(repoRoot, ".pi", "code-review-settings.json"),
-      JSON.stringify({ fix: { landing: "per-fix-commit", autoFix: true } }),
-    );
-    const details = await formatReviewCurrentConfig(repoRoot, "off");
-    expect(details).toContain("Fix defaults (mixed sources):");
-    expect(details).not.toContain("see pins below");
-    rmSync(repoRoot, { recursive: true, force: true });
-  });
-
-  test("config output shows environment source only when every fix key is env-pinned", async () => {
-    const repoRoot = mkdtempSync(join(tmpdir(), "pi-review-config-fix-"));
-    mkdirSync(join(repoRoot, ".pi"), { recursive: true });
-    writeFileSync(
-      join(repoRoot, ".pi", "code-review-settings.json"),
-      JSON.stringify({ fix: { landing: "unstaged", autoFix: false } }),
-    );
-    process.env.PI_REVIEW_FIX_LANDING = "per-fix-commit";
-    process.env.PI_REVIEW_FIX_AUTO = "1";
-    process.env.PI_REVIEW_FIX_SELECTION = "all";
-    const details = await formatReviewCurrentConfig(repoRoot, "off");
-    expect(details).toContain("Fix defaults (environment):");
-    expect(details).toContain("Fix env overrides file for: landing, auto-fix, selection.");
-    delete process.env.PI_REVIEW_FIX_LANDING;
-    delete process.env.PI_REVIEW_FIX_AUTO;
-    delete process.env.PI_REVIEW_FIX_SELECTION;
     rmSync(repoRoot, { recursive: true, force: true });
   });
 

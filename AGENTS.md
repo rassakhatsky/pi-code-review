@@ -1,6 +1,6 @@
 # Pi Code Review Project Context
 
-<!-- Last updated: 2026-11-14 -->
+<!-- Last updated: 2026-12-15 -->
 
 This is a Pi package that provides the `/code-review` command (including a `--only <agent[,agent...]>` multi-lens selection option) to review local git changes against the primary branch.
 
@@ -48,12 +48,26 @@ bun run pack-check
 - **TypeScript**: The project uses TypeScript. Ensure changes pass `bun run typecheck` before committing.
 - **Runtime / Package Manager**: The project uses Bun. Ensure you use `bun` instead of `npm`. Node.js >= 22.19.0 is supported by the package, matching the required Pi peer, but Bun is preferred for development.
 - **Windows**: Windows support and Windows-only test portability are out of scope. Do not add platform-specific branches or workarounds solely for Windows; prefer the simplest solution for supported environments.
-- **Testing**: Manual testing is done by installing this package in a Pi instance or testing the extension locally.
 - **CI**: Push/PR runs `.github/workflows/ci.yml` (install frozen, typecheck, fast tests). No extra CI command needed locally.
 - **Docs (required per feature)**: Every user-facing feature or behavior change ships with a matching `README.md` update in the same commit. Pure refactors and fixes with no user-visible change need no docs update.
 - **Changelog & Releases**: Update `CHANGELOG.md` under `## [Unreleased]` for user-facing features and notable fixes. Write concise, human-readable entries explaining what changed for users (not a raw list of PRs, commits, or internal refactors). Never modify already-released version sections (heading-format alignment to `## [x.y.z]` for Pi compatibility is the one exception). Only when cutting a new release, promote `## [Unreleased]` to a Pi-compatible version heading (`## [x.y.z]`), bump `package.json` to match, and update the pinned `@v<x.y.z>` install tag in `README.md`; do not flag `## [Unreleased]` on unreleased branches as a defect.
 - **README validation**: Before committing, verify new/changed flags, commands, and file paths against the implementation (`internal/review-command-args.ts`, `extensions/code-review/index.ts`). README examples must run as written.
 - **Commit finished work**: Always commit your changes once verified (`bun run typecheck`, `bun run lint`, and relevant tests passing) before finishing a task, unless the user explicitly asks not to commit.
+
+## Testing
+
+- **During development**: Write whatever exploratory or permutation tests help verify assumptions and edge cases while iterating.
+- **Pre-commit pruning (required before every commit)**: Review tests added or modified in the current task and keep only:
+  - **User-flow & behavior tests** that verify observable behavior rather than internals.
+  - **Critical internal tests** only when a real risk cannot be covered cleanly through a user flow (e.g., regression tests for real bugs, documented contract/guard boundaries, or complex pure logic).
+- **Prune before committing**:
+  - Redundant permutation/matrix tests that exercise the same code path.
+  - Tests coupled to internal structure (private helpers, mock call counts/order, exact prompt/log wording).
+  - Exploratory/scaffolding tests written only to check an assumption during development.
+  - Trivial tests for pass-through wrappers, constants, or type-checked behavior.
+- **Scope**: Only prune tests added or modified in the current task; do not delete unrelated existing tests unless asked.
+- **Re-verify**: After pruning, re-run `bun run typecheck`, `bun run lint`, and the relevant tests before committing.
+- **Manual testing**: Manual testing is done by installing this package in a Pi instance or testing the extension locally.
 
 ## Planning
 

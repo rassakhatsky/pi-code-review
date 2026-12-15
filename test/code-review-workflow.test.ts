@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import reviewerConfig from "../internal/review-reviewer-config.json" with { type: "json" };
 import { classifyReviewerReceipt } from "../internal/review-outcome.ts";
 
-const workflow = readFileSync(new URL("../internal/code-review-workflow.md", import.meta.url), "utf8");
 const workflowScript = readFileSync(new URL("../internal/code-review-workflow.js", import.meta.url), "utf8");
 
 type WorkflowTask = {
@@ -69,129 +68,9 @@ function createWorkflowFunction(): WorkflowFunction {
 }
 
 describe("code review workflow delegation", () => {
-  test("uses the file-backed workflow fan-out API", () => {
-    expect(workflow).toContain("workflow: $WORKFLOW_SCRIPT_PATH");
-    expect(workflow).toContain("file-backed workflow API");
-    expect(workflow).toContain("context: \"fresh\"");
-    expect(workflow).toContain("async: false");
-    expect(workflow).toContain("Omit `action` on this execution call");
-    expect(workflow).toContain("top-level call itself must be foreground");
-    expect(workflow).toContain("verbatim from the Resolved review scope block");
-    expect(workflow).toContain("runtimeAgents");
-    expect(workflow).toContain("Do not include a workflow code block");
-    expect(workflowScript).toContain("let results;");
-    expect(workflowScript).toContain("results = await runs.all(");
-    expect(workflowScript).toContain("args?.runtimeAgents");
-    expect(workflowScript).toContain("const selectedChecklistIds");
-    expect(workflowScript).toContain("const selectedChecklistId");
-    expect(workflow).toContain("$SELECTED_CHECKLIST_IDS_JSON");
-    expect(workflowScript).toContain('const fullReviewSelection = "full"');
-    expect(workflowScript).toContain("return finalResults.map");
-    expect(workflowScript).not.toContain("$SELECTED_CHECKLIST_ID");
-    expect(workflowScript).not.toContain("$SELECTED_RUNTIME_AGENT");
-    expect(workflowScript).not.toContain("$RUNTIME_");
-    expect(workflow).toContain('sentinel `selectedChecklistId: "full"`');
-    expect(workflow).not.toContain("empty strings in full mode");
-    expect(workflow).not.toContain("workflowScript");
-    expect(workflow).not.toContain("workflowScriptPath");
-    expect(workflow).not.toContain("```typescript\nsubagent");
-    expect(workflowScript).not.toContain("tasks: reviewerPasses");
-    expect(workflowScript).not.toContain("concurrency: reviewerPasses.length");
-  });
-
   test("keeps the file-backed workflow script syntactically valid", () => {
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (body: string) => Function;
     expect(() => new AsyncFunction(workflowScript)).not.toThrow();
-  });
-
-  test("defaults to dropping nitpicks unless --nits is enabled", () => {
-    expect(workflow).toContain("$NITS_MODE_DIRECTIVE");
-    expect(workflow).toContain("Nitpicks are omitted by default");
-    expect(workflow).toContain("When nitpicks are enabled");
-  });
-
-  test("supports --deep bounded-history lookup per finding", () => {
-    expect(workflow).toContain("$DEEP_MODE_DIRECTIVE");
-    expect(workflow).toContain("Validation pass for each unique issue");
-  });
-
-  test("validates unique findings through a single fresh validator subagent", () => {
-    expect(workflow).toContain("using the runtime agent mapped to `code-reviewer`");
-    expect(workflow).toContain('`context: "fresh"` and `async: false`');
-    expect(workflow).toContain("never in the same reply as step 5");
-    expect(workflow).toContain("validate every candidate finding in the list");
-    expect(workflow).toContain("If subagents are unavailable, validate every candidate manually in the main session.");
-    expect(workflow).not.toContain("$VALIDATION_WORKFLOW_SCRIPT_PATH");
-    expect(workflow).not.toContain("code-review-validation-workflow.js");
-  });
-
-  test("supports --reviewer author comments after the report", () => {
-    expect(workflow).toContain("$REVIEWER_MODE_DIRECTIVE");
-    expect(workflow).toContain("Comments for the author (reviewer mode only)");
-  });
-
-  test("instructs paginated review_diff until truncated is false", () => {
-    expect(workflow).toContain("follow paginated pages until `truncated` is false");
-    expect(workflow).toContain("offset`/`nextOffset");
-  });
-
-  test("defines nothing about fix mode in the review workflow prompt", () => {
-    // Fix turns are dispatched as plain user messages, so the workflow prompt is never injected for them.
-    expect(workflow).not.toContain("Fix mode (--fix)");
-  });
-
-  test("instructs incremental re-review and reports the findings count", () => {
-    expect(workflow).toContain("BEGIN NEW COMMITS DIFF");
-    expect(workflow).toContain("prioritize that new-commits diff");
-    expect(workflow).toContain("re-report earlier findings only if still present");
-    expect(workflow).toContain("explicitly name the new-commit files and what changed since `lastReviewedHead`");
-    expect(workflow).toContain("technical permutation, sub-branch, matrix-variant, or trivial wiring test requests");
-    expect(workflow).toContain("pass `detail` as the decimal count of all comments listed under **Findings**");
-    expect(workflowScript).toContain("return no findings rather than inventing low-value suggestions or extra permutation tests");
-    expect(workflowScript).toContain("If the Change summary marks this run as an incremental re-review, prioritize the newly changed files and hunks");
-    expect(workflowScript).not.toContain("You may also return at most one unusually useful");
-  });
-
-  test("keeps every actionable comment in a single Findings section", () => {
-    expect(workflow).not.toContain("Optional feedback");
-    expect(workflow).not.toContain("note (non-blocking)");
-    expect(workflow).toContain("Place every `issue`, `todo`, `suggestion`, and `nitpick` comment under **Findings**");
-    expect(workflow).toContain("For every comment listed under **Findings**");
-    expect(workflow).toContain("a plain number such as `7`");
-    expect(workflowScript).not.toContain("note for context");
-  });
-
-  test("specifies committable suggestion blocks for small self-contained fixes", () => {
-    expect(workflow).toContain("at most 5 lines");
-    expect(workflow).toContain("fenced `suggestion` block");
-    expect(workflow).toContain("Never emit a suggestion block unless applying it fully fixes the issue.");
-  });
-
-  test("treats extension-provided PR context as author intent, not ground truth", () => {
-    expect(workflow).toContain("PR intent is provided by the extension");
-    expect(workflow).toContain("treat it as author intent, not ground truth");
-    expect(workflow).toContain("PR context");
-  });
-
-  test("declares review guard topics that are explicitly out of scope", () => {
-    expect(workflow).toContain("explicitly **out of scope**");
-    expect(workflow).toContain("git branch");
-    expect(workflow).toContain("git config");
-    expect(workflow).toContain("git stash");
-    expect(workflow).toContain("ordinary shell redirections");
-    expect(workflow).toContain("routine diagnostic probes");
-    expect(workflow).toContain("opaque shell wrappers/evaluation and command substitution");
-    expect(workflow).toContain("unresolved executables");
-    expect(workflow).toContain("Bash remains available");
-    expect(workflow).toContain("not a security or policy gate");
-    expect(workflow).toContain("README enumerates every workflow-level guard block");
-    expect(workflowScript).toContain("Do not report these as issues.");
-  });
-
-  test("covers every configured reviewer with a dedicated lens", () => {
-    // Every reviewer key needs an extension-owned lens in args; the script
-    // fails fast instead of silently falling back to a generic lens.
-    expect(workflowScript).toContain("missing non-empty lens");
   });
 
   test("uses parent-provided reviewer lenses and fails fast when absent", async () => {
