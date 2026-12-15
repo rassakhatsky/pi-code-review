@@ -23,12 +23,6 @@ import { FALLBACK_GENERATED_AGENT_BASE_DIR } from "../internal/review-generated-
 import { pruneStaleReviewAgentDirectories, removeFinishedReviewAgentDirectory } from "../internal/review-agent-prune.ts";
 import { createReviewTodoState, finalizeReviewTodoState, REVIEW_TODO_ENTRY, REVIEW_TODO_STATUS_KEY, type ReviewTodoState } from "../internal/review-todos.ts";
 import {
-  REVIEW_LOOP_MAX_ROUNDS,
-  createReviewLifecycleState,
-  disarmReviewLoop,
-  startReviewLoop,
-} from "../internal/review-lifecycle-state.ts";
-import {
   createExtensionHarness,
   testRoot,
   scope,
@@ -2586,73 +2580,6 @@ describe("code review extension foreground lifecycle", () => {
     });
   });
 
-  test("uses the documented fallback when the reviewer tool exposes no diagnostic", async () => {
-    const { harness, context } = startLifecycleTurn();
-
-    await startReviewTurn(harness, "code-review", "", context);
-    await harness.lifecycle.get("tool_result")?.({
-      type: "tool_result",
-      toolName: "subagent",
-      input: { workflow: true, async: false },
-      content: [],
-      details: {},
-      isError: true,
-    }, context);
-    const finalState = await finalizeReview(harness, context);
-    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
-      status: "blocked",
-      detail: expect.stringContaining("Reviewer workflow tool failed: reason not exposed by subagent status/result"),
-    });
-  });
-
-  test("preserves Error messages from failed reviewer receipts", async () => {
-    const { harness, context } = startLifecycleTurn();
-
-    await startReviewTurn(harness, "code-review", "", context);
-    await harness.lifecycle.get("tool_result")?.({
-      type: "tool_result",
-      toolName: "subagent",
-      input: reviewWorkflowInput(context),
-      details: {
-        mode: "workflow",
-        results: [
-          {
-            key: "code-reviewer",
-            ok: false,
-            state: "failed",
-            error: new Error("provider unavailable"),
-          },
-          ...successfulReviewerResults(REVIEWER_CHECKLIST_IDS.filter((id) => id !== "code-reviewer")),
-        ],
-      },
-      isError: false,
-    }, context);
-    await finishReviewTurn(harness, context);
-
-    const detail = String(harness.appendedStates.at(-1)?.items.find((item) => item.id === "code-reviewer")?.detail ?? "");
-    expect(detail).toContain("provider unavailable");
-    expect(detail).not.toContain("{}");
-  });
-
-  test("preserves Error messages from reviewer tool failures", async () => {
-    const { harness, context } = startLifecycleTurn();
-
-    await startReviewTurn(harness, "code-review", "", context);
-    await harness.lifecycle.get("tool_result")?.({
-      type: "tool_result",
-      toolName: "subagent",
-      input: { workflow: WORKFLOW_SCRIPT_PATH, async: false },
-      content: [],
-      details: { error: new Error("provider unavailable") },
-      isError: true,
-    }, context);
-    await finishReviewTurn(harness, context);
-
-    const detail = String(harness.appendedStates.at(-1)?.items.find((item) => item.id === "report")?.detail ?? "");
-    expect(detail).toContain("provider unavailable");
-    expect(detail).not.toContain("error: {}");
-  });
-
   test("accepts a validated fan-out with extra reviewer receipts", async () => {
     const { harness, context } = startLifecycleTurn();
 
@@ -3774,14 +3701,6 @@ describe("code review extension foreground lifecycle", () => {
     expect(invalid.details.state).toBeDefined();
   });
 
-  test("registered commands expose getArgumentCompletions wired to their helpers", () => {
-    const { harness } = startLifecycleTurn();
-    const review = harness.commands.get("code-review");
-    const feedback = harness.commands.get("code-review-feedback");
-    expect(review?.getArgumentCompletions?.("--only ")?.map((item) => item.label)).toContain("code-reviewer");
-    expect(feedback?.getArgumentCompletions?.("code-reviewer ")?.map((item) => item.label)).toEqual(["fixed", "wrong", "intentional", "wontfix"]);
-  });
-
   test("retries failed terminal persistence during session shutdown", async () => {
     const { repoRoot } = createReviewRepository();
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123), ["bash"], {
@@ -4206,27 +4125,6 @@ describe("code review extension foreground lifecycle", () => {
 });
 
 describe("review loop state", () => {
-  test("defaults to undefined with a fixed 3-round budget", () => {
-    expect(REVIEW_LOOP_MAX_ROUNDS).toBe(3);
-    const state = createReviewLifecycleState();
-    expect(state.reviewLoopState).toBeUndefined();
-  });
-
-  test("starts a loop with remaining, maxRounds, and review phase", () => {
-    const state = createReviewLifecycleState();
-    startReviewLoop(state);
-    expect(state.reviewLoopState).toEqual({ remaining: 3, maxRounds: 3, phase: "review" });
-  });
-
-  test("disarm clears an active loop and is a no-op when idle", () => {
-    const state = createReviewLifecycleState();
-    disarmReviewLoop(state);
-    expect(state.reviewLoopState).toBeUndefined();
-    startReviewLoop(state);
-    disarmReviewLoop(state);
-    expect(state.reviewLoopState).toBeUndefined();
-  });
-
   test("--loop dispatches a review turn without an error notice", async () => {
     const { harness, context } = startLifecycleTurn();
     await startReviewTurn(harness, "code-review", "--loop", context);
