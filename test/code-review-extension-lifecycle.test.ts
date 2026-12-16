@@ -871,7 +871,9 @@ describe("code review extension foreground lifecycle", () => {
     try {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
-      await startReviewTurn(harness, "code-review", "", context);
+      const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+      const beforeResult = await harness.lifecycle.get("before_agent_start")?.({ prompt, systemPrompt: "base system" }, context);
+      const injected = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
 
       const state = harness.appendedStates.at(-1);
       if (!state?.generation) throw new Error("The review state did not retain its generation.");
@@ -890,6 +892,14 @@ describe("code review extension foreground lifecycle", () => {
         expect(content(name)).toContain('model: "light-model"');
         expect(content(name)).toContain('thinking: "minimal"');
       }
+      const retryModelsMatch = injected.match(/`reviewerRetryModels`: `(\{.*?\})`/);
+      expect(retryModelsMatch).not.toBeNull();
+      expect(JSON.parse(retryModelsMatch?.[1] ?? "{}")).toEqual({
+        "code-reviewer": "reviewer-model:high",
+        "silent-failure-hunter": "reviewer-model:high",
+        "type-design-analyzer": "reviewer-model:high",
+        "scale-lean-reviewer": "reviewer-model:high",
+      });
 
       await finishReviewTurn(harness, context);
     } finally {
