@@ -2871,8 +2871,7 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("persists and injects only the selected reviewer, staging every agent for validation, in selected-lens mode", async () => {
-    const previousReviewerThinking = process.env.PI_REVIEW_THINKING_REVIEWER;
-    const previousLightThinking = process.env.PI_REVIEW_THINKING_LIGHT;
+    const saved = saveReviewEnv();
     process.env.PI_REVIEW_THINKING_REVIEWER = "xhigh";
     process.env.PI_REVIEW_THINKING_LIGHT = "high";
     try {
@@ -2934,10 +2933,7 @@ describe("code review extension foreground lifecycle", () => {
 
       await finishReviewTurn(harness, modelContext);
     } finally {
-      if (previousReviewerThinking === undefined) delete process.env.PI_REVIEW_THINKING_REVIEWER;
-      else process.env.PI_REVIEW_THINKING_REVIEWER = previousReviewerThinking;
-      if (previousLightThinking === undefined) delete process.env.PI_REVIEW_THINKING_LIGHT;
-      else process.env.PI_REVIEW_THINKING_LIGHT = previousLightThinking;
+      restoreReviewEnv(saved);
     }
   });
 
