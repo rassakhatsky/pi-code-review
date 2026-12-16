@@ -1,4 +1,5 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ThemeColor } from "@earendil-works/pi-coding-agent";
+import type { Keybinding } from "@earendil-works/pi-tui";
 import { truncateTextByCodePoints } from "./review-text.js";
 
 export type MinimalTui = {
@@ -6,19 +7,19 @@ export type MinimalTui = {
 };
 
 export type MinimalTheme = {
-  fg?(color: string, text: string): string;
+  fg?(color: ThemeColor, text: string): string;
   bold?(text: string): string;
 };
 
 export type MinimalKeybindings = {
-  matches?(data: string, action: string): boolean;
+  matches?(data: string, action: Keybinding): boolean;
 };
 
 export const MAX_VISIBLE_ROWS = 10;
 
 export function createStyleHelpers(theme: MinimalTheme) {
   return {
-    styleFg: (color: string, text: string): string =>
+    styleFg: (color: ThemeColor, text: string): string =>
       typeof theme.fg === "function" ? theme.fg(color, text) : text,
     styleBold: (text: string): string =>
       typeof theme.bold === "function" ? theme.bold(text) : text,
@@ -43,7 +44,7 @@ export function visibleRowWindow(total: number, cursor: number): { start: number
 export function matchesKeybinding(
   keybindings: MinimalKeybindings | undefined,
   data: string,
-  action: string,
+  action: Keybinding,
   fallback: () => boolean,
 ): boolean {
   return typeof keybindings?.matches === "function" ? keybindings.matches(data, action) : fallback();

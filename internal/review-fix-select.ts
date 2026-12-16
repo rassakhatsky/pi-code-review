@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Keybinding } from "@earendil-works/pi-tui";
 import {
   extractPublishedReviewFindingsSection,
   PUBLISHED_FINDINGS_ENTRY_PATTERN,
@@ -83,7 +84,7 @@ export function createFixSelectionComponent(
       return lines;
     },
     handleInput(data: string): void {
-      const matches = (action: string, fallback: () => boolean): boolean =>
+      const matches = (action: Keybinding, fallback: () => boolean): boolean =>
         matchesKeybinding(keybindings, data, action, fallback);
       if (matches("tui.select.cancel", () => data === "\x1b") || data === "\x03") {
         done(undefined);
@@ -144,10 +145,10 @@ export async function promptReviewFixSelection(
   return ctx.ui.custom<ReviewFixFindingEntry[] | undefined>((tui, theme, keybindings, done) =>
     createFixSelectionComponent(
       entries,
-      theme as unknown as MinimalTheme,
-      tui as unknown as MinimalTui,
+      theme,
+      tui,
       done,
-      keybindings as unknown as MinimalKeybindings,
+      keybindings,
     ),
   );
 }

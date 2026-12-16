@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { decodePrintableKey } from "@earendil-works/pi-tui";
+import { decodePrintableKey, type Keybinding } from "@earendil-works/pi-tui";
 import {
   canUseCustomTui,
   createStyleHelpers,
@@ -82,7 +82,7 @@ export function createModelSelectorComponent(
       if (remaining) processInput(remaining);
       return;
     }
-    const matches = (action: string, fallback: () => boolean): boolean =>
+    const matches = (action: Keybinding, fallback: () => boolean): boolean =>
       matchesKeybinding(keybindings, data, action, fallback);
     if (matches("tui.select.cancel", () => data === "\x1b") || data === "\x03") {
       done(undefined);
@@ -188,10 +188,10 @@ export async function promptFilterableModelSelection(
     createModelSelectorComponent(
       title,
       options,
-      theme as unknown as MinimalTheme,
-      tui as unknown as MinimalTui,
+      theme,
+      tui,
       done,
-      keybindings as unknown as MinimalKeybindings,
+      keybindings,
     ),
   );
 }
