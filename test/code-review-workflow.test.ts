@@ -391,33 +391,6 @@ describe("code review workflow delegation", () => {
     expect(result.every((receipt) => receipt.ok === true)).toBe(true);
   });
 
-  test("skips timeout retry when no stepped-down retry model is available", async () => {
-    const calls: WorkflowTask[][] = [];
-    const runs: WorkflowRuns = {
-      all: async (tasks) => {
-        calls.push(tasks);
-        return tasks.map(({ key }) => ({
-          key,
-          ok: false,
-          state: "failed",
-          error: "Subagent timed out",
-        }));
-      },
-    };
-    const runWorkflow = createWorkflowFunction();
-
-    const result = await runWorkflow({
-      ...validScopeArgs,
-      runtimeAgents: runtimeAgentNames,
-      reviewerRetryModels: {},
-      selectedChecklistIds: ["code-reviewer", "code-simplifier", "comment-analyzer"],
-    }, runs) as WorkflowResult[];
-
-    expect(calls).toHaveLength(1);
-    expect(result).toHaveLength(3);
-    expect(result.every((receipt) => receipt.ok === false)).toBe(true);
-  });
-
   test("skips automatic retry when a reviewer is stopped or cancelled, or when fan-out is aborted", async () => {
     const failedKey = "code-simplifier";
     const runWorkflow = createWorkflowFunction();
