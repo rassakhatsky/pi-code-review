@@ -359,6 +359,119 @@ describe("review model setup", () => {
     }, { reviewer: { thinking: "low" }, light: { thinking: "low" } });
   });
 
+  test("--config gate Edit one setting updates a single model tier without prompting other settings", async () => {
+    await withRepo(async (repoRoot) => {
+      const titles: string[] = [];
+      const ctx = makeCtx({
+        models: [
+          { id: "strong", provider: "acme", reasoning: true },
+          { id: "fast", provider: "acme", reasoning: true },
+        ],
+        select: async (title, options) => {
+          titles.push(title);
+          if (title.startsWith("Review setup - current:")) return "Edit one setting";
+          if (title === "Select setting to edit") {
+            return options.find((o) => o.startsWith("Light lenses"));
+          }
+          if (title === "Light lenses model") return "acme/strong";
+          if (title === "Light lenses thinking level") return "high";
+          throw new Error(`unexpected prompt: ${title}`);
+        },
+        confirm: async () => {
+          throw new Error("must not ask shared-model confirm in single-setting edit");
+        },
+      });
+      expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("saved");
+      expect(readSettings(repoRoot)).toEqual({
+        reviewer: { model: "acme/strong", thinking: "low" },
+        light: { model: "acme/strong", thinking: "high" },
+        fix: { landing: "unstaged", autoFix: false, selection: "select" },
+      });
+      expect(titles).toEqual([
+        expect.stringMatching(/^Review setup - current:/),
+        "Select setting to edit",
+        "Light lenses model",
+        "Light lenses thinking level",
+      ]);
+    }, {
+      reviewer: { model: "acme/strong", thinking: "low" },
+      light: { model: "acme/fast", thinking: "low" },
+      fix: { landing: "unstaged", autoFix: false, selection: "select" },
+    });
+  });
+
+  test("--config gate Edit one setting updates a single fix setting without prompting models or other fix keys", async () => {
+    await withRepo(async (repoRoot) => {
+      const titles: string[] = [];
+      const ctx = makeCtx({
+        models: [{ id: "strong", provider: "acme", reasoning: true }],
+        select: async (title, options) => {
+          titles.push(title);
+          if (title.startsWith("Review setup - current:")) return "Edit one setting";
+          if (title === "Select setting to edit") {
+            return options.find((o) => o.startsWith("Auto-fix after review"));
+          }
+          if (title === "Review auto-fix after review") return "On";
+          throw new Error(`unexpected prompt: ${title}`);
+        },
+      });
+      expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("saved");
+      expect(readSettings(repoRoot)).toEqual({
+        reviewer: { model: "acme/strong", thinking: "low" },
+        light: { thinking: "low" },
+        fix: { landing: "unstaged", autoFix: true },
+      });
+      expect(titles).toEqual([
+        expect.stringMatching(/^Review setup - current:/),
+        "Select setting to edit",
+        "Review auto-fix after review",
+      ]);
+    }, {
+      reviewer: { model: "acme/strong", thinking: "low" },
+      light: { thinking: "low" },
+      fix: { landing: "unstaged", autoFix: false },
+    });
+  });
+
+  test("--config gate Edit one setting omits env-pinned settings and returns no-change when all are env-pinned", async () => {
+    await withRepo(async (repoRoot) => {
+      const notifications: string[] = [];
+      const env = {
+        PI_REVIEW_MODEL_REVIEWER: "acme/strong",
+        PI_REVIEW_MODEL_LIGHT: "acme/strong",
+        PI_REVIEW_FIX_LANDING: "unstaged",
+        PI_REVIEW_FIX_AUTO: "0",
+        PI_REVIEW_FIX_SELECTION: "select",
+      };
+      const ctx = makeCtx({
+        models: [{ id: "strong", provider: "acme", reasoning: true }],
+        select: async (title) => {
+          if (title.startsWith("Review setup - current:")) return "Edit one setting";
+          throw new Error(`unexpected prompt: ${title}`);
+        },
+        notify: (msg) => notifications.push(msg),
+      });
+      expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true, env)).toBe("no-change");
+      expect(notifications.some((m) => m.includes("pinned by environment variables"))).toBe(true);
+    }, { reviewer: { thinking: "low" }, light: { thinking: "low" } });
+  });
+
+  test("--config gate Edit one setting dismissal leaves the file untouched", async () => {
+    await withRepo(async (repoRoot) => {
+      const before = { reviewer: { thinking: "low" }, light: { thinking: "low" } };
+      const ctx = makeCtx({
+        models: [{ id: "strong", provider: "acme", reasoning: true }],
+        select: async (title) => {
+          if (title.startsWith("Review setup - current:")) return "Edit one setting";
+          if (title === "Select setting to edit") return undefined;
+          throw new Error(`unexpected prompt: ${title}`);
+        },
+      });
+      expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined, true)).toBe("no-change");
+      expect(readSettings(repoRoot)).toEqual(before);
+    }, { reviewer: { thinking: "low" }, light: { thinking: "low" } });
+  });
+
   test("--config gate with a partially env-pinned tier still offers Keep", async () => {
     await withRepo(async (repoRoot) => {
       const before = { reviewer: { thinking: "low" }, light: { thinking: "low" } };

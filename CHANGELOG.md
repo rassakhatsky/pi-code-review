@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Add **Edit one setting** to `/code-review --config` when a settings file already exists, allowing a single unpinned model tier or fix default to be updated without stepping through the entire configuration flow.
+
 - Step down `thinking` by one level (`max`/`xhigh` → `high` → `medium` → `low`) when retrying timed-out reviewer lenses in `internal/code-review-workflow.js`, while skipping automatic retries for stopped, cancelled, or already-low-thinking timed-out lenses so completed lenses are preserved for partial report publication, `--fix`/`--reviewer`, or re-running just the missed lens via `--only`.
 - Add `--base <ref>` so `/code-review` can compare the current branch against any local branch, tag, commit SHA, or `HEAD~N` instead of `main`. When `--base` is omitted, `/code-review` now auto-detects the local default branch (`main` → `master` → the local branch matching `origin/HEAD`) and fails with a clear hint when none exists. Remote-tracking refs are rejected; stale-baseline warnings, PR base mismatch checks, and `--fix`/`--reviewer` drift checks follow the resolved base; and `--base` is carried across `--loop` rounds (relative revs such as `HEAD~N` are pinned to their resolved commit so fix commits cannot shrink the reviewed scope) while remaining incompatible with `--fix` and `--config`.
 

@@ -32,7 +32,12 @@ const FOLLOW_SESSION_THINKING_LABEL = "Follow session (/thinking)";
 
 export const REVIEW_MODEL_INHERIT_ID = "inherit";
 
-export const REVIEW_SETUP_GATE_CHOICES = ["Keep current", "Update values", "Reset to inherit (delete file)"] as const;
+export const REVIEW_SETUP_GATE_CHOICES = [
+  "Keep current",
+  "Edit one setting",
+  "Update values",
+  "Reset to inherit (delete file)",
+] as const;
 
 export const REVIEW_FIX_LANDING_OPTIONS = ["Leave fixes unstaged", "Commit each fix as you go"] as const;
 export const REVIEW_FIX_AUTO_OPTIONS = ["Off", "On"] as const;
@@ -352,6 +357,7 @@ export async function ensureReviewModelSetup(
   // them below, Reset deletes the file so models follow the session again
   // and fix answers fall back to safe defaults.
   let configUpdate = false;
+  let editOneSetting = false;
   if (forceReprompt && ctx.hasUI) {
     if (settingsStatus.status === "ok" && existing) {
       // Always offer the gate when a file exists: env-pinned tiers need no
@@ -360,7 +366,7 @@ export async function ensureReviewModelSetup(
         `${tier} ${existing[tier]?.model ?? "inherit"} / ${existing[tier]?.thinking ?? "follow-session"}`;
       const fixDefaults = resolveReviewFixDefaults(env, existing, tracking);
       const fixSummary = `fix ${formatReviewFixSummary(fixDefaults.landing, fixDefaults.autoFix, fixDefaults.selection)}`;
-      const [KEEP_CURRENT, UPDATE_VALUES, RESET_TO_INHERIT] = REVIEW_SETUP_GATE_CHOICES;
+      const [KEEP_CURRENT, EDIT_ONE_SETTING, UPDATE_VALUES, RESET_TO_INHERIT] = REVIEW_SETUP_GATE_CHOICES;
       const choice = await ctx.ui.select(
         `Review setup - current: ${tiers.map(summarize).join(", ")}, ${fixSummary} (model keys follow the session; fix keys follow safe defaults)`,
         [...REVIEW_SETUP_GATE_CHOICES],
@@ -369,7 +375,7 @@ export async function ensureReviewModelSetup(
       if (choice === KEEP_CURRENT) return "kept";
       // Unknown results return no-change instead of Update so an unexpected
       // select value can never clobber a good config.
-      if (choice !== UPDATE_VALUES && choice !== RESET_TO_INHERIT) return "no-change";
+      if (choice !== EDIT_ONE_SETTING && choice !== UPDATE_VALUES && choice !== RESET_TO_INHERIT) return "no-change";
       if (choice === RESET_TO_INHERIT) {
         try {
           deleteReviewSettingsFile(repoRoot);
@@ -382,7 +388,11 @@ export async function ensureReviewModelSetup(
         }
         return "reset";
       }
-      configUpdate = true;
+      if (choice === EDIT_ONE_SETTING) {
+        editOneSetting = true;
+      } else {
+        configUpdate = true;
+      }
     } else {
       // Missing or unreadable file under --config: prompt unpinned fix
       // defaults too so users do not need a second --config run (or get
@@ -395,9 +405,11 @@ export async function ensureReviewModelSetup(
   // --config forces a re-prompt of every tier the environment does not pin
   // (env always wins, so prompting for an env-pinned tier would mislead).
   const invalidSet = new Set([...invalidThinking, ...invalidModel]);
-  const missing = forceReprompt
-    ? tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier))
-    : tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && (existing?.[tier] === undefined || invalidSet.has(tier)));
+  const missing = editOneSetting
+    ? []
+    : forceReprompt
+      ? tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier))
+      : tiers.filter((tier) => !reviewTierCoveredByEnv(env, tier) && (existing?.[tier] === undefined || invalidSet.has(tier)));
   // Single catalogue snapshot per setup call so heal-vs-prompt cannot skew on a flaky registry.
   // Load stays silent; warnings emit once below, only when prompting will happen.
   let catalogue: { ids: string[]; byId: Map<string, ReviewModelLike>; warnings: string[] } | undefined;
@@ -406,7 +418,7 @@ export async function ensureReviewModelSetup(
   // in one tier does not persist because another tier prompted first.
   // Skip when the catalogue failed to load (empty byId): every saved pin
   // would look unknown against an inherit-only snapshot and clobber valid config.
-  if (trustedModel && existing && ctx.hasUI) {
+  if (!editOneSetting && trustedModel && existing && ctx.hasUI) {
     const needsModelCheck = tiers.filter(
       (tier) => !reviewTierCoveredByEnv(env, tier) && existing[tier]?.model && !missing.includes(tier),
     );
@@ -484,7 +496,7 @@ export async function ensureReviewModelSetup(
   // (or conservatively heal non-off when the session is off and ctx.model is
   // unavailable). Follow and explicit off stay safe and never re-prompt.
   // Only files we own are healed: tracked or uncertain copies stay silent.
-  if (existing && ctx.hasUI && (sessionModel !== undefined || normalizeReviewThinking(currentThinking) === "off")) {
+  if (!editOneSetting && existing && ctx.hasUI && (sessionModel !== undefined || normalizeReviewThinking(currentThinking) === "off")) {
     const supportedForInherit: readonly ReviewThinkingLevel[] = sessionModel ? thinkingLevelsForModel(sessionModel) : ["off"];
     const inheritUnsupported = tiers.filter((tier) => {
       if (reviewTierCoveredByEnv(env, tier) || missing.includes(tier)) return false;
@@ -502,7 +514,7 @@ export async function ensureReviewModelSetup(
       missing.push(...inheritUnsupported.filter((t) => !missing.includes(t)));
     }
   }
-  if (missing.length === 0 && !configUpdate) return "no-change";
+  if (missing.length === 0 && !configUpdate && !editOneSetting) return "no-change";
   if (!ctx.hasUI) return "no-change";
   if (missing.length > 0) notifyReviewCatalogueWarnings(ctx, getCatalogue());
   const file: ReviewSettingsFile = {};
@@ -542,7 +554,57 @@ export async function ensureReviewModelSetup(
     };
     return true;
   };
-  if (missing.length > 1) {
+  if (editOneSetting) {
+    const coverage = reviewFixEnvCoverage(env);
+    const currentFix = resolveReviewFixDefaults(env, file, tracking);
+    type EditableSetting =
+      | { kind: "tier"; tier: ReviewAgentTier; label: string }
+      | { kind: "fix-landing"; label: string }
+      | { kind: "fix-auto"; label: string }
+      | { kind: "fix-selection"; label: string };
+    const options: EditableSetting[] = [];
+    for (const tier of tiers) {
+      if (reviewTierCoveredByEnv(env, tier)) continue;
+      const name = tier === "light" ? "Light lenses" : "Reviewer lenses";
+      const summary = `${existing?.[tier]?.model ?? "inherit"} / ${existing?.[tier]?.thinking ?? "follow-session"}`;
+      options.push({ kind: "tier", tier, label: `${name} (${summary})` });
+    }
+    if (!coverage.landing) {
+      options.push({ kind: "fix-landing", label: `Fix landing (${currentFix.landing})` });
+    }
+    if (!coverage.auto) {
+      options.push({ kind: "fix-auto", label: `Auto-fix after review (${currentFix.autoFix ? "on" : "off"})` });
+    }
+    if (!coverage.selection) {
+      options.push({ kind: "fix-selection", label: `Fix finding selection (${currentFix.selection})` });
+    }
+    if (options.length === 0) {
+      ctx.ui.notify("All review settings are currently pinned by environment variables.", "warning");
+      return "no-change";
+    }
+    const pickedLabel = await ctx.ui.select("Select setting to edit", options.map((o) => o.label));
+    if (pickedLabel === undefined) return "no-change";
+    const selected = options.find((o) => o.label === pickedLabel);
+    if (!selected) return "no-change";
+    if (selected.kind === "tier") {
+      const cat = getCatalogue();
+      notifyReviewCatalogueWarnings(ctx, cat);
+      if (!(await askTier(selected.tier, cat.ids, cat.byId))) return "no-change";
+    } else if (selected.kind === "fix-landing") {
+      const landing = await promptForReviewFixLanding(ctx, currentFix.landing);
+      if (landing === undefined) return "no-change";
+      file.fix = { ...file.fix, landing };
+    } else if (selected.kind === "fix-auto") {
+      const autoFix = await promptForReviewFixAuto(ctx, currentFix.autoFix);
+      if (autoFix === undefined) return "no-change";
+      file.fix = { ...file.fix, autoFix };
+    } else if (selected.kind === "fix-selection") {
+      const selection = await promptForReviewFixSelection(ctx, currentFix.selection);
+      if (selection === undefined) return "no-change";
+      file.fix = { ...file.fix, selection };
+    }
+    if (file.fix && Object.keys(file.fix).length === 0) delete file.fix;
+  } else if (missing.length > 1) {
     const shareOne = await ctx.ui.confirm("Review models", "Use one model and thinking level for all review lenses?");
     if (shareOne) {
       const { ids, byId } = getCatalogue();
