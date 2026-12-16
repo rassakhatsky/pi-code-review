@@ -12,6 +12,7 @@ type WorkflowTask = {
   task: string;
   async: boolean;
   timeoutMs?: number;
+  model?: string;
 };
 
 type WorkflowResult = {
@@ -295,7 +296,7 @@ describe("code review workflow delegation", () => {
     });
   });
 
-  test("skips automatic retry when a reviewer times out and preserves completed lenses", async () => {
+  test("skips timeout retry without a stepped-down retry model and preserves completed lenses", async () => {
     const calls: WorkflowTask[][] = [];
     const timedOutKey = "code-simplifier";
     const runs: WorkflowRuns = {
@@ -322,6 +323,7 @@ describe("code review workflow delegation", () => {
     const result = await runWorkflow({
       ...validScopeArgs,
       runtimeAgents: runtimeAgentNames,
+      reviewerRetryModels: {},
       selectedChecklistId: "full",
       selectedRuntimeAgent: "full",
     }, runs) as WorkflowResult[];
@@ -335,6 +337,58 @@ describe("code review workflow delegation", () => {
       state: "failed",
       error: "Task timed out after 600000ms",
     });
+  });
+
+  test("passes stepped-down model suffix on timeout retry and ignores free-form prose in non-timeout output", async () => {
+    const calls: WorkflowTask[][] = [];
+    const runs: WorkflowRuns = {
+      all: async (tasks) => {
+        calls.push(tasks);
+        if (calls.length === 1) {
+          return tasks.map(({ key }) => {
+            if (key === "code-reviewer") {
+              return { key, ok: false, state: "failed", error: "Subagent timed out" };
+            }
+            if (key === "code-simplifier") {
+              return { key, ok: false, state: "failed", output: "partial summary\ntermination: timed-out" };
+            }
+            if (key === "silent-failure-hunter") {
+              return {
+                key,
+                ok: false,
+                state: "failed",
+                error: "transient provider 503",
+                output: "Draft note: the upstream helper timed out while polling",
+              };
+            }
+            return { key, ok: true, state: "completed", output: `output:${key}` };
+          });
+        }
+        return tasks.map(({ key }) => ({ key, ok: true, state: "completed", output: `recovered:${key}` }));
+      },
+    };
+    const runWorkflow = createWorkflowFunction();
+
+    const result = await runWorkflow({
+      ...validScopeArgs,
+      runtimeAgents: runtimeAgentNames,
+      reviewerRetryModels: {
+        "code-reviewer": "anthropic/claude-opus-4-6:high",
+        "code-simplifier": "anthropic/claude-sonnet-4-6:medium",
+        "silent-failure-hunter": "anthropic/claude-opus-4-6:medium",
+      },
+      selectedChecklistId: "full",
+      selectedRuntimeAgent: "full",
+    }, runs) as WorkflowResult[];
+
+    expect(calls).toHaveLength(2);
+    const retryTasks = calls[1] ?? [];
+    expect(retryTasks.map(({ key, model }) => ({ key, model }))).toEqual([
+      { key: "code-reviewer-retry-1", model: "anthropic/claude-opus-4-6:high" },
+      { key: "code-simplifier-retry-1", model: "anthropic/claude-sonnet-4-6:medium" },
+      { key: "silent-failure-hunter-retry-1", model: undefined },
+    ]);
+    expect(result.every((receipt) => receipt.ok === true)).toBe(true);
   });
 
   test("skips automatic retry when a reviewer is stopped or cancelled, or when fan-out is aborted", async () => {

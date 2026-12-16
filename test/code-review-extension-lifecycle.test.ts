@@ -871,7 +871,9 @@ describe("code review extension foreground lifecycle", () => {
     try {
       const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
       const context = createReviewContext(repoRoot, harness);
-      await startReviewTurn(harness, "code-review", "", context);
+      const prompt = await startReviewTurn(harness, "code-review", "", context, false);
+      const beforeResult = await harness.lifecycle.get("before_agent_start")?.({ prompt, systemPrompt: "base system" }, context);
+      const injected = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
 
       const state = harness.appendedStates.at(-1);
       if (!state?.generation) throw new Error("The review state did not retain its generation.");
@@ -890,6 +892,14 @@ describe("code review extension foreground lifecycle", () => {
         expect(content(name)).toContain('model: "light-model"');
         expect(content(name)).toContain('thinking: "minimal"');
       }
+      const retryModelsMatch = injected.match(/`reviewerRetryModels`: `(\{.*?\})`/);
+      expect(retryModelsMatch).not.toBeNull();
+      expect(JSON.parse(retryModelsMatch?.[1] ?? "{}")).toEqual({
+        "code-reviewer": "reviewer-model:high",
+        "silent-failure-hunter": "reviewer-model:high",
+        "type-design-analyzer": "reviewer-model:high",
+        "scale-lean-reviewer": "reviewer-model:high",
+      });
 
       await finishReviewTurn(harness, context);
     } finally {
@@ -2871,48 +2881,70 @@ describe("code review extension foreground lifecycle", () => {
   });
 
   test("persists and injects only the selected reviewer, staging every agent for validation, in selected-lens mode", async () => {
-    const { repoRoot, harness, context } = startLifecycleTurn();
+    const saved = saveReviewEnv();
+    process.env.PI_REVIEW_THINKING_REVIEWER = "xhigh";
+    process.env.PI_REVIEW_THINKING_LIGHT = "high";
+    try {
+      const { repoRoot, harness, context } = startLifecycleTurn();
+      const modelContext = {
+        ...context,
+        model: { provider: "acme", id: "review-model" },
+      } as unknown as ExtensionContext;
 
-    const prompt = await startReviewTurn(harness, "code-review", "--only code-reviewer", context, false);
-    expect(prompt).toContain("Selected lenses:");
-    expect(prompt).toContain("Stable checklist IDs: code-reviewer");
-    expect(prompt).not.toContain("Stable checklist IDs: code-simplifier");
+      const prompt = await startReviewTurn(harness, "code-review", "--only code-reviewer", modelContext, false);
+      expect(prompt).toContain("Selected lenses:");
+      expect(prompt).toContain("Stable checklist IDs: code-reviewer");
+      expect(prompt).not.toContain("Stable checklist IDs: code-simplifier");
 
-    const persisted = harness.appendedStates.at(-1);
-    expect(persisted).toMatchObject({ mode: "single", agents: ["code-reviewer"] });
-    const reviewerIds = [
-      "code-reviewer",
-      "code-simplifier",
-      "comment-analyzer",
-      "pr-test-analyzer",
-      "silent-failure-hunter",
-      "type-design-analyzer",
-    ];
-    expect(persisted?.items.filter(({ id }) => reviewerIds.includes(id)).map(({ id }) => id)).toEqual(["code-reviewer"]);
+      const persisted = harness.appendedStates.at(-1);
+      expect(persisted).toMatchObject({ mode: "single", agents: ["code-reviewer"] });
+      const reviewerIds = [
+        "code-reviewer",
+        "code-simplifier",
+        "comment-analyzer",
+        "pr-test-analyzer",
+        "silent-failure-hunter",
+        "type-design-analyzer",
+      ];
+      expect(persisted?.items.filter(({ id }) => reviewerIds.includes(id)).map(({ id }) => id)).toEqual(["code-reviewer"]);
 
-    const runtime = prompt.match(/Selected lenses: ([A-Za-z0-9_-]+) -> code-reviewer/)?.[1];
-    if (!runtime) throw new Error("No generated runtime reviewer name was dispatched.");
-    const singleState = harness.appendedStates.at(-1);
-    if (!singleState?.generation) throw new Error("The single-lens review state did not retain its generation.");
-    const singleKey = createHash("sha256").update(singleState.generation).digest("hex");
-    // Every generated agent is staged so validation can route to any lens in
-    // the full runtime mapping; only the selected lens is persisted/injected.
-    const runtimePrefix = runtime.match(/^pcr-[a-f0-9]{32}-/)?.[0];
-    if (!runtimePrefix) throw new Error("No generated runtime prefix was dispatched.");
-    expect(readdirSync(join(repoRoot, ".pi/agents/pi-code-review", singleKey)).sort()).toEqual([
-      ...REVIEWER_CHECKLIST_IDS.map((lens, index) => `${runtimePrefix}${index + 1}-${lens}.md`),
-      "review-git-scope-guard.ts",
-    ].sort());
-    const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
-      prompt,
-      systemPrompt: "base system",
-    }, context);
-    const injected = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
-    expect(injected).toContain('`selectedChecklistIds`: `["code-reviewer"]`');
-    expect(injected).toContain(`"code-reviewer":"${runtime}"`);
-    expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|VALIDATION_WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_|AUTO_SKIPPED_)/);
+      const runtime = prompt.match(/Selected lenses: ([A-Za-z0-9_-]+) -> code-reviewer/)?.[1];
+      if (!runtime) throw new Error("No generated runtime reviewer name was dispatched.");
+      const singleState = harness.appendedStates.at(-1);
+      if (!singleState?.generation) throw new Error("The single-lens review state did not retain its generation.");
+      const singleKey = createHash("sha256").update(singleState.generation).digest("hex");
+      // Every generated agent is staged so validation can route to any lens in
+      // the full runtime mapping; only the selected lens is persisted/injected.
+      const runtimePrefix = runtime.match(/^pcr-[a-f0-9]{32}-/)?.[0];
+      if (!runtimePrefix) throw new Error("No generated runtime prefix was dispatched.");
+      expect(readdirSync(join(repoRoot, ".pi/agents/pi-code-review", singleKey)).sort()).toEqual([
+        ...REVIEWER_CHECKLIST_IDS.map((lens, index) => `${runtimePrefix}${index + 1}-${lens}.md`),
+        "review-git-scope-guard.ts",
+      ].sort());
+      const beforeResult = await harness.lifecycle.get("before_agent_start")?.({
+        prompt,
+        systemPrompt: "base system",
+      }, modelContext);
+      const injected = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
+      expect(injected).toContain('`selectedChecklistIds`: `["code-reviewer"]`');
+      expect(injected).toContain(`"code-reviewer":"${runtime}"`);
+      const expectedRetryModels = {
+        "agents-compliance-reviewer": "acme/review-model:medium",
+        "code-reviewer": "acme/review-model:high",
+        "code-simplifier": "acme/review-model:medium",
+        "comment-analyzer": "acme/review-model:medium",
+        "pr-test-analyzer": "acme/review-model:medium",
+        "silent-failure-hunter": "acme/review-model:high",
+        "type-design-analyzer": "acme/review-model:high",
+        "scale-lean-reviewer": "acme/review-model:high",
+      };
+      expect(injected).toContain(`\`reviewerRetryModels\`: \`${JSON.stringify(expectedRetryModels)}\``);
+      expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|VALIDATION_WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_|AUTO_SKIPPED_|REVIEWER_RETRY_MODELS_)/);
 
-    await finishReviewTurn(harness, context);
+      await finishReviewTurn(harness, modelContext);
+    } finally {
+      restoreReviewEnv(saved);
+    }
   });
 
   test("auto-skips inapplicable lenses on a docs-only diff and accepts the partial fan-out", async () => {

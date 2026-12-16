@@ -9,6 +9,17 @@ import { assertNotSymlink, sweepStaleTempFiles, writeAtomicFile } from "./review
 export const REVIEW_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ReviewThinkingLevel = (typeof REVIEW_THINKING_LEVELS)[number];
 
+const STEP_DOWN_THINKING: Partial<Record<ReviewThinkingLevel, ReviewThinkingLevel>> = {
+  max: "high",
+  xhigh: "high",
+  high: "medium",
+  medium: "low",
+};
+
+export function stepDownReviewThinking(level: ReviewThinkingLevel): ReviewThinkingLevel | undefined {
+  return STEP_DOWN_THINKING[level];
+}
+
 export type ReviewAgentSettings = {
   model: string;
   thinking: ReviewThinkingLevel;

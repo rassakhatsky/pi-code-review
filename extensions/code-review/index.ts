@@ -187,6 +187,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
       .replaceAll("$AUTO_SKIPPED_LENSES_JSON", JSON.stringify(autoSkippedLenses))
       .replaceAll("$REVIEWER_STATES_JSON", JSON.stringify({ failure: [...REVIEW_SUBAGENT_FAILURE_STATES], success: [...REVIEW_SUBAGENT_SUCCESS_STATES] }))
       .replaceAll("$REVIEWER_LENSES_JSON", JSON.stringify(reviewerLenses))
+      .replaceAll("$REVIEWER_RETRY_MODELS_JSON", JSON.stringify(lifecycle.reviewReviewerRetryModels ?? {}))
       .replaceAll("$NITS_MODE_DIRECTIVE", lifecycle.reviewNitsEnabled
         ? "Nitpicks are enabled for this review (--nits): a precise, local style preference may appear as `nitpick (non-blocking)` under Findings."
         : "Nitpicks are disabled for this review: do not emit any `nitpick (non-blocking)` comment. If a style preference is unusually useful, precise, and local, report it as `suggestion (non-blocking)` instead, or drop it.")
@@ -378,13 +379,14 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     const stagedRuntimeNames = mode === "single"
       ? generationAgents.map(({ runtimeName }) => runtimeName)
       : fanoutAgents.map(({ runtimeName }) => runtimeName);
-    const { agentDir } = await ensureProjectReviewAgents(
+    const { agentDir, reviewerRetryModels } = await ensureProjectReviewAgents(
       ctx,
       reviewScope,
       generation,
       pi.getThinkingLevel(),
       stagedRuntimeNames,
     );
+    lifecycle.reviewReviewerRetryModels = reviewerRetryModels;
       return {
         kind: "review",
         message: buildReviewMessage(agentDir, details, scope, generation),
