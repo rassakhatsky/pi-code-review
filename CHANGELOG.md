@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-- Match Pi's per-model thinking level support in `/code-review --config` (and first-run setup): only offer `xhigh` and `max` when the selected model explicitly supports them via `thinkingLevelMap`, instead of always showing all levels.
+- Match Pi's per-model thinking level support in `/code-review --config` (and first-run setup): only offer `xhigh` and `max` when the selected model explicitly supports them via `thinkingLevelMap`, instead of always showing all levels. Degraded catalogue entries with no usable thinking levels still warn and offer the full list, and `inherit` without a known session model offers the full list (or only `off` when the session is `off`).
 
 - Support typing to filter models in the interactive `/code-review --config` (and first-run) model selector, matching case-insensitively across space-separated terms (similar to `/models`).
 

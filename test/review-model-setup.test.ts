@@ -616,6 +616,23 @@ describe("review model setup", () => {
         expect(readSettings(repoRoot)).toEqual(inherit ? { reviewer: { thinking: "high" } } : { reviewer: { model: "acme/broken", thinking: "high" } });
       });
     }
+    await withRepo(async (repoRoot) => {
+      let thinkingOptions: string[] = [];
+      const warnings: string[] = [];
+      const ctx = makeCtx({
+        sessionModel: degradedModel,
+        select: async (title, options) => {
+          if (!title.includes("model")) thinkingOptions = options;
+          return title.includes("model") ? "inherit" : "high";
+        },
+        confirm: async () => true,
+        notify: (message) => { warnings.push(message); },
+      });
+      await ensureReviewModelSetup(ctx, repoRoot, ["reviewer", "light"], undefined);
+      expect(thinkingOptions).toContain("high");
+      expect(warnings.some((w) => w.includes("no usable thinking levels"))).toBe(true);
+      expect(readSettings(repoRoot)).toEqual({ reviewer: { thinking: "high" }, light: { thinking: "high" } });
+    });
   });
 
   test("warns and keeps a saved thinking level for a degraded pinned or inherited model without re-prompting", async () => {
