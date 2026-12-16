@@ -852,6 +852,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     lifecycle.reviewToolFailureDiagnostic = diagnostic;
   });
 
+  pi.on("agent_start", () => {
+    if (!lifecycle.reviewTurnActive || !lifecycle.reviewAgentEndFailed) return;
+    reviewDispatch.clearSettlementTimer();
+    lifecycle.reviewAgentEndFailed = false;
+    lifecycle.reviewAgentEndFailureDiagnostic = undefined;
+  });
+
   pi.on("agent_end", async (event, ctx) => {
     if (!lifecycle.reviewTurnActive) return;
     lifecycle.reviewAsyncAwaitingReport = false;
@@ -1060,6 +1067,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    reviewDispatch.clearSettlementTimer();
     lifecycle.reviewFixCommitBlockActive = false;
     // Shutdown ends any loop round, including a fix turn with no active checklist.
     disarmReviewLoop(lifecycle);

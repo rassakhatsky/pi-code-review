@@ -2086,7 +2086,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.activeTools()).toEqual(["bash"]);
   }, REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS + 2_000);
 
-  test("fails closed when the agent stays busy past settlement", async () => {
+  test("keeps active review alive while busy past settlement grace period until idle", async () => {
     const { repoRoot } = createReviewRepository();
     let idle = true;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
@@ -2097,17 +2097,30 @@ describe("code review extension foreground lifecycle", () => {
     await finishReviewTurn(harness, context, [{
       role: "assistant",
       stopReason: "error",
-      errorMessage: "provider unavailable",
+      errorMessage: "Request timed out.",
     }], false);
 
-    await new Promise((resolve) => setTimeout(resolve, REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS + 1_000));
+    // Staying busy well past the initial settlement grace period (e.g. during
+    // Pi's built-in auto-retry backoff and retried LLM call) must NOT tear down
+    // active review state, tools, or scope guard.
+    await new Promise((resolve) => setTimeout(resolve, REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS + 300));
 
-    const finalState = harness.appendedStates.at(-1);
-    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
-    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
-      status: "blocked",
-      detail: expect.stringContaining("stayed busy past the settlement grace period"),
-    });
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+
+    // When Pi starts the retry attempt and later finishes cleanly, the review
+    // completes with tools restored.
+    await harness.lifecycle.get("agent_start")?.({ type: "agent_start" }, context);
+    idle = true;
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context, [{
+      role: "assistant",
+      stopReason: "stop",
+      content: "## Findings (0)\nNo issues found.\n",
+    }]);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
     expect(harness.activeTools()).toEqual(["bash"]);
   }, REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS + 3_000);
 

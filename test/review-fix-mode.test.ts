@@ -1133,4 +1133,48 @@ describe("loop forced auto-fix and landing", () => {
     await settleReview(harness, repoRoot, freshActive, [REPORT_ONE]);
     expect(harness.sentMessages.slice(beforeFreshFix).some((m) => m.includes("[pi-code-review] Apply review fixes."))).toBe(true);
   });
+
+  test("finds a published review report even when it appears after an incomplete review todo entry", async () => {
+    const { root, git } = makeRepo();
+    try {
+      const headSha = git("rev-parse", "HEAD");
+      const mainSha = git("rev-parse", "main");
+      const incomplete = completedState({
+        repoRoot: root,
+        branch: "topic",
+        baseBranch: "main",
+        baseRef: "main",
+        headSha,
+        mainSha,
+        changedFiles: ["topic.txt"],
+      }, { outcome: "incomplete", findingsCount: undefined });
+      const { pi, ctx, sent, notifications } = fixModeHarness();
+      ctx.cwd = root;
+      ctx.sessionManager = {
+        getBranch: () => [
+          { type: "custom", customType: REVIEW_TODO_ENTRY, data: incomplete },
+          { type: "message", message: { role: "assistant", content: REPORT_ONE } },
+          { type: "message", message: { role: "assistant", content: "Any follow-up chat without a findings header." } },
+        ] as never[],
+      };
+
+      const dispatched = await runReviewFixMode(
+        pi as unknown as ExtensionAPI,
+        ctx as unknown as ExtensionContext,
+        incomplete,
+        undefined,
+        {
+          fileResolution: { kind: "absent" },
+          cli: { selection: "all", landing: "unstaged" },
+        },
+      );
+
+      expect(dispatched).toBe(true);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("fix the leak");
+      expect(notifications.some((n) => n.message.includes("No published review report found"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

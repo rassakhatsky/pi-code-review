@@ -180,7 +180,11 @@ export function findLatestReviewTodoIndex(entries: readonly unknown[]): number {
 export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): string | undefined {
   const entries = ctx.sessionManager.getBranch();
   const todoIndex = findLatestReviewTodoIndex(entries);
-  for (let index = todoIndex - 1; index >= 0; index -= 1) {
+  if (todoIndex < 0) return undefined;
+  // Scan from the end of the branch so reports published after an early/incomplete
+  // checklist finalization are still found, while follow-up chat without a
+  // Findings header is skipped.
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
     // SAFETY: session entries are untyped at the boundary; narrow to message shape before use.
     const entry = entries[index] as unknown as { type?: string; message?: unknown };
     if (entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "assistant") continue;
