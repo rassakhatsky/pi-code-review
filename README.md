@@ -215,7 +215,7 @@ First run asks once and remembers. If no `PI_REVIEW_*` variable covers a tier an
 
 - Thinking choices are filtered by the chosen model; non-reasoning models offer `off` only.
 - Cancelling the prompt runs on the session model and thinking level and asks again next time. Delete `.pi/code-review-settings.json` to trigger setup again.
-- There is no per-run model override flag. `/code-review --config` prints the current model and fix settings and offers **Keep**, **Update**, or **Reset** without starting a review: **Update** re-prompts unpinned tiers and unpinned fix settings while preserving untouched sections; **Reset** deletes the file so models follow the session and fix settings fall back to safe defaults.
+- There is no per-run model override flag. `/code-review --config` prints the current model and fix settings and offers **Keep current**, **Edit one setting**, **Update values**, or **Reset to inherit (delete file)** without starting a review: **Edit one setting** lets you pick and update a single unpinned model tier or fix default while leaving the rest untouched; **Update values** re-prompts all unpinned tiers and unpinned fix settings; **Reset** deletes the file so models follow the session and fix settings fall back to safe defaults.
 
 Every run prints one line saying what the reviewers use and where it came from, for example `Review models (.pi/code-review-settings.json): reviewer inherit / xhigh, light inherit / low.`
 
