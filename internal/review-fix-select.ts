@@ -4,27 +4,22 @@ import {
   PUBLISHED_FINDINGS_ENTRY_PATTERN,
   splitReviewEntryBlocks,
 } from "./review-report-parse.js";
-import { truncateTextByCodePoints } from "./review-text.js";
+import {
+  canUseCustomTui,
+  createStyleHelpers,
+  fitLine,
+  matchesKeybinding,
+  visibleRowWindow,
+  MAX_VISIBLE_ROWS,
+  type MinimalKeybindings,
+  type MinimalTheme,
+  type MinimalTui,
+} from "./review-tui-select.js";
 
 export type ReviewFixFindingEntry = {
   label: string;
   block: string;
 };
-
-type MinimalTui = {
-  requestRender(): void;
-};
-
-type MinimalTheme = {
-  fg?(color: string, text: string): string;
-  bold?(text: string): string;
-};
-
-type MinimalKeybindings = {
-  matches?(data: string, action: string): boolean;
-};
-
-const MAX_VISIBLE_ROWS = 10;
 
 function formatFindingLabel(block: string): string {
   const firstLine = block.split(/\r?\n/, 1)[0]?.trim() ?? "";
@@ -57,18 +52,7 @@ export function createFixSelectionComponent(
   let cursor = 0;
   const selected = new Set<number>(entries.map((_, index) => index));
 
-  const styleFg = (color: string, text: string): string =>
-    typeof theme.fg === "function" ? theme.fg(color, text) : text;
-  const styleBold = (text: string): string =>
-    typeof theme.bold === "function" ? theme.bold(text) : text;
-
-  const fitLine = (line: string, width: number): string => {
-    if (width <= 0) return "";
-    const chars = Array.from(line);
-    if (chars.length <= width) return line;
-    if (width === 1) return "…";
-    return `${truncateTextByCodePoints(line, width - 1)}…`;
-  };
+  const { styleFg, styleBold } = createStyleHelpers(theme);
 
   return {
     render(width: number): string[] {
@@ -80,10 +64,7 @@ export function createFixSelectionComponent(
         "muted",
         fitLine("↑/↓ move · Space toggle · a all/none · Enter apply · Esc cancel", safeWidth),
       );
-      const start = entries.length > MAX_VISIBLE_ROWS
-        ? Math.max(0, Math.min(cursor - Math.floor(MAX_VISIBLE_ROWS / 2), entries.length - MAX_VISIBLE_ROWS))
-        : 0;
-      const end = Math.min(entries.length, start + MAX_VISIBLE_ROWS);
+      const { start, end } = visibleRowWindow(entries.length, cursor);
       const rows = entries.slice(start, end).map((entry, offset) => {
         const index = start + offset;
         const isCursor = index === cursor;
@@ -103,7 +84,7 @@ export function createFixSelectionComponent(
     },
     handleInput(data: string): void {
       const matches = (action: string, fallback: () => boolean): boolean =>
-        typeof keybindings?.matches === "function" ? keybindings.matches(data, action) : fallback();
+        matchesKeybinding(keybindings, data, action, fallback);
       if (matches("tui.select.cancel", () => data === "\x1b") || data === "\x03") {
         done(undefined);
         return;
@@ -154,7 +135,7 @@ export async function promptReviewFixSelection(
   ctx: ExtensionContext,
   entries: readonly ReviewFixFindingEntry[],
 ): Promise<ReviewFixFindingEntry[] | undefined> {
-  if (ctx.mode !== "tui" || !ctx.hasUI || typeof ctx.ui.custom !== "function") {
+  if (!canUseCustomTui(ctx)) {
     if (ctx.mode === "tui") {
       ctx.ui.notify("Finding selection unavailable; applying all findings from the report.", "warning");
     }

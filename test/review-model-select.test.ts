@@ -14,6 +14,31 @@ const SAMPLE_MODELS = [
   "google/gemini-2.5-pro",
 ];
 
+const KITTY_KEYBINDINGS = {
+  matches(data: string, action: string): boolean {
+    switch (action) {
+      case "tui.select.cancel":
+        return data === "\x1b[27u";
+      case "tui.select.confirm":
+        return data === "\x1b[13u";
+      case "tui.select.up":
+        return data === "\x1bOA";
+      case "tui.select.down":
+        return data === "\x1bOB";
+      case "tui.editor.deleteCharBackward":
+        return data === "\x1b[127u";
+      case "tui.editor.deleteToLineStart":
+        return data === "\x1b[117;5u";
+      default:
+        return false;
+    }
+  },
+};
+
+function kittyKeys(text: string): string[] {
+  return Array.from(text, (ch) => `\x1b[${ch.codePointAt(0)!}u`);
+}
+
 describe("filterReviewModelOptions", () => {
   test("matches case-insensitively across space-separated tokens in original order", () => {
     expect(filterReviewModelOptions(SAMPLE_MODELS, "")).toEqual(SAMPLE_MODELS);
@@ -38,25 +63,35 @@ describe("createModelSelectorComponent", () => {
       {},
       { requestRender: () => { renders += 1; } },
       (picked) => { result = picked; },
+      KITTY_KEYBINDINGS,
     );
 
-    component.handleInput("c");
-    component.handleInput("l");
-    component.handleInput("a");
-    component.handleInput("u");
-    component.handleInput("d");
-    component.handleInput("e");
+    for (const seq of kittyKeys("claude")) component.handleInput(seq);
     expect(renders).toBe(6);
 
     const rendered = component.render(80).join("\n");
     expect(rendered).toContain("Filter: claude");
+    expect(rendered).toContain("(2/5 matching)");
     expect(rendered).toContain("anthropic/claude-sonnet-4-5");
     expect(rendered).toContain("anthropic/claude-opus-4-6");
     expect(rendered).not.toContain("openai/gpt-5.4");
 
-    // Move down to opus, then confirm.
-    component.handleInput("\x1b[B");
-    component.handleInput("\r");
+    // Kitty-protocol backspace edits one character; Ctrl+U clears the filter.
+    component.handleInput("\x1b[127u");
+    expect(component.render(80).join("\n")).toContain("Filter: claud");
+    component.handleInput("\x1b[117;5u");
+    expect(component.render(80).join("\n")).toContain("type to filter...");
+
+    // Bracketed paste can span chunks and appends to the filter.
+    component.handleInput("\x1b[200~clau");
+    component.handleInput("de\x1b[201~");
+    expect(component.render(80).join("\n")).toContain("Filter: claude");
+
+    // Move down to opus, up to sonnet, back to opus, then confirm.
+    component.handleInput("\x1bOB");
+    component.handleInput("\x1bOA");
+    component.handleInput("\x1bOB");
+    component.handleInput("\x1b[13u");
     expect(result).toBe("anthropic/claude-opus-4-6");
   });
 
@@ -68,29 +103,54 @@ describe("createModelSelectorComponent", () => {
       {},
       { requestRender: () => {} },
       (picked) => { result = picked; },
+      KITTY_KEYBINDINGS,
     );
 
     component.handleInput("zzz");
     expect(component.render(80).join("\n")).toContain("No matching models");
     // Enter on zero matches does not resolve.
-    component.handleInput("\r");
+    component.handleInput("\x1b[13u");
     expect(result).toBe("unset");
 
-    // Backspace deletes one character; Ctrl+U clears the query.
-    component.handleInput("\x7f");
+    // Kitty-protocol backspace deletes one character; Ctrl+U clears the query.
+    component.handleInput("\x1b[127u");
     expect(component.render(80).join("\n")).toContain("Filter: zz");
-    component.handleInput("\x15");
+    component.handleInput("\x1b[117;5u");
     expect(component.render(80).join("\n")).toContain("type to filter...");
 
-    // Esc cancels with undefined.
-    component.handleInput("\x1b");
+    // Kitty-protocol Escape cancels with undefined.
+    component.handleInput("\x1b[27u");
     expect(result).toBeUndefined();
+  });
+
+  test("windows long model catalogues to 10 rows around the cursor", () => {
+    const options = Array.from({ length: 25 }, (_, index) => `provider/model-${index + 1}`);
+    const component = createModelSelectorComponent(
+      "Review model",
+      options,
+      {},
+      { requestRender: () => {} },
+      () => {},
+    );
+    const topLines = component.render(80);
+    // Header + filter + help + blank + 10 rows + position indicator = 15 lines.
+    expect(topLines).toHaveLength(15);
+    expect(topLines[4]).toContain("❯ provider/model-1");
+    expect(topLines[13]).toContain("provider/model-10");
+    expect(topLines[14]).toContain("(1/25)");
+
+    for (let index = 0; index < 12; index += 1) component.handleInput("\x1b[B");
+    const midLines = component.render(80);
+    expect(midLines).toHaveLength(15);
+    expect(midLines.some((line) => line.includes("❯ provider/model-13"))).toBe(true);
+    expect(midLines[14]).toContain("(13/25)");
   });
 });
 
 describe("promptFilterableModelSelection", () => {
   test("uses ctx.ui.custom in tui mode and falls back to ctx.ui.select otherwise", async () => {
     let customCalled = false;
+    let customCall = 0;
     let selectCalled = false;
 
     const tuiCtx = {
@@ -100,9 +160,14 @@ describe("promptFilterableModelSelection", () => {
         custom: async (factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (v: string | undefined) => void) => { handleInput(data: string): void }) =>
           new Promise<string | undefined>((resolve) => {
             customCalled = true;
-            const comp = factory({ requestRender: () => {} }, {}, undefined, resolve);
-            comp.handleInput("gpt");
-            comp.handleInput("\r");
+            const comp = factory({ requestRender: () => {} }, {}, KITTY_KEYBINDINGS, resolve);
+            if (customCall === 0) {
+              comp.handleInput("gpt");
+              comp.handleInput("\x1b[13u");
+            } else {
+              comp.handleInput("\x1b[27u");
+            }
+            customCall += 1;
           }),
         select: async () => {
           selectCalled = true;
@@ -115,6 +180,9 @@ describe("promptFilterableModelSelection", () => {
     expect(customCalled).toBe(true);
     expect(selectCalled).toBe(false);
     expect(tuiPick).toBe("openai/gpt-5.4");
+
+    const cancelPick = await promptFilterableModelSelection(tuiCtx, "Review model", SAMPLE_MODELS);
+    expect(cancelPick).toBeUndefined();
 
     const rpcCtx = {
       mode: "rpc",

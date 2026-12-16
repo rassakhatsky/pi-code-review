@@ -1,20 +1,19 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { truncateTextByCodePoints } from "./review-text.js";
+import { decodePrintableKey } from "@earendil-works/pi-tui";
+import {
+  canUseCustomTui,
+  createStyleHelpers,
+  fitLine,
+  matchesKeybinding,
+  visibleRowWindow,
+  MAX_VISIBLE_ROWS,
+  type MinimalKeybindings,
+  type MinimalTheme,
+  type MinimalTui,
+} from "./review-tui-select.js";
 
-type MinimalTui = {
-  requestRender(): void;
-};
-
-type MinimalTheme = {
-  fg?(color: string, text: string): string;
-  bold?(text: string): string;
-};
-
-type MinimalKeybindings = {
-  matches?(data: string, action: string): boolean;
-};
-
-const MAX_VISIBLE_ROWS = 10;
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
 
 export function filterReviewModelOptions(options: readonly string[], query: string): string[] {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter((token) => token.length > 0);
@@ -26,7 +25,10 @@ export function filterReviewModelOptions(options: readonly string[], query: stri
 }
 
 function extractPrintableInput(data: string): string {
-  if (!data || data.startsWith("\x1b")) return "";
+  if (!data) return "";
+  const decoded = decodePrintableKey(data);
+  if (decoded !== undefined) return decoded;
+  if (data.startsWith("\x1b")) return "";
   let out = "";
   for (const ch of data) {
     const code = ch.codePointAt(0);
@@ -47,21 +49,90 @@ export function createModelSelectorComponent(
 ) {
   let query = "";
   let cursor = 0;
+  let pasteBuffer = "";
+  let isPasting = false;
 
-  const styleFg = (color: string, text: string): string =>
-    typeof theme.fg === "function" ? theme.fg(color, text) : text;
-  const styleBold = (text: string): string =>
-    typeof theme.bold === "function" ? theme.bold(text) : text;
+  const { styleFg, styleBold } = createStyleHelpers(theme);
+  const getFiltered = (): string[] => filterReviewModelOptions(options, query);
 
-  const fitLine = (line: string, width: number): string => {
-    if (width <= 0) return "";
-    const chars = Array.from(line);
-    if (chars.length <= width) return line;
-    if (width === 1) return "…";
-    return `${truncateTextByCodePoints(line, width - 1)}…`;
+  const appendQuery = (text: string): void => {
+    if (!text) return;
+    query += text;
+    cursor = 0;
+    tui.requestRender();
   };
 
-  const getFiltered = (): string[] => filterReviewModelOptions(options, query);
+  const processInput = (data: string): void => {
+    if (!data) return;
+    if (isPasting || data.includes(PASTE_START)) {
+      if (!isPasting) {
+        const startIndex = data.indexOf(PASTE_START);
+        if (startIndex > 0) processInput(data.slice(0, startIndex));
+        isPasting = true;
+        data = data.slice(startIndex + PASTE_START.length);
+      }
+      pasteBuffer += data;
+      const endIndex = pasteBuffer.indexOf(PASTE_END);
+      if (endIndex === -1) return;
+      const pasted = pasteBuffer.slice(0, endIndex);
+      const remaining = pasteBuffer.slice(endIndex + PASTE_END.length);
+      pasteBuffer = "";
+      isPasting = false;
+      appendQuery(extractPrintableInput(pasted));
+      if (remaining) processInput(remaining);
+      return;
+    }
+    const matches = (action: string, fallback: () => boolean): boolean =>
+      matchesKeybinding(keybindings, data, action, fallback);
+    if (matches("tui.select.cancel", () => data === "\x1b") || data === "\x03") {
+      done(undefined);
+      return;
+    }
+    const filtered = getFiltered();
+    if (matches("tui.select.confirm", () => data === "\r" || data === "\n")) {
+      if (filtered.length > 0) {
+        const safeIndex = Math.min(cursor, filtered.length - 1);
+        done(filtered[safeIndex]);
+      }
+      return;
+    }
+    if (matches("tui.select.up", () => data === "\x1b[A" || data === "\x1bOA")) {
+      if (filtered.length > 0) {
+        cursor = (cursor - 1 + filtered.length) % filtered.length;
+        tui.requestRender();
+      }
+      return;
+    }
+    if (matches("tui.select.down", () => data === "\x1b[B" || data === "\x1bOB")) {
+      if (filtered.length > 0) {
+        cursor = (cursor + 1) % filtered.length;
+        tui.requestRender();
+      }
+      return;
+    }
+    if (matchesKeybinding(keybindings, data, "tui.editor.deleteCharBackward", () => data === "\x7f" || data === "\b")) {
+      if (query.length > 0) {
+        query = Array.from(query).slice(0, -1).join("");
+        cursor = 0;
+        tui.requestRender();
+      }
+      return;
+    }
+    if (matchesKeybinding(keybindings, data, "tui.editor.deleteToLineStart", () => data === "\x15")) {
+      if (query.length > 0) {
+        query = "";
+        cursor = 0;
+        tui.requestRender();
+      }
+      return;
+    }
+    const printable = extractPrintableInput(data);
+    if (printable.length > 0) {
+      query += printable;
+      cursor = 0;
+      tui.requestRender();
+    }
+  };
 
   return {
     render(width: number): string[] {
@@ -83,10 +154,7 @@ export function createModelSelectorComponent(
         lines.push(styleFg("muted", fitLine("  No matching models", safeWidth)));
         return lines;
       }
-      const start = filtered.length > MAX_VISIBLE_ROWS
-        ? Math.max(0, Math.min(cursor - Math.floor(MAX_VISIBLE_ROWS / 2), filtered.length - MAX_VISIBLE_ROWS))
-        : 0;
-      const end = Math.min(filtered.length, start + MAX_VISIBLE_ROWS);
+      const { start, end } = visibleRowWindow(filtered.length, cursor);
       for (let index = start; index < end; index += 1) {
         const option = filtered[index]!;
         const isCursor = index === cursor;
@@ -101,58 +169,7 @@ export function createModelSelectorComponent(
       }
       return lines;
     },
-    handleInput(data: string): void {
-      const matches = (action: string, fallback: () => boolean): boolean =>
-        typeof keybindings?.matches === "function" ? keybindings.matches(data, action) : fallback();
-      if (matches("tui.select.cancel", () => data === "\x1b") || data === "\x03") {
-        done(undefined);
-        return;
-      }
-      const filtered = getFiltered();
-      if (matches("tui.select.confirm", () => data === "\r" || data === "\n")) {
-        if (filtered.length > 0) {
-          const safeIndex = Math.min(cursor, filtered.length - 1);
-          done(filtered[safeIndex]);
-        }
-        return;
-      }
-      if (matches("tui.select.up", () => data === "\x1b[A" || data === "\x1bOA")) {
-        if (filtered.length > 0) {
-          cursor = (cursor - 1 + filtered.length) % filtered.length;
-          tui.requestRender();
-        }
-        return;
-      }
-      if (matches("tui.select.down", () => data === "\x1b[B" || data === "\x1bOB")) {
-        if (filtered.length > 0) {
-          cursor = (cursor + 1) % filtered.length;
-          tui.requestRender();
-        }
-        return;
-      }
-      if (data === "\x7f" || data === "\b") {
-        if (query.length > 0) {
-          query = Array.from(query).slice(0, -1).join("");
-          cursor = 0;
-          tui.requestRender();
-        }
-        return;
-      }
-      if (data === "\x15") {
-        if (query.length > 0) {
-          query = "";
-          cursor = 0;
-          tui.requestRender();
-        }
-        return;
-      }
-      const printable = extractPrintableInput(data);
-      if (printable.length > 0) {
-        query += printable;
-        cursor = 0;
-        tui.requestRender();
-      }
-    },
+    handleInput: processInput,
     invalidate(): void {
       // Stateless render; nothing cached.
     },
@@ -164,7 +181,7 @@ export async function promptFilterableModelSelection(
   title: string,
   options: string[],
 ): Promise<string | undefined> {
-  if (ctx.mode !== "tui" || !ctx.hasUI || typeof ctx.ui.custom !== "function") {
+  if (!canUseCustomTui(ctx)) {
     return ctx.ui.select(title, options);
   }
   return ctx.ui.custom<string | undefined>((tui, theme, keybindings, done) =>
