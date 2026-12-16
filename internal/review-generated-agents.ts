@@ -16,7 +16,7 @@ import {
   renderReviewAgentMarkdown,
   resolveReviewAgentSettings,
   reviewTrackedModelWarning,
-  type ReviewThinkingLevel,
+  stepDownReviewThinking,
 } from "./review-agent-settings.js";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
 import type { ReviewDiffScope } from "./review-git-scope.js";
@@ -161,7 +161,7 @@ export async function ensureProjectReviewAgents(
   generation: string,
   liveThinking?: string,
   wantedRuntimeNames?: readonly string[],
-): Promise<{ repoRoot: string; agentDir: string; reviewerThinking: Record<ReviewAgentName, ReviewThinkingLevel> }> {
+): Promise<{ repoRoot: string; agentDir: string; reviewerRetryModels: Partial<Record<ReviewAgentName, string>> }> {
   const repoRoot = reviewScope.repoRoot;
   const { generationKey, agents } = reviewGenerationAssets(generation);
   // A blocked `.pi` (a regular file in its place, permissions) must not
@@ -213,8 +213,22 @@ export async function ensureProjectReviewAgents(
     const detail = exclude.reason ? ` (${exclude.reason})` : "";
     ctx.ui.notify(`Unable to update git exclude${detail}: .pi/code-review-settings.json may not stay local-only.`, "warning");
   }
-  const reviewerThinking = Object.fromEntries(
-    REVIEW_AGENT_SPECS.map(({ name, tier }) => [name, settingsByTier[tier].thinking]),
-  ) as Record<ReviewAgentName, ReviewThinkingLevel>;
-  return { repoRoot, agentDir, reviewerThinking };
+  const sessionModelRef = ctx.model
+    && typeof ctx.model.provider === "string"
+    && typeof ctx.model.id === "string"
+    && ctx.model.provider.trim().length > 0
+    && ctx.model.id.trim().length > 0
+    ? `${ctx.model.provider.trim()}/${ctx.model.id.trim()}`
+    : undefined;
+  const reviewerRetryModels: Partial<Record<ReviewAgentName, string>> = {};
+  for (const { name, tier } of REVIEW_AGENT_SPECS) {
+    const settings = settingsByTier[tier];
+    const nextThinking = stepDownReviewThinking(settings.thinking);
+    const rawModel = settings.model !== "inherit" ? settings.model : sessionModelRef;
+    const baseModel = rawModel?.replace(/:(?:off|minimal|low|medium|high|xhigh|max)$/i, "");
+    if (baseModel && nextThinking) {
+      reviewerRetryModels[name] = `${baseModel}:${nextThinking}`;
+    }
+  }
+  return { repoRoot, agentDir, reviewerRetryModels };
 }

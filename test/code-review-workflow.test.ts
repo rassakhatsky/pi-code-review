@@ -12,7 +12,7 @@ type WorkflowTask = {
   task: string;
   async: boolean;
   timeoutMs?: number;
-  thinking?: string;
+  model?: string;
 };
 
 type WorkflowResult = {
@@ -338,7 +338,7 @@ describe("code review workflow delegation", () => {
     });
   });
 
-  test("steps down thinking by one level on timeout retry and keeps non-timeout retries unchanged", async () => {
+  test("passes stepped-down model suffix on timeout retry and ignores free-form prose in non-timeout output", async () => {
     const calls: WorkflowTask[][] = [];
     const runs: WorkflowRuns = {
       all: async (tasks) => {
@@ -349,16 +349,16 @@ describe("code review workflow delegation", () => {
               return { key, ok: false, state: "failed", error: "Subagent timed out" };
             }
             if (key === "code-simplifier") {
-              return { key, ok: false, state: "failed", output: "termination: timed-out" };
-            }
-            if (key === "comment-analyzer") {
-              return { key, ok: false, state: "failed", error: "Task timed-out after 600000ms" };
-            }
-            if (key === "pr-test-analyzer") {
-              return { key, ok: false, state: "failed", error: "Task timed out" };
+              return { key, ok: false, state: "failed", output: "partial summary\ntermination: timed-out" };
             }
             if (key === "silent-failure-hunter") {
-              return { key, ok: false, state: "failed", error: "transient provider 503" };
+              return {
+                key,
+                ok: false,
+                state: "failed",
+                error: "transient provider 503",
+                output: "Draft note: the upstream helper timed out while polling",
+              };
             }
             return { key, ok: true, state: "completed", output: `output:${key}` };
           });
@@ -371,12 +371,10 @@ describe("code review workflow delegation", () => {
     const result = await runWorkflow({
       ...validScopeArgs,
       runtimeAgents: runtimeAgentNames,
-      reviewerThinking: {
-        "code-reviewer": "max",
-        "code-simplifier": "xhigh",
-        "comment-analyzer": "high",
-        "pr-test-analyzer": "medium",
-        "silent-failure-hunter": "high",
+      reviewerRetryModels: {
+        "code-reviewer": "anthropic/claude-opus-4-6:high",
+        "code-simplifier": "anthropic/claude-sonnet-4-6:medium",
+        "silent-failure-hunter": "anthropic/claude-opus-4-6:medium",
       },
       selectedChecklistId: "full",
       selectedRuntimeAgent: "full",
@@ -384,17 +382,15 @@ describe("code review workflow delegation", () => {
 
     expect(calls).toHaveLength(2);
     const retryTasks = calls[1] ?? [];
-    expect(retryTasks.map(({ key, thinking }) => ({ key, thinking }))).toEqual([
-      { key: "code-reviewer-retry-1", thinking: "high" },
-      { key: "code-simplifier-retry-1", thinking: "high" },
-      { key: "comment-analyzer-retry-1", thinking: "medium" },
-      { key: "pr-test-analyzer-retry-1", thinking: "low" },
-      { key: "silent-failure-hunter-retry-1", thinking: undefined },
+    expect(retryTasks.map(({ key, model }) => ({ key, model }))).toEqual([
+      { key: "code-reviewer-retry-1", model: "anthropic/claude-opus-4-6:high" },
+      { key: "code-simplifier-retry-1", model: "anthropic/claude-sonnet-4-6:medium" },
+      { key: "silent-failure-hunter-retry-1", model: undefined },
     ]);
     expect(result.every((receipt) => receipt.ok === true)).toBe(true);
   });
 
-  test("skips timeout retry when thinking is already at low, minimal, or off", async () => {
+  test("skips timeout retry when no stepped-down retry model is available", async () => {
     const calls: WorkflowTask[][] = [];
     const runs: WorkflowRuns = {
       all: async (tasks) => {
@@ -412,11 +408,7 @@ describe("code review workflow delegation", () => {
     const result = await runWorkflow({
       ...validScopeArgs,
       runtimeAgents: runtimeAgentNames,
-      reviewerThinking: {
-        "code-reviewer": "low",
-        "code-simplifier": "minimal",
-        "comment-analyzer": "off",
-      },
+      reviewerRetryModels: {},
       selectedChecklistIds: ["code-reviewer", "code-simplifier", "comment-analyzer"],
     }, runs) as WorkflowResult[];
 

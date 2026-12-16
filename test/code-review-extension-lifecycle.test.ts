@@ -2910,7 +2910,8 @@ describe("code review extension foreground lifecycle", () => {
     const injected = (beforeResult as { systemPrompt?: string } | undefined)?.systemPrompt ?? "";
     expect(injected).toContain('`selectedChecklistIds`: `["code-reviewer"]`');
     expect(injected).toContain(`"code-reviewer":"${runtime}"`);
-    expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|VALIDATION_WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_|AUTO_SKIPPED_)/);
+    expect(injected).toContain('`reviewerRetryModels`: `{');
+    expect(injected).not.toMatch(/[$](?:WORKFLOW_SCRIPT_PATH|VALIDATION_WORKFLOW_SCRIPT_PATH|SELECTED_|RUNTIME_|AUTO_SKIPPED_|REVIEWER_RETRY_MODELS_)/);
 
     await finishReviewTurn(harness, context);
   });

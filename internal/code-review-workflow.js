@@ -164,22 +164,15 @@ if (passesToRun.length === 0) {
 const MAX_REVIEWER_ATTEMPTS = 2;
 const REVIEWER_TIMEOUT_MS = 10 * 60 * 1000;
 const TIMEOUT_PATTERN = /\b(?:timed?[\s_-]*out)\b/i;
+const OUTPUT_TIMEOUT_MARKER_PATTERN = /(?:^|\r?\n)\s*(?:Subagent timed out\b|termination:\s*timed?[\s_-]*out\b)/i;
 const NON_RETRYABLE_PATTERN = /\b(?:aborted|cancelled|canceled|stopped|interrupted)\b/i;
-const STEP_DOWN_THINKING = {
-  max: "high",
-  xhigh: "high",
-  high: "medium",
-  medium: "low",
-};
-const reviewerThinkingArg = args?.reviewerThinking && typeof args.reviewerThinking === "object" && !Array.isArray(args.reviewerThinking)
-  ? args.reviewerThinking
+const reviewerRetryModelsArg = args?.reviewerRetryModels && typeof args.reviewerRetryModels === "object" && !Array.isArray(args.reviewerRetryModels)
+  ? args.reviewerRetryModels
   : {};
 
-function steppedDownThinking(key) {
-  const current = typeof reviewerThinkingArg[key] === "string"
-    ? reviewerThinkingArg[key].trim().toLowerCase()
-    : "";
-  return STEP_DOWN_THINKING[current];
+function reviewerRetryModel(key) {
+  const model = reviewerRetryModelsArg[key];
+  return typeof model === "string" && model.trim().length > 0 ? model.trim() : undefined;
 }
 
 function reviewerDiagnostics(result) {
@@ -202,8 +195,10 @@ function isNonRetryableReviewerResult(result) {
 
 function isTimedOutReviewerResult(result) {
   if (!result || typeof result !== "object") return false;
-  const diagnostics = [...reviewerDiagnostics(result), result.output];
-  return diagnostics.some((value) => typeof value === "string" && TIMEOUT_PATTERN.test(value));
+  if (reviewerDiagnostics(result).some((value) => typeof value === "string" && TIMEOUT_PATTERN.test(value))) {
+    return true;
+  }
+  return typeof result.output === "string" && OUTPUT_TIMEOUT_MARKER_PATTERN.test(result.output);
 }
 
 function reviewerResultKey(result) {
@@ -270,12 +265,12 @@ function syntheticReviewerFailure(key, diagnostic) {
   };
 }
 
-function reviewerRetryTask(task, attempt, thinkingOverride) {
+function reviewerRetryTask(task, attempt, modelOverride) {
   return {
     ...task,
     key: `${task.key}-retry-${attempt}`,
     label: `Retry ${task.key} (${attempt})`,
-    ...(thinkingOverride !== undefined ? { thinking: thinkingOverride } : {}),
+    ...(modelOverride !== undefined ? { model: modelOverride } : {}),
   };
 }
 
@@ -309,34 +304,34 @@ for (const result of results) {
 
 // Retry reviewer passes that returned no usable successful receipt.
 // - Stopped, interrupted, or cancelled lenses skip retry immediately.
-// - Timed-out lenses step down thinking by one level (max/xhigh -> high ->
-//   medium -> low) when a lower level is available; otherwise they skip retry
-//   so a slow lens never stalls for another full timeout window.
-// - Other transient failures retry once at the original thinking level.
+// - Timed-out lenses retry once with the extension-resolved stepped-down
+//   model suffix (provider/id:<level>) when available; otherwise they skip
+//   retry so a slow lens never stalls for another full timeout window.
+// - Other transient failures retry once with the original model/thinking.
 const retryPlans = [];
 for (const task of reviewerTasks) {
   const result = resultsByKey.get(task.key);
   if (result === undefined) {
-    retryPlans.push({ task, thinkingOverride: undefined });
+    retryPlans.push({ task, modelOverride: undefined });
     continue;
   }
   if (reviewerResultSucceeded(result) || isNonRetryableReviewerResult(result)) continue;
   if (isTimedOutReviewerResult(result)) {
-    const nextThinking = steppedDownThinking(task.key);
-    if (nextThinking !== undefined) {
-      retryPlans.push({ task, thinkingOverride: nextThinking });
+    const retryModel = reviewerRetryModel(task.key);
+    if (retryModel !== undefined) {
+      retryPlans.push({ task, modelOverride: retryModel });
     }
     continue;
   }
-  retryPlans.push({ task, thinkingOverride: undefined });
+  retryPlans.push({ task, modelOverride: undefined });
 }
 
 if (retryPlans.length > 0 && MAX_REVIEWER_ATTEMPTS > 1) {
   // One parallel fan-out for all retries: sequential per-lens retries cost
   // one round trip each when several lenses fail at once.
-  const attempts = retryPlans.map(({ task, thinkingOverride }) => ({
+  const attempts = retryPlans.map(({ task, modelOverride }) => ({
     task,
-    retry: reviewerRetryTask(task, 1, thinkingOverride),
+    retry: reviewerRetryTask(task, 1, modelOverride),
   }));
   const retryKeys = new Set(attempts.map(({ retry }) => retry.key));
   let retryResults = [];

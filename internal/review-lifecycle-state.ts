@@ -1,5 +1,4 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { ReviewThinkingLevel } from "./review-agent-settings.js";
 import type { ReviewSubagentResult } from "./review-fanout-validation.js";
 import type { ReviewDiffScope } from "./review-git-scope-guard.js";
 import type { ReviewAgentName, ReviewTodoState } from "./review-todos.js";
@@ -41,7 +40,7 @@ export type ReviewLifecycleState = {
   reviewScopeGuardActive: boolean;
   reviewFixCommitBlockActive: boolean;
   activeReviewScope: ReviewDiffScope | undefined;
-  reviewReviewerThinking: Partial<Record<ReviewAgentName, ReviewThinkingLevel>> | undefined;
+  reviewReviewerRetryModels: Partial<Record<ReviewAgentName, string>> | undefined;
   reviewTodoState: ReviewTodoState | undefined;
   reviewToolsBefore: string[] | undefined;
   reviewTurnActive: boolean;
@@ -79,7 +78,7 @@ export function createReviewLifecycleState(): ReviewLifecycleState {
     reviewScopeGuardActive: false,
     reviewFixCommitBlockActive: false,
     activeReviewScope: undefined,
-    reviewReviewerThinking: undefined,
+    reviewReviewerRetryModels: undefined,
     reviewTodoState: undefined,
     reviewToolsBefore: undefined,
     reviewTurnActive: false,
