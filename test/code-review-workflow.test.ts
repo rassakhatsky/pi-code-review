@@ -296,7 +296,7 @@ describe("code review workflow delegation", () => {
     });
   });
 
-  test("skips automatic retry when a reviewer times out and preserves completed lenses", async () => {
+  test("skips timeout retry without a stepped-down retry model and preserves completed lenses", async () => {
     const calls: WorkflowTask[][] = [];
     const timedOutKey = "code-simplifier";
     const runs: WorkflowRuns = {
@@ -323,6 +323,7 @@ describe("code review workflow delegation", () => {
     const result = await runWorkflow({
       ...validScopeArgs,
       runtimeAgents: runtimeAgentNames,
+      reviewerRetryModels: {},
       selectedChecklistId: "full",
       selectedRuntimeAgent: "full",
     }, runs) as WorkflowResult[];
