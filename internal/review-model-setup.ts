@@ -59,11 +59,18 @@ function reviewModelLabel(model: ReviewModelLike): string {
   return `${model.provider}/${model.id}`;
 }
 
+function isThinkingLevelSupported(model: ReviewModelLike, level: ReviewThinkingLevel): boolean {
+  const mapped = model.thinkingLevelMap?.[level];
+  if (mapped === null) return false;
+  if (level === "xhigh" || level === "max") return mapped !== undefined;
+  return true;
+}
+
 export function thinkingLevelsForModel(model?: ReviewModelLike): ReviewThinkingLevel[] {
   if (!model) return [...REVIEW_THINKING_LEVELS];
   if (!model.reasoning) return ["off"];
-  const levels = REVIEW_THINKING_LEVELS.filter((level) => model.thinkingLevelMap?.[level] !== null);
-  // Degraded catalogue entry (every level null, e.g. upstream bug or
+  const levels = REVIEW_THINKING_LEVELS.filter((level) => isThinkingLevelSupported(model, level));
+  // Degraded catalogue entry (zero usable levels, e.g. upstream bug or
   // sanitized malformed values): offer the full list instead of silently
   // degrading to off-only. Callers warn via ctx.ui when prompting.
   if (levels.length > 0) return levels;
@@ -72,7 +79,7 @@ export function thinkingLevelsForModel(model?: ReviewModelLike): ReviewThinkingL
 
 /** True when a reasoning model reports zero usable thinking levels (broken catalogue entry). */
 export function isThinkingLevelsDegraded(model?: ReviewModelLike): boolean {
-  return !!model && model.reasoning && REVIEW_THINKING_LEVELS.every((level) => model.thinkingLevelMap?.[level] === null);
+  return !!model && model.reasoning && REVIEW_THINKING_LEVELS.every((level) => !isThinkingLevelSupported(model, level));
 }
 
 function sanitizeReviewModelCandidate(candidate: unknown): { model: ReviewModelLike; sanitized: boolean } | undefined {

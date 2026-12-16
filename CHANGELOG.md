@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Match Pi's per-model thinking level support in `/code-review --config` (and first-run setup): only offer `xhigh` and `max` when the selected model explicitly supports them via `thinkingLevelMap`, instead of always showing all levels.
+
 - Support typing to filter models in the interactive `/code-review --config` (and first-run) model selector, matching case-insensitively across space-separated terms (similar to `/models`).
 
 - Add **Edit one setting** to `/code-review --config` when a settings file already exists, allowing a single unpinned model tier or fix default to be updated without stepping through the entire configuration flow.

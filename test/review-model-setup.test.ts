@@ -556,14 +556,22 @@ describe("review model setup", () => {
   test("filters thinking levels by the chosen model", () => {
     expect(thinkingLevelsForModel(undefined)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
     expect(thinkingLevelsForModel({ id: "m", provider: "p", reasoning: false })).toEqual(["off"]);
+    // xhigh and max are opt-in in Pi (require an explicit non-null thinkingLevelMap entry).
+    expect(thinkingLevelsForModel({ id: "m", provider: "p", reasoning: true })).toEqual(["off", "minimal", "low", "medium", "high"]);
     expect(
       thinkingLevelsForModel({ id: "m", provider: "p", reasoning: true, thinkingLevelMap: { off: null, max: null } }),
-    ).toEqual(["minimal", "low", "medium", "high", "xhigh"]);
+    ).toEqual(["minimal", "low", "medium", "high"]);
     expect(
       thinkingLevelsForModel({ id: "m", provider: "p", reasoning: true, thinkingLevelMap: {} }),
-    ).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-    // Degraded catalogue entry (every level null): full list, not off-only.
-    const degraded = { id: "m", provider: "p", reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null } };
+    ).toEqual(["off", "minimal", "low", "medium", "high"]);
+    expect(
+      thinkingLevelsForModel({ id: "m", provider: "p", reasoning: true, thinkingLevelMap: { xhigh: "xhigh" } }),
+    ).toEqual(["off", "minimal", "low", "medium", "high", "xhigh"]);
+    expect(
+      thinkingLevelsForModel({ id: "m", provider: "p", reasoning: true, thinkingLevelMap: { max: "max", off: null } }),
+    ).toEqual(["minimal", "low", "medium", "high", "max"]);
+    // Degraded catalogue entry (zero usable levels): full list, not off-only.
+    const degraded = { id: "m", provider: "p", reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null } };
     expect(thinkingLevelsForModel(degraded)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
     expect(isThinkingLevelsDegraded(degraded)).toBe(true);
     expect(isThinkingLevelsDegraded({ id: "m", provider: "p", reasoning: true, thinkingLevelMap: { off: null, max: null } })).toBe(false);
@@ -812,9 +820,9 @@ describe("review model setup", () => {
       await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], "high");
       expect(thinkingOptions).not.toContain("Follow session (/thinking)");
       expect(thinkingOptions).not.toContain("high");
-      // Partial maps are denylist: missing levels count as supported and only
-      // explicit null is filtered, so this map disables high alone.
-      expect(thinkingOptions).toEqual(["off", "minimal", "low", "medium", "xhigh", "max"]);
+      // Standard levels through high are supported unless explicitly null;
+      // xhigh and max are opt-in and omitted when absent from thinkingLevelMap.
+      expect(thinkingOptions).toEqual(["off", "minimal", "low", "medium"]);
     });
   });
 
