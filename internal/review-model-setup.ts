@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ensureGitExcludeAsync } from "./review-git-exclude.js";
+import { promptFilterableModelSelection } from "./review-model-select.js";
 import {
   collectInvalidReviewFixEnvWarnings,
   deleteReviewSettingsFile,
@@ -219,7 +220,7 @@ async function promptForReviewModel(
   title: string,
   options: string[],
 ): Promise<string | undefined> {
-  const picked = await ctx.ui.select(title, options);
+  const picked = await promptFilterableModelSelection(ctx, title, options);
   if (picked === undefined) return undefined;
   const trimmed = picked.trim();
   return trimmed ? trimmed : undefined;
