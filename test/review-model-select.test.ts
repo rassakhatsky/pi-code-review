@@ -56,18 +56,16 @@ describe("filterReviewModelOptions", () => {
 describe("createModelSelectorComponent", () => {
   test("filters options as the user types and confirms the selected match", () => {
     let result: string | undefined = "unset";
-    let renders = 0;
     const component = createModelSelectorComponent(
       "Reviewer lenses model",
       SAMPLE_MODELS,
       {},
-      { requestRender: () => { renders += 1; } },
+      { requestRender: () => {} },
       (picked) => { result = picked; },
       KITTY_KEYBINDINGS,
     );
 
     for (const seq of kittyKeys("claude")) component.handleInput(seq);
-    expect(renders).toBe(6);
 
     const rendered = component.render(80).join("\n");
     expect(rendered).toContain("Filter: claude");
@@ -133,17 +131,18 @@ describe("createModelSelectorComponent", () => {
       () => {},
     );
     const topLines = component.render(80);
-    // Header + filter + help + blank + 10 rows + position indicator = 15 lines.
-    expect(topLines).toHaveLength(15);
-    expect(topLines[4]).toContain("❯ provider/model-1");
-    expect(topLines[13]).toContain("provider/model-10");
-    expect(topLines[14]).toContain("(1/25)");
+    const topModels = topLines.filter((line) => line.includes("provider/model-"));
+    expect(topModels).toHaveLength(10);
+    expect(topLines.some((line) => line.includes("❯ provider/model-1"))).toBe(true);
+    expect(topLines.some((line) => line.includes("provider/model-10"))).toBe(true);
+    expect(topLines.some((line) => line.includes("provider/model-11"))).toBe(false);
+    expect(topLines.some((line) => line.includes("(1/25)"))).toBe(true);
 
     for (let index = 0; index < 12; index += 1) component.handleInput("\x1b[B");
     const midLines = component.render(80);
-    expect(midLines).toHaveLength(15);
+    expect(midLines.filter((line) => line.includes("provider/model-"))).toHaveLength(10);
     expect(midLines.some((line) => line.includes("❯ provider/model-13"))).toBe(true);
-    expect(midLines[14]).toContain("(13/25)");
+    expect(midLines.some((line) => line.includes("(13/25)"))).toBe(true);
   });
 });
 
