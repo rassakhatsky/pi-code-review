@@ -85,6 +85,16 @@ describe("createModelSelectorComponent", () => {
     component.handleInput("de\x1b[201~");
     expect(component.render(80).join("\n")).toContain("Filter: claude");
 
+    // Paste sanitizes ANSI escapes instead of decoding bulk text as one key event.
+    component.handleInput("\x1b[117;5u");
+    component.handleInput("\x1b[200~\x1b[31mgpt\x1b[0m\x1b[201~");
+    expect(component.render(80).join("\n")).toContain("Filter: gpt");
+    expect(component.render(80).join("\n")).toContain("openai/gpt-5.4");
+    component.handleInput("\x1b[117;5u");
+    component.handleInput("\x1b[200~\x1b[97u\x1b[201~");
+    expect(component.render(80).join("\n")).toContain("type to filter...");
+    for (const seq of kittyKeys("claude")) component.handleInput(seq);
+
     // Move down to opus, up to sonnet, back to opus, then confirm.
     component.handleInput("\x1bOB");
     component.handleInput("\x1bOA");

@@ -39,6 +39,38 @@ function extractPrintableInput(data: string): string {
   return out;
 }
 
+function extractPrintablePaste(data: string): string {
+  let out = "";
+  for (let i = 0; i < data.length;) {
+    if (data[i] === "\x1b") {
+      const next = data[i + 1];
+      if (next === "[") {
+        i += 2;
+        while (i < data.length) {
+          const code = data[i]!.codePointAt(0)!;
+          i += 1;
+          if (code >= 0x40 && code <= 0x7e) break;
+        }
+      } else if (next === "]") {
+        i += 2;
+        while (i < data.length) {
+          if (data[i] === "\x07") { i += 1; break; }
+          if (data[i] === "\x1b" && data[i + 1] === "\\") { i += 2; break; }
+          i += 1;
+        }
+      } else {
+        i += next === undefined ? 1 : 2;
+      }
+      continue;
+    }
+    const code = data.codePointAt(i)!;
+    const ch = String.fromCodePoint(code);
+    if (code >= 0x20 && code !== 0x7f) out += ch;
+    i += ch.length;
+  }
+  return out;
+}
+
 export function createModelSelectorComponent(
   title: string,
   options: readonly string[],
@@ -78,7 +110,7 @@ export function createModelSelectorComponent(
       const remaining = pasteBuffer.slice(endIndex + PASTE_END.length);
       pasteBuffer = "";
       isPasting = false;
-      appendQuery(extractPrintableInput(pasted));
+      appendQuery(extractPrintablePaste(pasted));
       if (remaining) processInput(remaining);
       return;
     }
