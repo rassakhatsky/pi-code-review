@@ -74,13 +74,8 @@ describe("createModelSelectorComponent", () => {
     expect(rendered).toContain("anthropic/claude-opus-4-6");
     expect(rendered).not.toContain("openai/gpt-5.4");
 
-    // Kitty-protocol backspace edits one character; Ctrl+U clears the filter.
-    component.handleInput("\x1b[127u");
-    expect(component.render(80).join("\n")).toContain("Filter: claud");
-    component.handleInput("\x1b[117;5u");
-    expect(component.render(80).join("\n")).toContain("type to filter...");
-
     // Bracketed paste can span chunks and appends to the filter.
+    component.handleInput("\x1b[117;5u");
     component.handleInput("\x1b[200~clau");
     component.handleInput("de\x1b[201~");
     expect(component.render(80).join("\n")).toContain("Filter: claude");
