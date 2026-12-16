@@ -270,7 +270,7 @@ export PI_REVIEW_MODEL_LIGHT="github-copilot/gpt-5.1-mini"
 export PI_REVIEW_THINKING_LIGHT="low"
 ```
 
-Models take a bare id or `provider/model`, and the value must resolve in `/model` for the reviewer process. Setup offers the catalogue as `provider/model` ids plus `inherit`. Thinking accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; an unrecognized value is ignored and falls through to the next level. A model with no reasoning support only offers `off`.
+Models take a bare id or `provider/model`, and the value must resolve in `/model` for the reviewer process. Setup offers the catalogue as `provider/model` ids plus `inherit`. Thinking accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; an unrecognized value is ignored and falls through to the next level. Interactive setup only offers the thinking levels supported by the chosen model (`xhigh` and `max` only when the model explicitly supports them, matching Pi's `/thinking` behavior); a model with no reasoning support only offers `off`.
 
 ### Run selected review lenses
 

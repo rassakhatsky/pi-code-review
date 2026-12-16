@@ -59,11 +59,18 @@ function reviewModelLabel(model: ReviewModelLike): string {
   return `${model.provider}/${model.id}`;
 }
 
+function isThinkingLevelSupported(model: ReviewModelLike, level: ReviewThinkingLevel): boolean {
+  const mapped = model.thinkingLevelMap?.[level];
+  if (mapped === null) return false;
+  if (level === "xhigh" || level === "max") return mapped !== undefined;
+  return true;
+}
+
 export function thinkingLevelsForModel(model?: ReviewModelLike): ReviewThinkingLevel[] {
   if (!model) return [...REVIEW_THINKING_LEVELS];
   if (!model.reasoning) return ["off"];
-  const levels = REVIEW_THINKING_LEVELS.filter((level) => model.thinkingLevelMap?.[level] !== null);
-  // Degraded catalogue entry (every level null, e.g. upstream bug or
+  const levels = REVIEW_THINKING_LEVELS.filter((level) => isThinkingLevelSupported(model, level));
+  // Degraded catalogue entry (zero usable levels, e.g. upstream bug or
   // sanitized malformed values): offer the full list instead of silently
   // degrading to off-only. Callers warn via ctx.ui when prompting.
   if (levels.length > 0) return levels;
@@ -72,7 +79,7 @@ export function thinkingLevelsForModel(model?: ReviewModelLike): ReviewThinkingL
 
 /** True when a reasoning model reports zero usable thinking levels (broken catalogue entry). */
 export function isThinkingLevelsDegraded(model?: ReviewModelLike): boolean {
-  return !!model && model.reasoning && REVIEW_THINKING_LEVELS.every((level) => model.thinkingLevelMap?.[level] === null);
+  return !!model && model.reasoning && REVIEW_THINKING_LEVELS.every((level) => !isThinkingLevelSupported(model, level));
 }
 
 function sanitizeReviewModelCandidate(candidate: unknown): { model: ReviewModelLike; sanitized: boolean } | undefined {
@@ -499,13 +506,23 @@ export async function ensureReviewModelSetup(
   // Only files we own are healed: tracked or uncertain copies stay silent.
   if (!editOneSetting && existing && ctx.hasUI && (sessionModel !== undefined || normalizeReviewThinking(currentThinking) === "off")) {
     const supportedForInherit: readonly ReviewThinkingLevel[] = sessionModel ? thinkingLevelsForModel(sessionModel) : ["off"];
-    const inheritUnsupported = tiers.filter((tier) => {
+    const inheritTiers = tiers.filter((tier) => {
       if (reviewTierCoveredByEnv(env, tier) || missing.includes(tier)) return false;
       if (!trustedModel) return false;
       const savedModel = existing[tier]?.model?.trim() ?? "";
       if (savedModel && savedModel !== REVIEW_MODEL_INHERIT_ID) return false;
       const savedThinking = existing[tier]?.thinking;
-      return !!savedThinking && savedThinking !== "off" && !invalidSet.has(tier) && !supportedForInherit.includes(savedThinking);
+      return !!savedThinking && savedThinking !== "off" && !invalidSet.has(tier);
+    });
+    if (inheritTiers.length > 0 && isThinkingLevelsDegraded(sessionModel)) {
+      ctx.ui.notify(
+        `Review settings file uses a model with no usable thinking levels for ${inheritTiers.join(", ")}; proceeding with the saved thinking level.`,
+        "warning",
+      );
+    }
+    const inheritUnsupported = inheritTiers.filter((tier) => {
+      const savedThinking = existing[tier]?.thinking;
+      return !!savedThinking && !supportedForInherit.includes(savedThinking);
     });
     if (inheritUnsupported.length > 0) {
       ctx.ui.notify(
@@ -537,8 +554,8 @@ export async function ensureReviewModelSetup(
     if (model === undefined) return false;
     const validated = validateFreshReviewModel(ctx, byId, model, tier);
     if (validated.kind === "invalid") return false;
-    const resolvedModel = validated.kind === "valid" ? validated.model : undefined;
-    warnIfDegraded(ctx, model, resolvedModel);
+    const effectiveModel = validated.kind === "valid" ? validated.model : sessionModel;
+    warnIfDegraded(ctx, effectiveModel ? reviewModelLabel(effectiveModel) : model, effectiveModel);
     const promptLevels = promptLevelsForValidated(validated, currentThinking, sessionModel);
     const thinking = await promptForReviewThinking(ctx, `${label} thinking level`, currentThinking, promptLevels);
     if (thinking === undefined) return false;
@@ -613,8 +630,8 @@ export async function ensureReviewModelSetup(
       if (model === undefined) return "no-change";
       const validated = validateFreshReviewModel(ctx, byId, model);
       if (validated.kind === "invalid") return "no-change";
-      const resolvedModel = validated.kind === "valid" ? validated.model : undefined;
-      warnIfDegraded(ctx, model, resolvedModel);
+      const effectiveModel = validated.kind === "valid" ? validated.model : sessionModel;
+      warnIfDegraded(ctx, effectiveModel ? reviewModelLabel(effectiveModel) : model, effectiveModel);
       const sharedLevels = promptLevelsForValidated(validated, currentThinking, sessionModel);
       const thinking = await promptForReviewThinking(ctx, "Review thinking level", currentThinking, sharedLevels);
       if (thinking === undefined) return "no-change";
