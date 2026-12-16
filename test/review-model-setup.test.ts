@@ -595,41 +595,50 @@ describe("review model setup", () => {
     });
   });
 
-  test("warns and offers full levels for a degraded catalogue entry", async () => {
-    await withRepo(async (repoRoot) => {
-      let thinkingOptions: string[] = [];
-      const warnings: string[] = [];
-      const ctx = makeCtx({
-        models: [{ id: "broken", provider: "acme", reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null } }],
-        select: async (title, options) => {
-          if (!title.includes("model")) thinkingOptions = options;
-          return title.includes("model") ? "acme/broken" : "high";
-        },
-        notify: (message) => { warnings.push(message); },
+  test("warns and offers full levels for a degraded chosen or inherited model", async () => {
+    const degradedModel = { id: "broken", provider: "acme", reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null } };
+    for (const inherit of [false, true]) {
+      await withRepo(async (repoRoot) => {
+        let thinkingOptions: string[] = [];
+        const warnings: string[] = [];
+        const ctx = makeCtx({
+          ...(inherit ? { sessionModel: degradedModel } : { models: [degradedModel] }),
+          select: async (title, options) => {
+            if (!title.includes("model")) thinkingOptions = options;
+            return title.includes("model") ? (inherit ? "inherit" : "acme/broken") : "high";
+          },
+          notify: (message) => { warnings.push(message); },
+        });
+        await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
+        expect(thinkingOptions).toContain("high");
+        expect(thinkingOptions).not.toEqual(["Follow session (/thinking)", "off"]);
+        expect(warnings.some((w) => w.includes("no usable thinking levels"))).toBe(true);
+        expect(readSettings(repoRoot)).toEqual(inherit ? { reviewer: { thinking: "high" } } : { reviewer: { model: "acme/broken", thinking: "high" } });
       });
-      await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined);
-      expect(thinkingOptions).toContain("high");
-      expect(thinkingOptions).not.toEqual(["Follow session (/thinking)", "off"]);
-      expect(warnings.some((w) => w.includes("no usable thinking levels"))).toBe(true);
-      expect(readSettings(repoRoot)).toEqual({ reviewer: { model: "acme/broken", thinking: "high" } });
-    });
+    }
   });
 
-  test("keeps a saved degraded pin without re-prompting", async () => {
-    const savedFile = { reviewer: { model: "acme/broken", thinking: "high" as const } };
-    await withRepo(async (repoRoot) => {
-      let prompts = 0;
-      const warnings: string[] = [];
-      const ctx = makeCtx({
-        models: [{ id: "broken", provider: "acme", reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null } }],
-        select: async () => { prompts++; return "inherit"; },
-        notify: (message) => { warnings.push(message); },
-      });
-      expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("no-change");
-      expect(prompts).toBe(0);
-      expect(warnings.some((w) => w.includes("no usable thinking levels"))).toBe(true);
-      expect(readSettings(repoRoot)).toEqual(savedFile);
-    }, savedFile);
+  test("warns and keeps a saved thinking level for a degraded pinned or inherited model without re-prompting", async () => {
+    const degradedModel = { id: "broken", provider: "acme", reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null } };
+    const scenarios = [
+      { savedFile: { reviewer: { model: "acme/broken", thinking: "high" as const } }, ctx: { models: [degradedModel] } },
+      { savedFile: { reviewer: { thinking: "high" as const } }, ctx: { sessionModel: degradedModel } },
+    ];
+    for (const scenario of scenarios) {
+      await withRepo(async (repoRoot) => {
+        let prompts = 0;
+        const warnings: string[] = [];
+        const ctx = makeCtx({
+          ...scenario.ctx,
+          select: async () => { prompts++; return "inherit"; },
+          notify: (message) => { warnings.push(message); },
+        });
+        expect(await ensureReviewModelSetup(ctx, repoRoot, ["reviewer"], undefined)).toBe("no-change");
+        expect(prompts).toBe(0);
+        expect(warnings.some((w) => w.includes("no usable thinking levels"))).toBe(true);
+        expect(readSettings(repoRoot)).toEqual(scenario.savedFile);
+      }, scenario.savedFile);
+    }
   });
 
   test("treats malformed thinking map values as unsupported", async () => {
