@@ -99,7 +99,8 @@ import { createReviewFinalization } from "../../internal/review-finalization.js"
 import { createReviewTodoPersistence } from "../../internal/review-persistence.js";
 import { createReviewLoopOrchestration, type PreparedReview } from "../../internal/review-loop.js";
 export {
-  REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
+  REVIEW_AGENT_END_BUSY_POLL_INTERVAL_MS,
+  REVIEW_AGENT_END_SETTLEMENT_GRACE_MS,
   REVIEW_PROMPT_DISPATCH_TIMEOUT_MS,
   REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS,
 } from "../../internal/review-dispatch.js";

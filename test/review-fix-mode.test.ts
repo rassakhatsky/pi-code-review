@@ -1155,6 +1155,8 @@ describe("loop forced auto-fix and landing", () => {
           { type: "custom", customType: REVIEW_TODO_ENTRY, data: incomplete },
           { type: "message", message: { role: "assistant", content: REPORT_ONE } },
           { type: "message", message: { role: "assistant", content: "Any follow-up chat without a findings header." } },
+          { type: "message", message: { role: "user", content: "Summarize the review findings." } },
+          { type: "message", message: { role: "assistant", content: "## Findings\n\n1. issue (blocking): Later follow-up summary" } },
         ] as never[],
       };
 
@@ -1172,6 +1174,7 @@ describe("loop forced auto-fix and landing", () => {
       expect(dispatched).toBe(true);
       expect(sent).toHaveLength(1);
       expect(sent[0]).toContain("fix the leak");
+      expect(sent[0]).not.toContain("Later follow-up summary");
       expect(notifications.some((n) => n.message.includes("No published review report found"))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
