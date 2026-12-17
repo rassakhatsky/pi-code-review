@@ -18,10 +18,13 @@ function reviewTimeoutScale(): number {
 const REVIEW_TIMEOUT_SCALE = reviewTimeoutScale();
 export const REVIEW_PROMPT_DISPATCH_TIMEOUT_MS = Math.max(1, Math.round(6_000 * REVIEW_TIMEOUT_SCALE));
 export const REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
-export const REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
-// Post-deadline 25ms busy-polls before a never-idle agent fails closed
-// instead of rescheduling forever (8 polls ≈ 200ms of extra grace).
-const MAX_AGENT_END_POST_DEADLINE_CHECKS = 8;
+// Initial fast-poll grace window after a failed agent_end. This is not a hard
+// settlement deadline: while Pi stays busy past it, settlement polls back off
+// to REVIEW_AGENT_END_BUSY_POLL_INTERVAL_MS until the agent becomes idle.
+export const REVIEW_AGENT_END_SETTLEMENT_GRACE_MS = Math.max(1, Math.round(5_000 * REVIEW_TIMEOUT_SCALE));
+// Low-frequency poll interval after the initial fast-poll grace period while
+// Pi is busy (e.g., during built-in auto-retry backoff or a retried LLM call).
+export const REVIEW_AGENT_END_BUSY_POLL_INTERVAL_MS = Math.max(25, Math.round(1_000 * REVIEW_TIMEOUT_SCALE));
 const MAX_FOREGROUND_WORKFLOW_RETRIES = 1;
 
 export function clearReviewAgentEndSettlementTimer(state: ReviewLifecycleState): void {
@@ -121,10 +124,7 @@ export function createReviewDispatch(deps: ReviewDispatchDeps) {
   const scheduleReviewAgentEndSettlement = (ctx: ExtensionContext) => {
     if (lifecycle.reviewAgentEndSettlementTimer !== undefined) return;
 
-    const deadline = Date.now() + REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS;
-    // Bound the busy-poll so a never-idle agent fails closed instead of
-    // rescheduling forever past the deadline.
-    let postDeadlineChecks = 0;
+    const deadline = Date.now() + REVIEW_AGENT_END_SETTLEMENT_GRACE_MS;
     const check = () => {
       lifecycle.reviewAgentEndSettlementTimer = undefined;
       if (!lifecycle.reviewAgentEndFailed || !lifecycle.reviewTurnActive) return;
@@ -154,18 +154,13 @@ export function createReviewDispatch(deps: ReviewDispatchDeps) {
       const idle = typeof ctx.isIdle !== "function" || ctx.isIdle();
       if (!idle) {
         const remaining = deadline - Date.now();
-        if (remaining <= 0) {
-          postDeadlineChecks += 1;
-          if (postDeadlineChecks > MAX_AGENT_END_POST_DEADLINE_CHECKS) {
-            lifecycle.reviewAgentEndFailed = false;
-            lifecycle.reviewTurnActive = false;
-            deps.finishAfterTerminalFailure(ctx, "review agent stayed busy past the settlement grace period");
-            return;
-          }
-        }
-        // The deadline is only a polling grace period. A busy agent may still be
-        // in an automatic retry, so never release review state while it is busy.
-        lifecycle.reviewAgentEndSettlementTimer = setTimeout(check, remaining > 0 ? Math.min(25, remaining) : 25);
+        // A busy agent after an error agent_end may still be in Pi's built-in
+        // automatic retry (backoff + retried LLM request, which can take minutes).
+        // Never release active review state, tools, or generated agents while
+        // the agent is busy; back off to a low-frequency poll after the initial
+        // grace period until it becomes idle, retries, or settles.
+        const nextDelay = remaining > 0 ? Math.min(25, remaining) : REVIEW_AGENT_END_BUSY_POLL_INTERVAL_MS;
+        lifecycle.reviewAgentEndSettlementTimer = setTimeout(check, nextDelay);
         return;
       }
 

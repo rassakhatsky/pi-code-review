@@ -18,7 +18,7 @@ import {
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS, REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS, sweepReviewAgentTempFiles, writeReviewAgentAssetIfChanged } from "../extensions/code-review/index.ts";
+import { REVIEW_AGENT_END_BUSY_POLL_INTERVAL_MS, REVIEW_AGENT_END_SETTLEMENT_GRACE_MS, REVIEW_PROMPT_DISPATCH_TIMEOUT_MS, REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS, sweepReviewAgentTempFiles, writeReviewAgentAssetIfChanged } from "../extensions/code-review/index.ts";
 import { FALLBACK_GENERATED_AGENT_BASE_DIR } from "../internal/review-generated-agents.ts";
 import { pruneStaleReviewAgentDirectories, removeFinishedReviewAgentDirectory } from "../internal/review-agent-prune.ts";
 import { createReviewTodoState, finalizeReviewTodoState, REVIEW_TODO_ENTRY, REVIEW_TODO_STATUS_KEY, type ReviewTodoState } from "../internal/review-todos.ts";
@@ -2054,7 +2054,7 @@ describe("code review extension foreground lifecycle", () => {
     expect(harness.activeTools()).toEqual(["bash"]);
   });
 
-  test("keeps failed review state during an automatic retry", async () => {
+  test("keeps failed review state past the settlement grace while busy, then fails closed when idle", async () => {
     const { repoRoot } = createReviewRepository();
     let idle = true;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
@@ -2068,7 +2068,7 @@ describe("code review extension foreground lifecycle", () => {
       errorMessage: "provider unavailable",
     }], false);
 
-    await new Promise((resolve) => setTimeout(resolve, REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS + 100));
+    await new Promise((resolve) => setTimeout(resolve, REVIEW_AGENT_END_SETTLEMENT_GRACE_MS + 100));
 
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
     expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
@@ -2080,13 +2080,18 @@ describe("code review extension foreground lifecycle", () => {
     expect(busyToolCallResult).toMatchObject({ block: true });
 
     idle = true;
-    await finishReviewTurn(harness, context);
+    await new Promise((resolve) => setTimeout(resolve, REVIEW_AGENT_END_BUSY_POLL_INTERVAL_MS + 300));
 
-    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "incomplete" });
+    const finalState = harness.appendedStates.at(-1);
+    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
+    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
+      status: "blocked",
+      detail: expect.stringContaining("provider unavailable"),
+    });
     expect(harness.activeTools()).toEqual(["bash"]);
-  }, REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS + 2_000);
+  }, REVIEW_AGENT_END_SETTLEMENT_GRACE_MS + 3_000);
 
-  test("fails closed when the agent stays busy past settlement", async () => {
+  test("keeps active review alive while busy past settlement grace until a retry succeeds", async () => {
     const { repoRoot } = createReviewRepository();
     let idle = true;
     const harness = createExtensionHarness(createReviewTodoState("full", undefined, scope, 123));
@@ -2097,19 +2102,38 @@ describe("code review extension foreground lifecycle", () => {
     await finishReviewTurn(harness, context, [{
       role: "assistant",
       stopReason: "error",
-      errorMessage: "provider unavailable",
+      errorMessage: "Request timed out.",
     }], false);
 
-    await new Promise((resolve) => setTimeout(resolve, REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS + 1_000));
+    // Staying busy well past the initial settlement grace period (e.g. during
+    // Pi's built-in auto-retry backoff and retried LLM call) must NOT tear down
+    // active review state, tools, or scope guard.
+    await new Promise((resolve) => setTimeout(resolve, REVIEW_AGENT_END_SETTLEMENT_GRACE_MS + 300));
 
-    const finalState = harness.appendedStates.at(-1);
-    expect(finalState).toMatchObject({ active: false, outcome: "incomplete" });
-    expect(finalState?.items.find((item) => item.id === "report")).toMatchObject({
-      status: "blocked",
-      detail: expect.stringContaining("stayed busy past the settlement grace period"),
-    });
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+
+    // When Pi starts the retry attempt, the agent_start handler disarms the
+    // settlement timer so the retried turn can finish instead of failing closed.
+    await harness.lifecycle.get("agent_start")?.({ type: "agent_start" }, context);
+    const statesBeforeRetryWait = harness.appendedStates.length;
+    idle = true;
+    await new Promise((resolve) => setTimeout(resolve, REVIEW_AGENT_END_BUSY_POLL_INTERVAL_MS + 300));
+    expect(harness.appendedStates).toHaveLength(statesBeforeRetryWait);
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: true });
+    expect(harness.activeTools()).toEqual(["bash", "review_todo", "review_diff"]);
+
+    await emitSuccessfulReviewerFanout(harness, context);
+    await completeEveryTodo(harness, context);
+    await finishReviewTurn(harness, context, [{
+      role: "assistant",
+      stopReason: "stop",
+      content: "## Findings (0)\nNo issues found.\n",
+    }]);
+
+    expect(harness.appendedStates.at(-1)).toMatchObject({ active: false, outcome: "complete" });
     expect(harness.activeTools()).toEqual(["bash"]);
-  }, REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS + 3_000);
+  }, REVIEW_AGENT_END_SETTLEMENT_GRACE_MS + 3_000);
 
   test("fails closed for truncated and unexpected terminal reasons", async () => {
     const cases: Array<{ messages: unknown[]; diagnostic: string }> = [
