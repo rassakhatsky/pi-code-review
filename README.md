@@ -64,6 +64,7 @@ The review is intentionally local and compares the current branch with a local b
 - order blocking findings before non-blocking feedback so review intent is immediately clear
 - drop `nitpick` feedback by default; `/code-review --nits` re-enables it
 - expose a persistent review status in the TUI and keep it synchronized with the workflow
+- keep active `/code-review` state, `review_todo`/`review_diff` tools, and generated runtime subagents alive while Pi is busy during built-in auto-retry instead of tearing down after the ~5s settlement grace period
 - retry a transient failed reviewer pass once (stepping `thinking` down one level on timeout when above `low`, and skipping automatic retry on stopped, cancelled, or already-low-thinking timed-out lenses), retain successful passes, and record only the unavailable reviewer (or aggregate validation step) as incomplete
 - record the exact foreground reviewer failure reason on blocked checklist items instead of showing only a generic failed state
 - report a code overview, pass-by-pass checks performed, checklist completion, and findings summary in chat
