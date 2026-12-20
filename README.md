@@ -51,7 +51,7 @@ Record finding outcomes for per-lens accuracy tuning:
 /code-review-feedback <lens|finding-number> <fixed|wrong|intentional|wontfix>
 ```
 
-Both commands support tab completion for flags, lens names, and feedback outcomes.
+`/code-review` tab-completes its flags and `--only` lens names (including after a trailing comma); `/code-review-feedback` tab-completes lens names and feedback outcomes.
 
 ## Documentation
 

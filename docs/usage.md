@@ -48,7 +48,7 @@ By default `/code-review` auto-detects a local default branch in this order: loc
 
 - `agents-compliance-reviewer` — `AGENTS.md` rule-compliance auditing
 - `code-reviewer` — general correctness, bugs, and regressions
-- `code-simplifier` — unnecessary complexity and simplification opportunities
+- `code-simplifier` — dangerous complexity that creates a concrete bug, rule violation, or regression risk
 - `comment-analyzer` — doc/comment accuracy and drift
 - `pr-test-analyzer` — test coverage and quality
 - `scale-lean-reviewer` — ponytail-inspired load, speed, and lean waste
