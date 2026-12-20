@@ -177,18 +177,41 @@ export function findLatestReviewTodoIndex(entries: readonly unknown[]): number {
   return -1;
 }
 
-export function lastAssistantMessageBeforeLatestTodo(ctx: ExtensionContext): string | undefined {
+export function lastPublishedReviewReport(ctx: ExtensionContext): string | undefined {
   const entries = ctx.sessionManager.getBranch();
   const todoIndex = findLatestReviewTodoIndex(entries);
-  for (let index = todoIndex - 1; index >= 0; index -= 1) {
+  if (todoIndex < 0) return undefined;
+
+  const reportTextAt = (index: number): string | undefined => {
     // SAFETY: session entries are untyped at the boundary; narrow to message shape before use.
-    const entry = entries[index] as unknown as { type?: string; message?: unknown };
-    if (entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "assistant") continue;
+    const entry = entries[index] as unknown as { type?: string; message?: unknown } | null | undefined;
+    if (entry?.type !== "message" || !isRecord(entry.message) || entry.message.role !== "assistant") return undefined;
     const text = assistantMessageText(entry.message);
     // Follow-up chat after the review must not pose as the report:
     // only return a message shaped like a published review report
     // (a Findings header), even when the findings count is not machine-readable.
-    if (text !== undefined && findPublishedReviewFindingsHeader(text)) return text;
+    return text !== undefined && findPublishedReviewFindingsHeader(text) ? text : undefined;
+  };
+
+  // A report published after an early/incomplete checklist finalization is in
+  // the same turn. Stop the post-todo scan at the next user message so later
+  // follow-up chat cannot supersede the review report.
+  let postTodoEnd = entries.length;
+  for (let index = todoIndex + 1; index < entries.length; index += 1) {
+    // SAFETY: session entries are untyped at the boundary; narrow to message shape before use.
+    const entry = entries[index] as unknown as { type?: string; message?: unknown } | null | undefined;
+    if (entry?.type === "message" && isRecord(entry.message) && entry.message.role === "user") {
+      postTodoEnd = index;
+      break;
+    }
+  }
+  for (let index = postTodoEnd - 1; index > todoIndex; index -= 1) {
+    const report = reportTextAt(index);
+    if (report !== undefined) return report;
+  }
+  for (let index = todoIndex - 1; index >= 0; index -= 1) {
+    const report = reportTextAt(index);
+    if (report !== undefined) return report;
   }
   return undefined;
 }
@@ -209,7 +232,7 @@ export function loadReusableReviewReport(
   // rather than let the caller guess from the checklist alone.
   // security: never trust the persisted count alone — a lying `report`
   // detail could otherwise suppress real blockers with "no findings".
-  const report = lastAssistantMessageBeforeLatestTodo(ctx);
+  const report = lastPublishedReviewReport(ctx);
   if (report === undefined) {
     ctx.ui.notify(refusals.noReport, "warning");
     return undefined;

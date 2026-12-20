@@ -55,12 +55,18 @@ describe("review todo tool schema", () => {
       id: "scope",
       detail: "blocked because the reviewer failed",
     })).toBe(true);
-    // Length limits still hold at wire so a follow-up dropping them stays red.
+    // ID length limits hold at wire; overlong detail is accepted and truncated
+    // in applyReviewTodoAction instead of failing tool validation.
     expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete", id: "" })).toBe(false);
     expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete", id: "x".repeat(65) })).toBe(false);
-    expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete", id: "scope", detail: "x".repeat(501) })).toBe(false);
+    expect(Value.Check(REVIEW_TODO_PARAMS, { action: "complete", id: "scope", detail: "x".repeat(501) })).toBe(true);
 
     const state = createReviewTodoState("full", undefined, scope, 123);
+    const truncated = applyReviewTodoAction(state, { action: "complete", id: "diff", detail: "x".repeat(550) });
+    expect(truncated.error).toBeUndefined();
+    const diffDetail = truncated.state.items.find((item) => item.id === "diff")?.detail;
+    expect(diffDetail).toBe(`${"x".repeat(499)}…`);
+    expect(restoreReviewTodoStateResult(contextWithState(truncated.state)).kind).toBe("restored");
     expect(applyReviewTodoAction(state, { action: "complete" } as ReviewTodoParams).error).toBe("id is required");
     expect(applyReviewTodoAction(state, { action: "block", id: "scope" } as ReviewTodoParams).error).toBe(
       "detail is required when blocking a review todo",

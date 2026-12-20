@@ -99,7 +99,8 @@ import { createReviewFinalization } from "../../internal/review-finalization.js"
 import { createReviewTodoPersistence } from "../../internal/review-persistence.js";
 import { createReviewLoopOrchestration, type PreparedReview } from "../../internal/review-loop.js";
 export {
-  REVIEW_AGENT_END_SETTLEMENT_TIMEOUT_MS,
+  REVIEW_AGENT_END_BUSY_POLL_INTERVAL_MS,
+  REVIEW_AGENT_END_SETTLEMENT_GRACE_MS,
   REVIEW_PROMPT_DISPATCH_TIMEOUT_MS,
   REVIEW_PROMPT_POST_INPUT_SETTLEMENT_TIMEOUT_MS,
 } from "../../internal/review-dispatch.js";
@@ -852,6 +853,13 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
     lifecycle.reviewToolFailureDiagnostic = diagnostic;
   });
 
+  pi.on("agent_start", () => {
+    if (!lifecycle.reviewTurnActive || !lifecycle.reviewAgentEndFailed) return;
+    reviewDispatch.clearSettlementTimer();
+    lifecycle.reviewAgentEndFailed = false;
+    lifecycle.reviewAgentEndFailureDiagnostic = undefined;
+  });
+
   pi.on("agent_end", async (event, ctx) => {
     if (!lifecycle.reviewTurnActive) return;
     lifecycle.reviewAsyncAwaitingReport = false;
@@ -1060,6 +1068,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    reviewDispatch.clearSettlementTimer();
     lifecycle.reviewFixCommitBlockActive = false;
     // Shutdown ends any loop round, including a fix turn with no active checklist.
     disarmReviewLoop(lifecycle);
