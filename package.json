@@ -14,6 +14,7 @@
   "type": "module",
   "keywords": ["pi-package", "code-review", "git", "local-diff"],
   "files": [
+    "docs",
     "extensions",
     "internal",
     "CHANGELOG.md",
