@@ -80,7 +80,9 @@ export interface ReviewTodoState {
 const MAX_TUI_DETAIL_CHARS = 500;
 
 const REVIEW_TODO_ID = Type.String({ minLength: 1, maxLength: 64 });
-const REVIEW_TODO_DETAIL = Type.String({ maxLength: 500 });
+const REVIEW_TODO_DETAIL = Type.String({
+  description: "Optional short status note or diagnostic (truncated to 500 chars); omit for routine completions.",
+});
 
 const REVIEW_TODO_ACTIONS = ["list", "start", "complete", "skip", "block"] as const;
 export type ReviewTodoAction = (typeof REVIEW_TODO_ACTIONS)[number];
@@ -469,7 +471,7 @@ function applyValidReviewTodoAction(
   items[index] = {
     ...item,
     status,
-    ...(params.detail === undefined ? {} : { detail: params.detail }),
+    ...(params.detail === undefined ? {} : { detail: truncateReviewTodoDetail(params.detail) }),
   };
   const nextState: ReviewTodoState = {
     ...state,
