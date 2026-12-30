@@ -45,7 +45,7 @@
     "bun-types": "^1.5.0",
     "oxlint": "^1.98.0",
     "oxlint-tsgolint": "^7.1.2000",
-    "typebox": "^1.4.10",
+    "typebox": "^1.4.12",
     "typescript": "^7.1.2"
   },
   "pi": {
