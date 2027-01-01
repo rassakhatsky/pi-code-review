@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -608,5 +608,28 @@ describe("review git exclude", () => {
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error("expected write failure");
     expect(result.reason).toBeDefined();
+  });
+
+  test("ignores .pi/code-review-settings.json in a linked git worktree", async () => {
+    const repoRoot = initExcludeRepo();
+    execFileSync("git", ["config", "user.name", "Pi Code Review Test"], { cwd: repoRoot });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoRoot });
+    writeFileSync(join(repoRoot, "README.md"), "init\n");
+    execFileSync("git", ["add", "README.md"], { cwd: repoRoot });
+    execFileSync("git", ["commit", "-m", "initial"], { cwd: repoRoot });
+
+    const worktreePath = join(mkdtempSync(join(excludeTestRoot, "worktree-")), "linked");
+    execFileSync("git", ["worktree", "add", "-b", "linked-branch", worktreePath], { cwd: repoRoot });
+
+    mkdirSync(join(worktreePath, ".pi"), { recursive: true });
+    writeFileSync(join(worktreePath, ".pi", "code-review-settings.json"), "{}\n");
+    const statusArgs = ["-c", "core.excludesFile=/dev/null", "status", "--porcelain"];
+    expect(execFileSync("git", statusArgs, { cwd: worktreePath, encoding: "utf8" }).trim()).not.toBe("");
+
+    const result = await ensureGitExcludeAsync(worktreePath);
+    expect(result.ok).toBe(true);
+
+    const status = execFileSync("git", statusArgs, { cwd: worktreePath, encoding: "utf8" }).trim();
+    expect(status).toBe("");
   });
 });

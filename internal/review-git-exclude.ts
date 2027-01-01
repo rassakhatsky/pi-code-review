@@ -29,7 +29,7 @@ export type GitExcludeResult = { ok: true } | { ok: false; reason: string };
 
 export async function ensureGitExcludeAsync(repoRoot: string): Promise<GitExcludeResult> {
   try {
-    const { stdout } = await execFileAsync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--git-common-dir"], { cwd: repoRoot, encoding: "utf8", timeout: 15_000 });
     return applyGitExclude(repoRoot, stdout.trim());
   } catch (error) {
     // Best-effort only: ok false lets callers warn instead of silently reporting success.
