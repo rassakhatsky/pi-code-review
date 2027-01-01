@@ -392,6 +392,7 @@ export default function codeReviewExtension(pi: ExtensionAPI) {
         kind: "review",
         message: buildReviewMessage(agentDir, details, scope, generation),
         state,
+        diffFilePath: scope.diffFilePath,
       };
     } catch (error) {
       removeReviewDiffFile(scope.diffFilePath);

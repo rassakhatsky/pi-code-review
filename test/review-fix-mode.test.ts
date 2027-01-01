@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -13,6 +13,8 @@ import {
   promptReviewFixSelection,
   type ReviewFixFindingEntry,
 } from "../internal/review-fix-select.ts";
+import { createReviewLifecycleState } from "../internal/review-lifecycle-state.ts";
+import { createReviewLoopOrchestration } from "../internal/review-loop.ts";
 import { REVIEW_TODO_ENTRY, type ReviewTodoState } from "../internal/review-todos.ts";
 import {
   completeEveryTodo,
@@ -1055,6 +1057,88 @@ describe("loop forced auto-fix and landing", () => {
     // And a fresh /code-review is not blocked by a leaked active checklist.
     await startReviewTurn(harness, "code-review", "--quick", settleContext);
     expect(harness.appendedStates.at(-1)).toMatchObject({ active: true, mode: "single", agents: ["code-reviewer"] });
+  });
+
+  test("disarming --loop during prepareReview removes the prepared temp diff file", async () => {
+    const { repoRoot } = createReviewRepository();
+    const diffDir = mkdtempSync(join(tmpdir(), "pi-code-review-loop-diff-"));
+    const diffFilePath = join(diffDir, "prepared.diff");
+    writeFileSync(diffFilePath, "diff --git a/a.ts b/a.ts\n", "utf8");
+    try {
+      const priorHead = runGit(repoRoot, "rev-parse", "HEAD");
+      const mainSha = runGit(repoRoot, "rev-parse", "main");
+      commitFix(repoRoot, "fix.txt");
+      const nextHead = runGit(repoRoot, "rev-parse", "HEAD");
+      const lifecycle = createReviewLifecycleState();
+      const loopAtEntry = { remaining: 3, maxRounds: 3, phase: "awaiting-fix" as const };
+      lifecycle.reviewLoopState = loopAtEntry;
+      lifecycle.reviewTodoState = {
+        version: 1,
+        active: false,
+        mode: "single",
+        agents: ["code-reviewer"],
+        items: [],
+        startedAt: 1,
+        updatedAt: 1,
+        scope: {
+          repoRoot,
+          branch: "feature",
+          baseBranch: "main",
+          baseRef: "main",
+          headSha: priorHead,
+          mainSha,
+          changedFiles: ["feature.txt"],
+        },
+      };
+
+      const removedAgentStates: Array<ReviewTodoState | undefined> = [];
+      let dispatched = false;
+      const { runLoopReReview } = createReviewLoopOrchestration({
+        pi: {} as ExtensionAPI,
+        lifecycle,
+        prepareReview: async () => {
+          lifecycle.reviewLoopState = undefined;
+          return {
+            kind: "review",
+            message: "prepared",
+            diffFilePath,
+            state: {
+              version: 1,
+              active: false,
+              mode: "single",
+              agents: ["code-reviewer"],
+              items: [],
+              startedAt: 1,
+              updatedAt: 1,
+              scope: {
+                repoRoot,
+                branch: "feature",
+                baseBranch: "main",
+                baseRef: "main",
+                headSha: nextHead,
+                mainSha,
+                changedFiles: ["fix.txt"],
+              },
+            },
+          };
+        },
+        startAndDispatchReview: () => {
+          dispatched = true;
+        },
+        removeFinishedReviewAgentDirectory: (state) => {
+          removedAgentStates.push(state);
+        },
+      });
+
+      const ctx = { cwd: repoRoot, ui: { notify: () => {} } } as unknown as ExtensionContext;
+      await runLoopReReview(ctx, loopAtEntry);
+
+      expect(dispatched).toBe(false);
+      expect(removedAgentStates).toHaveLength(1);
+      expect(existsSync(diffFilePath)).toBe(false);
+    } finally {
+      rmSync(diffDir, { recursive: true, force: true });
+    }
   });
 
   test("void-returning Pi sendUserMessage keeps --loop armed for re-review", async () => {

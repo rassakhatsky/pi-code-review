@@ -22,6 +22,7 @@ import {
   type ReviewLifecycleState,
   type ReviewLoopState,
 } from "./review-lifecycle-state.js";
+import { removeReviewDiffFile } from "./review-scope.js";
 import {
   isReviewAgentName,
   reviewFindingsCount,
@@ -34,7 +35,7 @@ const execFileAsync = promisify(execFile);
 
 export type PreparedReview =
   | { kind: "skip"; message: string }
-  | { kind: "review"; message: string; state: ReviewTodoState };
+  | { kind: "review"; message: string; state: ReviewTodoState; diffFilePath?: string };
 
 export type ReviewLoopOrchestrationDeps = {
   pi: ExtensionAPI;
@@ -151,7 +152,10 @@ export function createReviewLoopOrchestration({
     // terminal failure) must stick before beginReviewTodo persists an active
     // checklist and activates review tools, otherwise the session stays wedged.
     if (lifecycle.reviewLoopState !== loopAtEntry) {
-      if (loopPrepared.kind === "review") removeFinishedReviewAgentDirectory(loopPrepared.state);
+      if (loopPrepared.kind === "review") {
+        removeFinishedReviewAgentDirectory(loopPrepared.state);
+        removeReviewDiffFile(loopPrepared.diffFilePath);
+      }
       if (!lifecycle.reviewTodoState?.active && !lifecycle.reviewTurnActive && !lifecycle.pendingReviewPrompt) {
         lifecycle.activeReviewScope = undefined;
         lifecycle.reviewNitsEnabled = false;
